@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Custom Phone App Studio: design brief</title>
+<link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@500;600;700;800&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a plain working brief; their words decide, my calls are flagged.
+   IDEA: a friendly app factory line: every order rolls down the same belt.
+   PICTURE: the five-stage belt with a phone riding it, at the top.
+   COLOUR and TYPE: light grey #eef0f2, white cards, near-black #141518 pills, one mint accent; Urbanist + Inter.
+   LAYOUT: one column of sections, tables stack on phones. */
+:root{color-scheme:light dark;--bg:light-dark(#eef0f2,#141518);--card:light-dark(#fff,#1e2024);--ink:light-dark(#141518,#eef0f2);
+ --mute:light-dark(#62666d,#a2a6ad);--line:light-dark(rgba(0,0,0,.09),rgba(255,255,255,.1));--pill:light-dark(#141518,#eef0f2);--pillink:light-dark(#fff,#141518);
+ --acc:#3ccf9a;--disp:'Urbanist',system-ui,sans-serif;--ui:'Inter',system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--ui);overflow-x:clip}
+.wrap{max-width:900px;margin:0 auto;padding:0 max(5vw,16px)}
+.band{padding:clamp(26px,4vw,48px) 0;border-top:1px solid var(--line)}
+h1,h2,h3{font-family:var(--disp);line-height:1.05;text-wrap:balance;margin:0 0 .45em}
+h1{font-size:clamp(34px,6vw,50px);font-weight:800}
+h2{font-size:clamp(24px,3.6vw,32px);font-weight:800}
+h3{font-size:19px;font-weight:700;margin-top:1.2em}
+p,li{max-width:68ch}
+.mute{color:var(--mute)}
+.top{padding:28px 0 8px;font:600 13px var(--ui);color:var(--mute)}
+.belt{background:var(--card);border-radius:28px;padding:18px 14px 10px;margin:18px 0 6px;box-shadow:0 18px 40px -24px rgba(0,0,0,.35)}
+.belt svg{width:100%;height:auto;display:block}
+.cap{font-size:14px;color:var(--mute);margin:8px 4px 0}
+ul{padding-left:1.2em}li{margin:.25em 0}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 8px;border-bottom:1px solid var(--line)}
+th{font:700 13px var(--ui);color:var(--mute)}
+.pick{color:#1f9e70;font-weight:700}
+.flow{display:grid;gap:8px;padding:0;list-style:none}
+.flow li{display:grid;grid-template-columns:130px 1fr;gap:12px;padding:12px 14px;border-radius:16px;background:var(--card);max-width:none}
+.flow li b{font:800 16px var(--disp)}
+pre{overflow-x:auto;background:var(--card);padding:14px;border-radius:14px;font-size:13px}
+code{overflow-wrap:anywhere}
+.nav{display:flex;gap:8px;flex-wrap:wrap;font-size:14px;padding:10px 0 16px}
+.nav a{color:var(--pillink);background:var(--pill);padding:6px 12px;border-radius:99px;text-decoration:none}
+.calls li{margin:.5em 0}
+.shots{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:10px}
+.shots figure{flex:0 0 min(78%,280px);margin:0;scroll-snap-align:start}
+.shots img{width:100%;border-radius:18px;display:block;box-shadow:0 14px 30px -18px rgba(0,0,0,.4)}
+.shots figcaption{font-size:14px;color:var(--mute);margin-top:6px}
+.tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.tiers div{background:var(--card);border-radius:18px;padding:14px 16px}
+.tiers b{font:800 18px var(--disp);display:block}
+@media(max-width:600px){.flow li{grid-template-columns:1fr}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;font:700 12px var(--ui);color:var(--mute)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+@keyframes ride{from{transform:translateX(0)}to{transform:translateX(560px)}}
+.rider{animation:ride 9s linear infinite}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <div class="top">Design brief · NinthWindow (Custom Phone App Studio) · 6 Dec 2026 · status: approved · next: business plan</div>
+ <img src="shots/logo.jpg" alt="NinthWindow logo: pearl cube and line-drawing cube" style="width:100%;max-width:640px;border-radius:18px;display:block;margin:6px 0 18px">
+ <h1>A small app factory you can run from the cab</h1>
+ <p>Clients describe the phone app they wish they had, pay a small brief fee, and watch it roll down a factory line to their home screen. You run every order, and every dollar, from one business app on your phone.</p>
+ <div class="belt" aria-label="The order line: Submitted, Brief, Building, Testing, Delivered">
+  <svg viewBox="0 0 640 150" role="img">
+   <defs><linearGradient id="b" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2a2c31"/><stop offset="1" stop-color="#141518"/></linearGradient></defs>
+   <rect x="20" y="92" width="600" height="18" rx="9" fill="url(#b)"/>
+   <g fill="#55585f"><circle cx="40" cy="101" r="5"/><circle cx="160" cy="101" r="5"/><circle cx="280" cy="101" r="5"/><circle cx="400" cy="101" r="5"/><circle cx="520" cy="101" r="5"/><circle cx="600" cy="101" r="5"/></g>
+   <g class="rider"><g transform="translate(20,40)"><rect x="0" y="0" width="30" height="50" rx="7" fill="#fff" stroke="#141518" stroke-width="2.5"/><rect x="6" y="8" width="18" height="26" rx="3" fill="#3ccf9a"/><circle cx="15" cy="42" r="2.4" fill="#141518"/></g></g>
+   <g font-family="Urbanist,system-ui" font-weight="700" font-size="14" fill="currentColor" text-anchor="middle" style="color:var(--ink)">
+    <text x="60" y="138">Submitted</text><text x="185" y="138">Brief</text><text x="315" y="138">Building</text><text x="440" y="138">Testing</text><text x="570" y="138">Delivered</text></g>
+   <g stroke="#141518" stroke-width="2.5" fill="none" stroke-linecap="round"><path d="M185 30v-14h18v14"/><path d="M315 26l10-12 10 12"/><path d="M440 18a10 10 0 1 1 0 .1"/><path d="M563 22l6 6 12-12"/></g>
+  </svg>
+ </div>
+ <p class="cap">The same belt appears on the client's order page and on your business app's order view. Line-art cartoon style.</p>
+ <nav class="nav" aria-label="Sections"><a href="#why">Why</a><a href="#goals">Goals</a><a href="#constraints">Constraints</a><a href="#approaches">Approaches</a><a href="#how">How it works</a><a href="#security">Security</a><a href="#look">Look</a><a href="#data">Data</a><a href="#builder">Builder</a><a href="#calls">Calls to check</a><a href="#next">Next</a></nav>
+</div>
+
+<section class="band" id="why"><div class="wrap">
+ <h2>Why it exists</h2>
+ <p>Anyone can ask an AI to build an app now, but most people don't have the time, patience or skill to get it right. This is a side business, run alongside trucking, that builds personal phone apps that look good and work well. It's sold through your own gadget-style apps. The aim is for it to grow until it matches your trucking income, with safety nets in place, and then become your full-time work. It should run as close to on its own as possible.</p>
+ <h3>Success looks like</h3>
+ <ul>
+  <li>A stranger goes from a link to a paid, submitted request in under 10 minutes, on their phone, without help.</li>
+  <li>You get a clean summary alert and can send a brief back within 72 hours, from the road.</li>
+  <li>The client always knows where their app is, without having to email you.</li>
+  <li>You can see at a glance what came in, what went out, and what's yours versus the fund's.</li>
+  <li>Both apps show what you sell: clever, friendly, well-built personal apps.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="goals"><div class="wrap">
+ <h2>Goals, non-goals, anti-goals</h2>
+ <h3>Two products, one look</h3>
+ <ul>
+  <li><b>Client site (questionnaire and order pages):</b> an installable web app. The About link in each widget app goes straight to the questions.</li>
+  <li><b>Business app:</b> your installable web app for orders, money and alerts.</li>
+ </ul>
+ <h3>What clients get</h3>
+ <p>Installable web apps, like your recorder: a link, then "Add to Home Screen", and it works full screen. Each client also gets their app's full code. Store apps (Play Store and App Store) are a <b>Tier 2</b> goal.</p>
+ <h3>The plan</h3>
+ <div class="tiers">
+  <div><b>V1 · Factory floor</b>Questionnaire, payment, order pages, request inbox, brief, approve, build, revisions, deliver. Money tab with automatic card fees, expenses entered by hand or imported from CSV, the split as a setting, a visits counter, and the Upgrade Advisor. The <b>/studio mod</b> in Claude, and the <b>Insights</b> shelf with the brief-only rate.</div>
+  <div><b>V1.1</b>Live bank and card feed (Plaid or similar), turned on when the Upgrade Advisor says it's affordable.</div>
+  <div><b>V2 · Watchtower + Books</b>Email monitoring for complaints and legal issues, a complaint chat on the client site, and ad campaign tracking. <b>Books:</b> tax-category ledger, 1099-K matching, quarterly estimates, and a year-end tax packet ready for review and e-file.</div>
+  <div><b>V3 · Autopilot</b>Agents draft briefs and build apps, and you approve at first. A live Claude questionnaire if the numbers support it.</div>
+  <div><b>V4 · Treasury</b>Surplus reserves into investments: the app recommends and you approve. Brokerage connection later.</div>
+  <div><b>Tier 2</b>Store builds for clients. Store releases of your widget suite, with review monitoring.</div>
+ </div>
+ <h3>Non-goals (for now)</h3>
+ <ul>
+  <li>Web apps or websites as products for clients.</li>
+  <li>Claude running inside the business app. Briefs are written in Claude through the <code>/studio</code> mod, or pasted in.</li>
+  <li>Filing taxes without you. Books prepares everything, and you review and submit through IRS-approved e-file software or a tax preparer.</li>
+  <li>Changing prices from inside the apps. Prices are set in Settings, as in the business plan.</li>
+ </ul>
+ <h3>Anti-goals (a failure even if it works)</h3>
+ <ul>
+  <li><b>Money surprises:</b> charging anything more than the $10 brief fee before the client approves the brief, or a hold quietly expiring with nobody noticing.</li>
+  <li><b>A form that feels like paperwork.</b> If it reads like a tax return, it has failed.</li>
+  <li><b>Lock-in:</b> a client whose app dies when you stop hosting it. They always get the code.</li>
+  <li><b>Toy clutter:</b> gadget props everywhere. The controls are tactile, but the screens stay calm.</li>
+  <li>Keeping abandoned questionnaires forever.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="constraints"><div class="wrap">
+ <h2>Constraints</h2>
+ <ul>
+  <li><b>You're on the road.</b> Everything you do must work one-handed on your Android phone, in short sessions.</li>
+  <li><b>Brief turnaround of 72 hours or less,</b> because card holds expire after about 7 days.</li>
+  <li><b>Costs near $0 to start:</b> free tiers for Supabase, Resend and GitHub Pages. Stripe takes its per-payment fee. The Claude summary is about one cheap call per submission.</li>
+  <li><b>Business setup comes first:</b> a business bank account, licence, and Stripe and Supabase accounts in the business's name. That belongs to the business plan.</li>
+  <li><b>Security from day one:</b> see the Security section below.</li>
+  <li><b>Both apps</b> are set up as app-dev-harness describes, with the Dev tools notes panel kept separate from the app's own content.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="approaches"><div class="wrap">
+ <h2>Approaches considered</h2>
+ <p class="mute">Same in all three: GitHub Pages hosts the two apps and each client's app, Stripe takes payments, and Resend sends email.</p>
+ <table class="stack">
+  <thead><tr><th>Server side</th><th>Trade-off</th></tr></thead>
+  <tbody>
+   <tr><td data-l="Approach"><span class="pick">A. Supabase ✓ picked</span></td><td data-l="Trade-off">Database, file storage, password-free login links and server functions in one dashboard. $0 to start. Free projects sleep after a quiet week, which the weekly Upgrade Advisor check prevents. $25/mo later.</td></tr>
+   <tr><td data-l="Approach">B. Cloudflare</td><td data-l="Trade-off">Cheapest at scale and never sleeps. No built-in login or database screen, so more is wired by hand.</td></tr>
+   <tr><td data-l="Approach">C. Firebase</td><td data-l="Trade-off">Best Android push alerts. Needs Google's pay-as-you-go plan with a card on file, and ties you to Google's way of doing things.</td></tr>
+  </tbody>
+ </table>
+</div></section>
+
+<section class="band" id="how"><div class="wrap">
+ <h2>How it works</h2>
+ <h3>Client side</h3>
+ <ol class="flow">
+  <li><b>Home</b><span>A factory cartoon, one line on what you do, and <b>Begin</b>. Links from the widget apps skip this screen and go straight to question 1.</span></li>
+  <li><b>Questions</b><span>About 10–15 fixed screens, one question each: what the app is for, who uses it, the main screen, what it remembers, how it should feel, must-haves, and anything else. Some questions show or hide based on earlier answers. A progress belt runs along the top.</span></li>
+  <li><b>References</b><span>Upload photos, screenshots or links, each with an optional note.</span></li>
+  <li><b>Summary review</b><span>Claude turns the answers into itemised cards. Each card can be ticked ✓ or flagged ✎ with a note. <b>Rewrite flagged</b> sends only the flagged cards back to Claude, and they glow when they return. Up to 3 rewrite rounds. Then <b>Looks right</b>.</span></li>
+  <li><b>Plan</b><span>Choose the revision plan: Starter (2 revision rounds), 2 weeks, or 30 days. <b>Founding prices</b> for the first 20 clients are $49, $99 and $149. After that, <b>standard prices</b> are $79, $149 and $199. The plan sets the whole price.</span></li>
+  <li><b>Pay</b><span>The card is entered once. The brief fee is charged now and is non-refundable: $15 at founding prices, $19 at standard. It's <b>credited</b> toward the plan if they approve. The rest is <b>held</b>, not charged. The promise: a brief within 72 hours.</span></li>
+  <li><b>Save for later</b><span>Available on any screen before paying. An email link brings them back. There's a reminder on day 5, and the draft is deleted on day 7.</span></li>
+  <li><b>Order page</b><span>A private link, with no password, showing the factory belt and the current stage. Here they read and approve the brief (the held amount is charged), or decline (the hold is released and they keep the brief). Later the page shows the install link, revision notes and the code download. Emails only say "your order moved".</span></li>
+  <li><b>Revisions</b><span>Each delivered app includes a notes tool, like the Dev tools panel, for flagging bugs and tweaks. Notes appear on the order page and in your app. When the plan ends, or the client taps <b>Mark complete</b>, the order is final.</span></li>
+ </ol>
+ <h3>Your side: the business app</h3>
+ <ol class="flow">
+  <li><b>Floor</b><span>The home screen: today's line, with counts at each stage, anything due soon (holds expiring, briefs owed), and new-request alerts.</span></li>
+  <li><b>Request</b><span>The client's summary cards and references. <b>Copy for Claude</b> puts everything on your clipboard so you can write the brief in the Claude app. Then paste or upload the brief and <b>Send</b>.</span></li>
+  <li><b>Order</b><span>One page per client: the belt, the brief, payment state, revision notes, the install link and the repo. Buttons move the order along.</span></li>
+  <li><b>Money</b><span>A balance card with a trend line. Income (automatic from Stripe), expenses (Stripe fees are automatic; the rest entered by hand or from a CSV, with vendors remembered). The <b>waterfall</b> runs expenses → tax set-aside → reserves → split: you get 50% up to a $100k inflation-adjusted pay target, and the fund (education trust and family trust, 50/50) gets the rest. A split ring, plus personal emergency and exploration set-asides taken from your pay. The <b>Ready to go full time</b> card checks 5 conditions.</span></li>
+  <li><b>Upgrade Advisor</b><span>A card on Money. It checks weekly: profit averaged over 3 months, the expense trend, how many months of cash you have, and what's left after the split. It suggests an upgrade from your waiting list (bank feed, live Claude questionnaire, store builds, ads, and <b>Claude plan: Pro → Max 5× → Max 20×</b>, which triggers when business work keeps hitting usage limits) when the cost fits. It shows its reasoning, and you choose <b>Not yet</b> or <b>Plan it</b>. How careful it is comes down to two dials. If an upgrade is needed but profit can't carry it yet, it says so and offers <b>pay personally</b>: Books then logs it as an <b>owner-paid, reimbursable</b> expense and proposes repaying you when profit catches up.</span></li>
+  <li><b>Visits</b><span>Questionnaires started, saved, finished and paid, plus where visitors came from (which widget app, or direct).</span></li>
+  <li><b>Send to Claude</b><span>On any order. Saves the order as a folder in the private <code>studio-pipeline</code> repo, with client emails and payment details stripped out. The <code>/studio</code> mod reads it.</span></li>
+  <li><b>Insights</b><span>A shelf of trend notices, each with <b>Discuss</b> (sends it to <code>/studio</code>). The first one tracked is the <b>brief-only rate</b>: clients who paid $10 and then declined or never approved, shown over time and broken down by plan and source. Other notices: conversion drops, saved drafts that never come back, expenses rising faster than income.</span></li>
+  <li><b>Shelf</b><span>Your own app suite: each app's V1 scope, progress, launch checklist (store listing, privacy page, screenshots) and metrics after launch. Discuss any app through <code>/studio</code>.</span></li>
+  <li><b>Plan</b><span>The business plan checklist (LLC, EIN, D-U-N-S, CPA, accounts, trusts…) with progress. It starts from the business plan page.</span></li>
+  <li><b>Settings</b><span>Prices, the split rule, Advisor dials, the brief promise (72 h), and how long saved drafts are kept (7 days).</span></li>
+ </ol>
+ <h3>In Claude: the /studio mod</h3>
+ <ol class="flow">
+  <li><b>/studio</b><span>A sidebar listing every order sent to Claude: stage, first name, summary, references, plan, hold deadline. Insights sent over appear in their own group.</span></li>
+  <li><b>Discuss</b><span>Opens a conversation with the order folder loaded, just like the ideas mod. Used to draft and refine the brief.</span></li>
+  <li><b>Usage meter</b><span>Records Claude usage (tokens and session time) for business work, in three kinds: <b>client orders</b> (sessions opened from an order through Discuss or Build), <b>studio tools</b> (sessions in the business app, client site or /studio repos) and the <b>suite</b> (sessions in each suite app's repo, or opened from the Shelf). Anything untagged counts as personal and isn't recorded. Tagging is automatic by repo or order, with a quick manual tag for anything else. Each order and app shows its share of the month's Claude plan.</span></li>
+  <li><b>Return brief</b><span>Commits <code>brief.md</code> to the order folder. The business app picks it up and puts it on the order, ready for you to send.</span></li>
+ </ol>
+</div></section>
+
+<section class="band" id="security"><div class="wrap">
+ <h2>Security</h2>
+ <ul>
+  <li><b>Cards never touch your servers:</b> Stripe's hosted checkout takes the card.</li>
+  <li><b>Your login:</b> a passkey (fingerprint), and only your account is allowed in the business app.</li>
+  <li><b>Database rules (row-level security):</b> an order link can read only its own order. Links are long random tokens that expire once the order is complete.</li>
+  <li><b>Uploads:</b> a private bucket, reachable only through signed links that expire within minutes.</li>
+  <li><b>Secret keys</b> (Stripe, Claude, Resend) live only in server functions, never in either app.</li>
+  <li><b>Stripe webhooks</b> are checked by signature, so fake payment messages are rejected.</li>
+  <li><b>Questionnaire:</b> a bot check and rate limits.</li>
+  <li><b>Audit log</b> of every change to money and orders.</li>
+  <li><b>Keep as little as possible:</b> drafts deleted after 7 days, and client details stay out of GitHub and Claude.</li>
+  <li><b>Before launch:</b> a full security review pass, dependency scanning, and backups switched on.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="look"><div class="wrap">
+ <h2>Look</h2>
+ <ul>
+  <li><b>From the sleek references:</b> light grey and white backgrounds, near-black pill buttons, large rounded cards, lots of empty space, bold rounded type, a floating bottom nav with a centre <b>+</b>, and arc gauges.</li>
+  <li><b>From the podcast screens:</b> black-ink line cartoons. The theme is a friendly mobile-app factory: conveyor belts, little robot arms, phones being boxed and shipped.</li>
+  <li><b>Tactile gadget style, on the controls only:</b> knobs, keys and toggles get the tactile texture and press feel. Each sits on its own on the background with soft shadows and no device shell around it. A few real gadgets appear only where they report something: the revision-plan dial, and a briefs-waiting meter.</li>
+  <li><b>Both apps share the same look</b> and are equally inviting. The client site leans more on cartoons. Your app leans more on numbers, but with the same feel.</li>
+  <li><b>Name and logo (chosen):</b> <b>NinthWindow</b>, written joined in Urbanist, with "Ninth" at 800 weight and "Window" at 500 in grey. The symbol is a cube of 3 faces × 3 strip panes, so 9 windows, one face per shelf (Learn, Tools, Play), with one pane lit mint. The <b>Pearl</b> (milky plastic) cube is the main logo, and the <b>line drawing</b> is the small icon (white on a dark tile) and the sticker mark. "Ninth" is never written as "9th".</li>
+  <li><b>Hidden layer:</b> with A=1 through Z=26, NINTHWINDOW sums to 153, which reduces to 9. 153 = 1³+5³+3³, and repeatedly summing the cubes of the digits of any multiple of 3 ends at 153. It's a tribute to Eight Windows: the studio is the ninth.</li>
+  <li>The finance screen is an original design in this style. The finance photo is not used.</li>
+ </ul>
+ <h3>Approved mockup screens</h3>
+ <div class="shots">
+  <figure><img src="shots/summary-review.jpg" alt="Client summary review screen" loading="lazy"><figcaption>Client: summary review. Two cards ticked, one flagged with a note.</figcaption></figure>
+  <figure><img src="shots/order-page.jpg" alt="Client order page" loading="lazy"><figcaption>Client: order page. Brief ready, $10 paid, $69 held, hold to approve.</figcaption></figure>
+  <figure><img src="shots/floor.jpg" alt="Business app floor screen" loading="lazy"><figcaption>Business app: the Floor. Briefs-owed meter, line counts, what needs you.</figcaption></figure>
+  <figure><img src="shots/money.jpg" alt="Business app money screen" loading="lazy"><figcaption>Business app: Money. Profit trend, you/fund split ring, Upgrade Advisor card.</figcaption></figure>
+ </div>
+ <p class="mute">Sample clients and numbers. Not mocked yet: home, questions, plan dial and pay, request detail, settings.</p>
+</div></section>
+
+<section class="band" id="data"><div class="wrap">
+ <h2>Data and handoff formats</h2>
+ <pre>Draft    { id, answers{}, uploads[], resumeToken, savedAt, expiresAt /* +7d */, source /* widget app or direct */ }
+Order    { id, clientEmail, orderToken /* private page link */, plan, price,
+           stage: "submitted"|"brief"|"approved"|"building"|"testing"|"delivered"|"complete"|"declined",
+           summary: [{ key, title, text, flagged, note }], rewriteRounds,
+           payment: { feeIntent /* $10, charged */, holdIntent /* rest, held */, holdExpiresAt },
+           briefUrl, approvedAt, appUrl, repoUrl, planEndsAt }
+Note     { orderId, from: "client"|"you", text, screenshot?, createdAt, resolved }
+Money    { id, date, kind: "income"|"expense", amount, vendor, category, source: "stripe"|"manual"|"csv"|"bank" }
+Settings { prices{ founding, standard, foundingLimit: 20 }, payTarget: 100000, inflationAdjust: true, reserveTargets{}, taxRate, advisor{ cushionMonths, maxShareOfProfit }, briefHours: 72, draftDays: 7 }
+Insight  { id, kind, title, detail, metric, window, createdAt, status: "new"|"sent"|"discussed"|"dismissed" }
+Usage    { sessionId, date, kind: "client"|"tools"|"suite", ref /* order id or app */, tokens, minutes, planShare }
+Money.paidBy: "business"|"owner" ; Money.reimbursable, reimbursedAt
+Upgrade  { name, monthlyCost, benefit, status: "waiting"|"suggested"|"planned"|"done" }</pre>
+ <ul>
+  <li><b>Handoff to Claude:</b> Copy for Claude gives Markdown with the summary cards, references (links) and the plan. A brief comes back as Markdown or PDF.</li>
+  <li><b>Pipeline repo</b> (private, <code>studio-pipeline</code>), one folder per order:
+<pre>orders/0142-plant-shelf/
+  order.md        header: order, firstName, stage, plan, holdEndsAt, status
+                  body: summary cards, flags and notes
+  refs/01.jpg     client references (no EXIF)
+  brief.md        written back by /studio
+insights/2026-12-06-brief-only-rate.md</pre></li>
+  <li><b>Delivery:</b> one GitHub repo per client under the studio account, with Pages switched on. The client gets the link plus the code as a zip, or the repo can be transferred to them.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="builder"><div class="wrap">
+ <h2>Left to the builder</h2>
+ <ul>
+  <li>The exact question wording and branching. A draft question set needs your review.</li>
+  <li>How Stripe is wired: two PaymentIntents (the $10 charged at once, the rest with manual capture) or a single one. Plus what happens if a hold expires: email the client to re-confirm.</li>
+  <li>Phone alerts: web push to your installed app, with email as a fallback.</li>
+  <li>The CSV importer's bank formats, and the category guessing.</li>
+  <li>The Upgrade Advisor's maths, within the rules above.</li>
+  <li>The illustration set: drawn as SVG line art, in one consistent stroke weight.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="calls"><div class="wrap">
+ <h2>Calls made for you (check these)</h2>
+ <ul class="calls">
+  <li><b>Two separate installable apps</b> (client site and business app) on one Supabase back end. Not one app with a login.</li>
+  <li><b>Rewrite rounds capped at 3</b> per client, to limit API cost.</li>
+  <li><b>Saved drafts:</b> a reminder email on day 5, deleted on day 7.</li>
+  <li><b>Declining the brief</b> releases the hold, and the client keeps the brief for their $10.</li>
+  <li><b>Revisions end</b> when the plan's time runs out or the client taps Mark complete, whichever comes first. For the cheapest plan, "a couple" means 2 rounds.</li>
+  <li><b>Delivered apps include a notes tool</b> during the revision period. It's removed or hidden once the order is complete.</li>
+  <li><b>The weekly Upgrade Advisor check</b> also keeps the free Supabase project awake.</li>
+  <li><b>Palette:</b> greys, near-black and one mint accent. Fonts: Urbanist for headings, Inter for text. Both can be nudged in the mockups.</li>
+  <li><b>/studio pulls from a GitHub repo</b>, not the live database (your pick). The brief returns through the same folder.</li>
+  <li><b>The brief-only rate counts</b> both declined briefs and briefs never approved before the hold expired.</li>
+  <li><b>Passkey login</b> for your business app.</li>
+  <li><b>Business:</b> a Georgia single-member LLC with a registered agent service. Availability of the name with the Georgia Secretary of State, the domain and the trademark is still to be confirmed.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="next"><div class="wrap">
+ <h2>What comes next</h2>
+ <ol>
+  <li><span class="pick">✓</span> Mockups approved.</li>
+  <li><span class="pick">✓</span> Business plan: see <a href="https://claude.ai/artifact/LjrsMSqjHEteSjLMFs1sJk">NinthWindow: business plan</a>.</li>
+  <li>Build plan for V1: client site → business app order flow → <code>/studio</code> mod → Money and Insights.</li>
+  <li>Later: V1.1 bank feed → V2 Watchtower → V3 Autopilot → Tier 2 stores.</li>
+ </ol>
+ <div style="height:30px"></div>
+</div></section>
+</body>
+</html>

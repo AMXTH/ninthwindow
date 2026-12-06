@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NinthWindow: business plan</title>
+<link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@500;600;700;800&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a plain working plan; decisions stated, my calls flagged, open items listed.
+   IDEA: the money waterfall: every dollar falls through the same buckets.
+   PICTURE: the waterfall drawn as stacked bands, with your share and the two trusts at the bottom.
+   COLOUR and TYPE: NinthWindow greys, near-black, one mint accent; Urbanist + Inter.
+   LAYOUT: one column; checklist at the end becomes the Plan tab. */
+:root{color-scheme:light dark;--bg:light-dark(#eef0f2,#141518);--card:light-dark(#fff,#1e2024);--ink:light-dark(#141518,#eef0f2);
+ --mute:light-dark(#62666d,#a2a6ad);--line:light-dark(rgba(0,0,0,.09),rgba(255,255,255,.1));--pill:light-dark(#141518,#eef0f2);--pillink:light-dark(#fff,#141518);
+ --acc:#3ccf9a;--disp:'Urbanist',system-ui,sans-serif;--ui:'Inter',system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--ui);overflow-x:clip}
+.wrap{max-width:900px;margin:0 auto;padding:0 max(5vw,16px)}
+.band{padding:clamp(26px,4vw,48px) 0;border-top:1px solid var(--line)}
+h1,h2,h3{font-family:var(--disp);line-height:1.05;text-wrap:balance;margin:0 0 .45em}
+h1{font-size:clamp(34px,6vw,50px);font-weight:800}
+h2{font-size:clamp(24px,3.6vw,32px);font-weight:800}
+h3{font-size:19px;font-weight:700;margin-top:1.2em}
+p,li{max-width:68ch}
+.top{padding:28px 0 8px;font:600 13px var(--ui);color:var(--mute)}
+.mute{color:var(--mute)}
+.nav{display:flex;gap:8px;flex-wrap:wrap;font-size:14px;padding:10px 0 16px}
+.nav a{color:var(--pillink);background:var(--pill);padding:6px 12px;border-radius:99px;text-decoration:none}
+.fall{display:grid;gap:8px;margin:18px 0}
+.fall div{background:var(--card);border-radius:18px;padding:12px 16px;display:grid;grid-template-columns:34px 1fr;gap:10px;align-items:start;box-shadow:0 14px 26px -20px rgba(0,0,0,.35)}
+.fall b.n{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--pill);color:var(--pillink);font:800 15px var(--disp)}
+.fall .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px;padding:0;box-shadow:none;background:none}
+.fall .split span{background:light-dark(#f3f4f6,#26282d);border-radius:12px;padding:8px 10px;font-size:14px}
+.fall .split span.m{box-shadow:inset 0 0 0 2px var(--acc)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 8px;border-bottom:1px solid var(--line)}
+th{font:700 13px var(--ui);color:var(--mute)}
+td.r,th.r{text-align:right;white-space:nowrap}
+.calls li{margin:.5em 0}
+.chk{list-style:none;padding:0;display:grid;gap:6px}
+.chk li{background:var(--card);border-radius:12px;padding:9px 12px 9px 40px;position:relative;max-width:none}
+.chk li::before{content:"";position:absolute;left:12px;top:12px;width:16px;height:16px;border-radius:5px;border:2px solid var(--mute)}
+.chk li.done::before{background:var(--acc);border-color:var(--acc)}
+.chk small{color:var(--mute)}
+.scroll{overflow-x:auto}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:3px 0;text-align:left}.stack td::before{content:attr(data-l);display:block;font:700 12px var(--ui);color:var(--mute)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <div class="top">Business plan · NinthWindow · 6 Dec 2026 · draft from our chop-up · companion to the <a href="https://claude.ai/artifact/Vt2qDtHP4eDC8B2zVHogdn">design brief</a></div>
+ <h1>Personal apps, made well, run from the road</h1>
+ <p>NinthWindow builds personal phone apps for clients and publishes its own suite of learning and tool apps. It starts as a side business alongside trucking, and moves to full time when five safety conditions hold. There's no mission statement: the look, the feel, and the quality of the work and the service are the statement.</p>
+ <nav class="nav" aria-label="Sections"><a href="#entity">Entity</a><a href="#name">Name</a><a href="#offer">Offer &amp; prices</a><a href="#money">Money</a><a href="#suite">App suite</a><a href="#marketing">Marketing</a><a href="#fulltime">Full time</a><a href="#later">Later</a><a href="#calls">Calls to check</a><a href="#todo">Checklist</a></nav>
+</div>
+
+<section class="band" id="entity"><div class="wrap">
+ <h2>Entity and setup</h2>
+ <ul>
+  <li><b>Georgia single-member LLC,</b> NinthWindow LLC. Georgia matches your CDL and tax home. It costs about $100 to form and $50 a year. Forming in Wyoming, Delaware or New Hampshire would add a second state's fees with no tax benefit while your home is Georgia.</li>
+  <li><b>Registered agent service</b> (about $50–125 a year) receives legal mail and keeps your home address off public records. A virtual mailbox is optional.</li>
+  <li><b>Taxes:</b> by default all LLC profit is your income (Schedule C plus self-employment tax), including money set aside for the fund. Ask the CPA about an S-corp election once profit passes roughly $50–80k.</li>
+  <li><b>Interstate trucker wages</b> are taxable only by your home state (49 U.S.C. §14503), so keep one consistent home: Georgia.</li>
+  <li><b>Accounts in the LLC's name:</b> a business bank account, Stripe, Supabase, Resend, GitHub organisation, and a Google Play <b>organisation</b> developer account (needs a free D-U-N-S number).</li>
+  <li>One-time CPA check (about $100–200) before filing. Not legal or tax advice. Rates and thresholds change.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="name"><div class="wrap">
+ <h2>Name and brand</h2>
+ <ul>
+  <li><b>NinthWindow,</b> written joined in Urbanist: "Ninth" at 800 weight, "Window" at 500 in grey. Logo: the Pearl cube (3 faces × 3 strip panes, so 9 windows, one pane lit mint). Small icon: the line-drawn cube, white on a dark tile.</li>
+  <li><b>Hidden layer:</b> NINTHWINDOW → 153 → 9. 153 = 1³+5³+3³. It's the window after Eight Windows.</li>
+  <li><b>Checked 6 Dec 2026:</b> no USPTO trademark filings for Ninth Window, 9th Window or NinthWindow (58 live "Ninth …" marks, none with Window). The Georgia name was confirmed available by you. <code>ninthwindow.com</code> and <code>ninthwindow.app</code> are registered (GoDaddy, privacy on). Still to do: domain lock, 2FA, auto-renew.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="offer"><div class="wrap">
+ <h2>Offer and prices</h2>
+ <p>Clients get an installable web app (link, then Add to Home Screen) plus its full code. Store apps for clients are Tier 2.</p>
+ <div class="scroll"><table>
+  <thead><tr><th>Item</th><th class="r">Founding price (first 20 clients)</th><th class="r">Standard</th></tr></thead>
+  <tbody>
+   <tr><td>Brief fee: charged at submit, non-refundable, <b>credited</b> to the plan on approval</td><td class="r">$15</td><td class="r">$19</td></tr>
+   <tr><td>Starter: 2 revision rounds</td><td class="r"><b>$49</b></td><td class="r">$79</td></tr>
+   <tr><td>2 weeks of revisions and tweaks</td><td class="r"><b>$99</b></td><td class="r">$149</td></tr>
+   <tr><td>30 days of revisions and tweaks</td><td class="r"><b>$149</b></td><td class="r">$199</td></tr>
+  </tbody></table></div>
+ <ul>
+  <li><b>Why these numbers:</b> freelancers charge about $5k–50k for a simple app (US rates $60–200 an hour), and agencies charge $3.5k–7k for a spec document alone. At the old $29, a 4–6 hour job pays you about $5–7 an hour. These prices stay far below the market while paying for your time.</li>
+  <li>Oversized apps are re-quoted in the brief. Prices are a setting in the business app. The switch to standard prices happens automatically after the 20th paid client, and Insights watches for any drop in sign-ups.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="money"><div class="wrap">
+ <h2>The money waterfall</h2>
+ <p>Every dollar of income falls through these buckets in order. Each bucket's target is worked out from your real numbers, not fixed percentages.</p>
+ <div class="fall">
+  <div><b class="n">1</b><span><b>Expenses:</b> servers, API, Claude Code, maintenance, ads, card fees, and anything else the business needs. Sized from your actual spending plus bills it knows are coming.</span></div>
+  <div><b class="n">2</b><span><b>Tax set-aside:</b> about 25–30% of profit for federal, Georgia and self-employment tax, paid as quarterly estimates.</span></div>
+  <div><b class="n">3</b><span><b>Reserves:</b> emergency (target: 3 months of expenses), legal, upgrades, licensing. Each fills to its target and refills when drawn on. <b>Surplus above the targets</b> flows to investments (V4 Treasury).</span></div>
+  <div><b class="n">4</b><span><b>Net profit split</b>
+   <span class="split"><span><b>You:</b> 50% until your pay reaches <b>$100k a year</b> (raised with inflation each year). Above that, your pay stays at the target, so the split reaches 10/90 at $1M net. Your pay never drops as the business grows.</span><span class="m"><b>The fund:</b> the rest, split 50/50 between an <b>education trust</b> (digital roots, frames of reference, maths and mythology) and a <b>family trust</b>.</span></span></span></div>
+  <div><b class="n">5</b><span><b>From your pay:</b> a personal emergency fund (6–12 months of living costs) and an <b>exploration fund</b> for travelling and working from anywhere, which later rolls into a retirement fund. Both are set aside automatically.</span></div>
+ </div>
+ <div class="scroll"><table>
+  <thead><tr><th class="r">Net profit / yr</th><th class="r">Your pay</th><th class="r">Your share</th><th class="r">Fund</th></tr></thead>
+  <tbody>
+   <tr><td class="r">$100k</td><td class="r">$50k</td><td class="r">50%</td><td class="r">$50k</td></tr>
+   <tr><td class="r">$200k</td><td class="r">$100k</td><td class="r">50%</td><td class="r">$100k</td></tr>
+   <tr><td class="r">$500k</td><td class="r">$100k</td><td class="r">20%</td><td class="r">$400k</td></tr>
+   <tr><td class="r">$1M</td><td class="r">$100k</td><td class="r">10%</td><td class="r">$900k</td></tr>
+  </tbody></table></div>
+ <p class="mute">In today's dollars, before tax. The $100k target rises with inflation.</p>
+</div></section>
+
+<section class="band" id="suite"><div class="wrap">
+ <h2>The NinthWindow app suite</h2>
+ <p>Three shelves: <b>Learn</b>, <b>Tools</b> and <b>Play</b>. The aim is training and learning that's easy to grasp and fun, even addictively fun. Every About page links to the questionnaire. Launch is the free shelf on <code>ninthwindow.app</code> plus Google Play under the organisation account ($25 once; Google takes 15% of paid sales).</p>
+ <table class="stack">
+  <thead><tr><th>App</th><th>Shelf</th><th>Price</th><th>Status</th></tr></thead>
+  <tbody>
+   <tr><td data-l="App"><b>Eight Windows</b>: the flagship and "business card", which has to look, feel and work great</td><td data-l="Shelf">Play</td><td data-l="Price">Free</td><td data-l="Status">In development</td></tr>
+   <tr><td data-l="App">Digital Root app</td><td data-l="Shelf">Learn</td><td data-l="Price">Free</td><td data-l="Status">Needs a rework</td></tr>
+   <tr><td data-l="App">Idea Deck</td><td data-l="Shelf">Tools</td><td data-l="Price">Free</td><td data-l="Status">In development</td></tr>
+   <tr><td data-l="App">Ancient Languages: hieroglyphs, Latin and Ancient Greek, learned by translating real documents in small pieces</td><td data-l="Shelf">Learn</td><td data-l="Price">Free</td><td data-l="Status">Started elsewhere, handoff coming</td></tr>
+   <tr><td data-l="App">Stem Splitter</td><td data-l="Shelf">Tools</td><td data-l="Price">Free, paid or not offered, depending on server costs</td><td data-l="Status">In development</td></tr>
+   <tr><td data-l="App"><b>Ear Candy</b>: ear training for notes, keys, chords, reading and writing notation</td><td data-l="Shelf">Learn</td><td data-l="Price">Free tier + $1.99–2.99 unlock</td><td data-l="Status">In development</td></tr>
+   <tr><td data-l="App">Synth sound design: games and challenges</td><td data-l="Shelf">Learn</td><td data-l="Price">Free tier + unlock</td><td data-l="Status">Idea</td></tr>
+   <tr><td data-l="App">Math app: Brilliant-style, from beginner to college level, with digital-root discovery tools</td><td data-l="Shelf">Learn</td><td data-l="Price">To be decided</td><td data-l="Status">Needs a redesign</td></tr>
+   <tr><td data-l="App">Spanish immersion: learn by interacting, the way a native speaker does</td><td data-l="Shelf">Learn</td><td data-l="Price">To be decided</td><td data-l="Status">Idea</td></tr>
+  </tbody></table>
+ <p>Each app's V1 scope, progress, launch checklist and metrics are tracked on the <b>Shelf</b> tab of the business app, and can be discussed through <code>/studio</code>. Each app needs a chop-up of its own to define V1.</p>
+</div></section>
+
+<section class="band" id="marketing"><div class="wrap">
+ <h2>Marketing</h2>
+ <ul>
+  <li><b>Phase A, organic, $0:</b> free apps on the site and Play, About-page links, short screen recordings of the widgets (TikTok, YouTube Shorts), and Reddit and communities around maths, music production and productivity.</li>
+  <li><b>Phase B, paid test, $50–100 a month across 2 channels,</b> starting at whichever comes first: <b>5 client orders delivered end to end</b> with no broken steps, or <b>60 days</b> after launch. The Upgrade Advisor proposes the amount from your actual profit.</li>
+  <li><b>Phase C, a launch push</b> of $300–500, only once there are reviews and finished client apps to show.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="fulltime"><div class="wrap">
+ <h2>Ready to go full time</h2>
+ <p>A card in the business app lights up only when all of these have held:</p>
+ <ol>
+  <li>Business pay at or above your trucking pay for <b>6 months in a row</b>.</li>
+  <li>Personal emergency fund at <b>6–12 months</b> of living costs.</li>
+  <li>Business reserves full: emergency, legal, tax.</li>
+  <li><b>Health insurance</b> in place, with its cost included in your pay target.</li>
+  <li>Steady demand: orders not shrinking over the last quarter.</li>
+ </ol>
+ <p class="mute">Optional sixth: exploration fund started.</p>
+</div></section>
+
+<section class="band" id="later"><div class="wrap">
+ <h2>Later</h2>
+ <ul>
+  <li><b>Two legal trusts</b> (education and family), designed with an estate attorney. Ask whether the education trust should be charitable (a charitable trust, private foundation or donor-advised fund) so gifts to it are tax-deductible.</li>
+  <li><b>V4 Treasury:</b> surplus reserves invested in stocks, bonds and ETFs. The app recommends and you approve every move. Automatic trading through a brokerage connection comes later and still needs your approval. Set the investment mix with a fee-only advisor.</li>
+  <li><b>Retirement fund,</b> fed by the exploration fund.</li>
+  <li><b>Tier 2:</b> store apps for clients, and the iPhone App Store for the suite ($99 a year).</li>
+ </ul>
+</div></section>
+
+<section class="band" id="calls"><div class="wrap">
+ <h2>Calls made for you (check these)</h2>
+ <ul class="calls">
+  <li>The tax set-aside sits before the profit split, at about 25–30%.</li>
+  <li>The emergency reserve target is 3 months of business expenses.</li>
+  <li>The personal emergency fund and exploration fund come out of your pay, not the business.</li>
+  <li>The pay target is $100k a year in today's dollars, adjusted for inflation every January.</li>
+  <li>The brief fee is credited toward the plan when the client approves.</li>
+  <li>"Founding client" ends after the 20th paid order.</li>
+  <li>Google Play organisation account under the LLC, not a personal account.</li>
+  <li><b>Claude subscription:</b> the business pays its share, measured by the /studio usage meter across client orders, studio tools and the suite. If an upgrade is needed before profit can carry it, you pay personally and it's logged as an owner-paid reimbursable expense, repaid later.</li>
+ </ul>
+</div></section>
+
+<section class="band" id="todo"><div class="wrap">
+ <h2>Checklist</h2>
+ <p class="mute">This becomes the starting content of the <b>Plan</b> tab.</p>
+ <ul class="chk">
+  <li class="done">Choose the name: NinthWindow</li>
+  <li class="done">Check the trademark (USPTO): clear</li>
+  <li class="done">Confirm the Georgia name is available</li>
+  <li class="done">Register ninthwindow.com and ninthwindow.app, with privacy on</li>
+  <li>Turn on 2FA, domain lock and auto-renew at GoDaddy <small>· and check the renewal price</small></li>
+  <li>Hire a registered agent service <small>· $50–125 a year</small></li>
+  <li>Form NinthWindow LLC with the Georgia Secretary of State <small>· about $100</small></li>
+  <li>Get an EIN from the IRS <small>· free, online, takes minutes</small></li>
+  <li>Request a D-U-N-S number <small>· free, up to about 30 days</small></li>
+  <li>Open a business bank account <small>· needs the LLC papers and EIN</small></li>
+  <li>One-time CPA check: taxes, S-corp timing, quarterly estimates</li>
+  <li>Create Stripe, Supabase, Resend and a GitHub organisation, all in the LLC's name</li>
+  <li>Google Play organisation developer account <small>· $25, after the D-U-N-S number</small></li>
+  <li>Change the domain registrant to NinthWindow LLC</li>
+  <li>Set up DNS: GitHub Pages, plus SPF, DKIM and DMARC for email</li>
+  <li>Privacy policy and terms pages on ninthwindow.app</li>
+  <li>Plan health insurance for the full-time move</li>
+  <li>Meet an estate attorney about the two trusts <small>· later</small></li>
+  <li>Meet a fee-only advisor about investments <small>· later, V4</small></li>
+ </ul>
+</div></section>
+<div style="height:30px"></div>
+</body>
+</html>
