@@ -34,6 +34,6 @@ export function siteFor(rawBase: string | undefined) {
     },
     navigateFallback: `${base}index.html`,
     // the root service worker's scope covers /dev/ too: leave the preview's pages to the network (and its own worker)
-    navigateFallbackDenylist: preview ? [] : [/^\/dev\//],
+    navigateFallbackDenylist: preview ? [] : [/^\/dev(\/|$)/],
   };
 }

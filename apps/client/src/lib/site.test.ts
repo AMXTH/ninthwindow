@@ -11,6 +11,9 @@ describe('siteFor', () => {
     expect(s.title).toBe('NinthWindow');
     expect(s.navigateFallbackDenylist.some((r) => r.test('/dev/'))).toBe(true);
     expect(s.navigateFallbackDenylist.some((r) => r.test('/dev/index.html'))).toBe(true);
+    // typed without the slash: Pages redirects /dev to /dev/, but only if the root worker leaves the navigation alone
+    expect(s.navigateFallbackDenylist.some((r) => r.test('/dev'))).toBe(true);
+    expect(s.navigateFallbackDenylist.some((r) => r.test('/devices'))).toBe(false);
     expect(s.navigateFallbackDenylist.some((r) => r.test('/'))).toBe(false);
   });
 

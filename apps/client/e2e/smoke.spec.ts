@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { Route } from '../src/router.ts';
 import { FUNCTIONS, mockBackend, seedFlow, TOKEN } from './mock.ts';
 
 /**
@@ -42,7 +43,8 @@ type Smoke = {
   press: (page: Page, mock: Mock) => Promise<void>;
 };
 
-const ROUTES: Record<string, Smoke> = {
+/** One entry per route name in src/router.ts: `satisfies` makes typecheck fail when a route is added or renamed. */
+const ROUTES = {
   home: {
     hash: '#home',
     press: async (page, mock) => {
@@ -52,7 +54,7 @@ const ROUTES: Record<string, Smoke> = {
       await expect.poll(() => mock.named('track').map((c) => c.body.kind)).toContain('start');
     },
   },
-  question: {
+  q: {
     hash: '#q-purpose',
     press: async (page, mock) => {
       await expect(h1(page)).toBeVisible();
@@ -168,15 +170,10 @@ const ROUTES: Record<string, Smoke> = {
       await expect(page).toHaveURL(/#q-users$/);
     },
   },
-};
-
-test('the smoke test covers every route the router knows', () => {
-  // src/router.ts Route names; `question` is the `q` route
-  expect(Object.keys(ROUTES).sort()).toEqual(['home', 'order', 'paid', 'plan', 'question', 'refs', 'resume', 'start', 'summary']);
-});
+} satisfies Record<Route['name'], Smoke>;
 
 for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
-  for (const [name, r] of Object.entries(ROUTES)) {
+  for (const [name, r] of Object.entries(ROUTES) as [Route['name'], Smoke][]) {
     test(`smoke ${name} at ${size.width}×${size.height}`, async ({ page }) => {
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
