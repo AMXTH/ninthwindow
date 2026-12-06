@@ -23,6 +23,8 @@ export interface Db {
   insertDraft(row: Omit<DraftRow, 'id'>): Promise<void>;
   updateDraft(hash: string, patch: DraftPatch): Promise<void>;
   insertVisit(kind: VisitKind, source: string | null): Promise<void>;
+  /** Signed upload URL for a path in the private `uploads` bucket (single use, cannot overwrite). */
+  createSignedUploadUrl(path: string): Promise<string>;
 }
 
 function must<T>(r: { data: T; error: unknown }): T {
@@ -56,6 +58,10 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async insertVisit(kind, source) {
       must(await sb.from('visits').insert({ kind, source }));
+    },
+    async createSignedUploadUrl(path) {
+      const r = await sb.storage.from('uploads').createSignedUploadUrl(path);
+      return must(r)!.signedUrl;
     },
   };
 }
@@ -92,5 +98,6 @@ export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: Visit
       visits.push({ kind, source });
       return Promise.resolve();
     },
+    createSignedUploadUrl: (path) => Promise.resolve(`https://signed.test/${path}`),
   };
 }
