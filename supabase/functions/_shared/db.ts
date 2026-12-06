@@ -1,4 +1,4 @@
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2.120.0';
 import { DEFAULT_PRICES } from './pricing.ts';
 
 export interface DraftRow {

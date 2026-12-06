@@ -26,4 +26,4 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - run: deno test --config supabase/functions/deno.json supabase/functions
+      - run: deno test --config supabase/functions/deno.json --allow-read=supabase/functions supabase/functions

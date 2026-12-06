@@ -38,7 +38,7 @@ jobs:
         with:
           deno-version: v2.x
       # the same tests CI runs; nothing is deployed if one fails
-      - run: deno test --config supabase/functions/deno.json supabase/functions
+      - run: deno test --config supabase/functions/deno.json --allow-read=supabase/functions supabase/functions
       - uses: supabase/setup-cli@v1
         with:
           version: 3.5.0
