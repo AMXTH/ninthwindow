@@ -24,7 +24,12 @@ export function makeHandler(deps: Deps) {
       number: o.number, firstName: o.first_name ?? '', stage: o.stage, paymentState: o.payment_state, plan: o.plan,
       feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, summary: cards(o.summary),
     };
-    if (o.brief_path) body.briefUrl = await deps.db.createBriefUrl(o.brief_path);
+    if (o.brief_path) {
+      // a storage hiccup must not hide the order: the page shows it without the download link
+      const url = await deps.db.createBriefUrl(o.brief_path).catch(() => null);
+      if (url) body.briefUrl = url;
+      else console.warn('brief_url_failed');
+    }
     return json(body, 200, origin);
   });
 }

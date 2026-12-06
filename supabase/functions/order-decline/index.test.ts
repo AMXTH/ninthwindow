@@ -1,11 +1,11 @@
-import { assertEquals } from 'jsr:@std/assert@1';
+import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as decline } from './index.ts';
 
 const cancels = (s: ReturnType<typeof setupOrder>) => s.calls.filter((c) => c.path.endsWith('/cancel'));
 const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind);
 
-Deno.test('decline claims declined/releasing BEFORE cancelling the hold (Idempotency-Key cancel-<orderId>), then released', async () => {
+Deno.test('decline claims declined/releasing BEFORE cancelling the hold (Idempotency-Key cancel-<intent>-<attempt>), then released', async () => {
   let atCancel: unknown[] = [];
   const s = setupOrder({
     cancel: () => {
@@ -18,7 +18,7 @@ Deno.test('decline claims declined/releasing BEFORE cancelling the hold (Idempot
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { stage: 'declined', paymentState: 'released' });
   assertEquals(atCancel, ['declined', 'releasing'], 'the cancel webhook can no longer mark hold_expired');
-  assertEquals(cancels(s), [{ method: 'POST', path: '/payment_intents/pi_hold_1/cancel', key: `cancel-${o.id}` }]);
+  assertEquals(cancels(s), [{ method: 'POST', path: '/payment_intents/pi_hold_1/cancel', key: 'cancel-pi_hold_1-1' }]);
   assertEquals([o.stage, o.payment_state], ['declined', 'released']);
   assertEquals(kinds(s), ['order_declined', 'hold_released']);
 });
@@ -61,6 +61,19 @@ Deno.test('any other cancel failure keeps the decline (200), leaves releasing an
   }
 });
 
+Deno.test('a hold already captured when the cancel runs keeps the decline and alerts the owner (release_failed_captured)', async () => {
+  const s = setupOrder({
+    cancel: () => ({ status: 400, body: { error: { type: 'invalid_request_error', code: 'payment_intent_unexpected_state',
+      payment_intent: { id: 'pi_hold_1', status: 'succeeded' } } } }),
+  });
+  const o = await seedOrder(s.db);
+  const res = await decline(s.deps)(post({ orderToken: TOKEN }));
+  assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'releasing' }]);
+  assertEquals([o.stage, o.payment_state], ['declined', 'releasing']);
+  assertEquals(kinds(s), ['order_declined', 'release_failed_captured']);
+  assertEquals(s.db.orderEvents[1].detail.pi_status, 'succeeded');
+});
+
 Deno.test('a repeated decline while still releasing retries the cancel and finishes the release', async () => {
   let fail = true;
   const s = setupOrder({
@@ -72,7 +85,10 @@ Deno.test('a repeated decline while still releasing retries the cancel and finis
   fail = false;
   const res = await decline(s.deps)(post({ orderToken: TOKEN }));
   assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'released' }]);
-  assertEquals(cancels(s).every((c) => c.key === `cancel-${o.id}`), true);
+  const keys = cancels(s).map((c) => c.key);
+  assertEquals(keys.length, 2);
+  assert(keys[0] !== keys[1], 'a retry gets a new Idempotency-Key, so the cached 503 is not replayed');
+  assertEquals(kinds(s), ['order_declined', 'release_failed', 'release_retry', 'hold_released']);
 });
 
 Deno.test('decline with no hold to cancel: no Stripe call; an expired hold stays hold_expired', async () => {

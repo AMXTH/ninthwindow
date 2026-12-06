@@ -9,13 +9,13 @@ export interface StripeReply { status: number; body: unknown }
 export interface StripeCall { method: string; path: string; key?: string }
 
 /**
- * Fake Stripe for capture / cancel / retrieve on payment intents. Replies are cached per Idempotency-Key
- * like Stripe does (2xx and 4xx; a 5xx is not cached here).
+ * Fake Stripe for capture / cancel / retrieve on payment intents. Every reply, 5xx included, is cached per
+ * Idempotency-Key and replayed for that key, as Stripe does for 24 h.
  */
 export function setupOrder(opts: {
   capture?: () => StripeReply | Promise<StripeReply>;
   cancel?: () => StripeReply;
-  retrieve?: () => StripeReply;
+  retrieve?: () => StripeReply | Promise<StripeReply>;
 } = {}) {
   const db = createFakeDb(() => T0);
   const calls: StripeCall[] = [];
@@ -34,9 +34,9 @@ export function setupOrder(opts: {
     if (cached) r = cached;
     else if (path === '/payment_intents/pi_hold_1/capture') r = await capture();
     else if (path === '/payment_intents/pi_hold_1/cancel') r = cancel();
-    else if (path === '/payment_intents/pi_hold_1' && (init.method ?? 'GET') === 'GET') r = retrieve();
+    else if (path === '/payment_intents/pi_hold_1' && (init.method ?? 'GET') === 'GET') r = await retrieve();
     else r = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing' } } };
-    if (key && r.status < 500) byKey.set(key, r);
+    if (key) byKey.set(key, r);
     return Response.json(r.body, { status: r.status });
   }) as unknown as typeof fetch;
   const env = (k: string) => ({ STRIPE_SECRET_KEY: 'sk_test_123' } as Record<string, string>)[k];

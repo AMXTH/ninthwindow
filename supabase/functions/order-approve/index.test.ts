@@ -6,13 +6,13 @@ import { makeHandler as decline } from '../order-decline/index.ts';
 const captures = (s: ReturnType<typeof setupOrder>) => s.calls.filter((c) => c.path.endsWith('/capture'));
 const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind);
 
-Deno.test('approve captures the hold (Idempotency-Key capture-<orderId>) then sets approved / captured / approved_at', async () => {
+Deno.test('approve captures the hold (Idempotency-Key capture-<intent>-<attempt>) then sets approved / captured / approved_at', async () => {
   const s = setupOrder();
   const o = await seedOrder(s.db);
   const res = await approve(s.deps)(post({ orderToken: TOKEN }));
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { stage: 'approved', paymentState: 'captured' });
-  assertEquals(captures(s), [{ method: 'POST', path: '/payment_intents/pi_hold_1/capture', key: `capture-${o.id}` }]);
+  assertEquals(captures(s), [{ method: 'POST', path: '/payment_intents/pi_hold_1/capture', key: 'capture-pi_hold_1-1' }]);
   assertEquals([o.stage, o.payment_state, o.approved_at], ['approved', 'captured', '2026-12-06T10:00:00.000Z']);
   assertEquals(kinds(s), ['capture_started', 'approved']);
 });
@@ -95,6 +95,36 @@ Deno.test('a capture outage (500, or a network error with the hold still uncaptu
   const p = await seedOrder(n.db);
   assertEquals((await approve(n.deps)(post({ orderToken: TOKEN }))).status, 402);
   assertEquals([p.stage, p.payment_state], ['brief', 'held']);
+});
+
+Deno.test('capture outcome unknown (network error and the read-back fails): stays capturing, 503 capture_pending, no decline', async () => {
+  for (const retrieve of [() => Promise.reject(new Error('down')), () => ({ status: 503, body: { error: { type: 'api_error' } } })]) {
+    const s = setupOrder({ capture: () => Promise.reject(new Error('connection reset')), retrieve });
+    const o = await seedOrder(s.db);
+    const res = await approve(s.deps)(post({ orderToken: TOKEN }));
+    assertEquals([res.status, await res.json()], [503, { error: 'capture_pending' }]);
+    assertEquals([o.stage, o.payment_state], ['brief', 'capturing'], 'not reverted to held: the money may have moved');
+    assertEquals(kinds(s), ['capture_started', 'capture_unknown']);
+    const d = await decline(s.deps)(post({ orderToken: TOKEN }));
+    assertEquals([d.status, await d.json()], [409, { error: 'in_progress' }]);
+    assertEquals((await approve(s.deps)(post({ orderToken: TOKEN }))).status, 409);
+    assertEquals([o.stage, o.payment_state], ['brief', 'capturing']);
+  }
+});
+
+Deno.test('a retry after a failed capture uses a new Idempotency-Key, so Stripe really tries again', async () => {
+  let n = 0;
+  const s = setupOrder({
+    capture: () => (++n === 1 ? { status: 500, body: { error: { type: 'api_error' } } } : { status: 200, body: { id: 'pi_hold_1', status: 'succeeded' } }),
+  });
+  const o = await seedOrder(s.db);
+  assertEquals((await approve(s.deps)(post({ orderToken: TOKEN }))).status, 402);
+  assertEquals(o.payment_state, 'held');
+  assertEquals((await approve(s.deps)(post({ orderToken: TOKEN }))).status, 200);
+  const keys = captures(s).map((c) => c.key);
+  assertEquals(keys.length, 2);
+  assert(keys[0] !== keys[1] && keys.every((k) => /^capture-pi_hold_1-\d+$/.test(k!)), keys.join());
+  assertEquals([o.stage, o.payment_state], ['approved', 'captured']);
 });
 
 Deno.test('a capture whose response was lost but Stripe captured it finishes the approval', async () => {

@@ -204,6 +204,22 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
     { holdExpiresAt: holdExpiry(deps) });
 }
 
+/**
+ * A hold was captured. order-approve normally finishes the approval itself; this settles one whose capture answer was
+ * lost (order left 'capturing', or reverted to 'held' at stage 'brief'): complete_approve -> approved / captured /
+ * approved_at. Idempotent: an approved order is left alone. Only hold intents are looked up, so the brief-fee
+ * PaymentIntent (orders.fee_intent) never matches. A capture of an order in any other state (declined, not yet briefed)
+ * is surfaced to the owner as capture_unexpected.
+ */
+async function onPaymentIntentSucceeded(deps: Deps, pi: Obj): Promise<void> {
+  const id = str(pi.id);
+  const o = id ? await deps.db.findOrderByHoldIntent(id) : null;
+  if (!o || o.payment_state === 'captured') return;
+  if (await deps.db.completeApprove(o.id, { intent: id, via: 'webhook' })) return;
+  await deps.db.addOrderEvent(o.id, o.stage === 'declined' ? 'release_failed_captured' : 'capture_unexpected',
+    { intent: id, stage: o.stage, payment_state: o.payment_state, via: 'webhook' });
+}
+
 /** A content-free reason for logs: Stripe status/code, email_failed_<status>, or a known code. Never data. */
 function reason(e: unknown): string {
   if (e instanceof StripeError) return e.message;
@@ -232,6 +248,7 @@ export function makeHandler(deps: Deps) {
       if (type === 'checkout.session.completed') await onCheckoutCompleted(deps, id, obj);
       else if (type === 'payment_intent.canceled') await onPaymentIntentCanceled(deps, obj);
       else if (type === 'payment_intent.amount_capturable_updated') await onAmountCapturableUpdated(deps, obj);
+      else if (type === 'payment_intent.succeeded') await onPaymentIntentSucceeded(deps, obj);
     } catch (e) {
       console.error('webhook_failed', reason(e));
       throw e;

@@ -42,8 +42,16 @@ export interface OrderRow {
   approved_at?: string | null; // ISO
 }
 
-/** order-approve's atomic claim (SQL claim_approve). */
-export type ApproveClaim = 'claimed' | 'wrong_stage' | 'hold_not_active' | 'in_progress' | 'not_found';
+/** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
+export interface ApproveClaim {
+  outcome: 'claimed' | 'wrong_stage' | 'hold_not_active' | 'in_progress' | 'not_found';
+  /** The hold PaymentIntent locked by the claim. */
+  intent: string | null;
+  /** Id of the capture_started event: unique per claim and per takeover (Idempotency-Key capture-<intent>-<attempt>). */
+  attempt: number | null;
+}
+/** order-decline's atomic claim (SQL claim_decline). intent is set only when there is a hold to cancel. */
+export interface DeclineClaim { newState: string; intent: string | null; attempt: number }
 
 /** The settings row: owner-editable prices plus the paid-order counter and founding limit. */
 export interface Pricing { prices: unknown; paidOrdersCount: number; foundingLimit: number }
@@ -109,17 +117,21 @@ export interface Db {
   /**
    * order-approve step 1 (SQL claim_approve, row lock): while stage='brief' and payment_state='held' with an unexpired
    * hold, moves payment_state to 'capturing' and writes capture_started. A 'capturing' claim older than 5 minutes
-   * (crashed run) is taken over. Anything else claims nothing.
+   * is taken over with a new attempt. Anything else claims nothing.
    */
   claimApprove(orderId: string): Promise<ApproveClaim>;
-  /** order-approve step 3 (SQL complete_approve): capturing -> captured, stage approved, approved_at, `approved` event. */
+  /**
+   * SQL complete_approve: stage brief with payment_state capturing (or held, when the webhook reports a capture whose
+   * answer was lost) -> approved / captured / approved_at, `approved` event. False from any other state.
+   */
   completeApprove(orderId: string, detail: Record<string, unknown>): Promise<boolean>;
   /**
    * order-decline step 1 (SQL claim_decline, row lock): stage brief -> declined, unless an approval is capturing.
    * payment_state becomes 'releasing' when there is a hold to cancel, else 'released' (an expired hold stays
-   * 'hold_expired'). Writes order_declined. Returns the new payment_state, or null when nothing was claimed.
+   * 'hold_expired'); order_declined event. An order already declined/releasing is claimed again for a retry
+   * (release_retry event). Null when nothing was claimed.
    */
-  claimDecline(orderId: string): Promise<string | null>;
+  claimDecline(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
   rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
@@ -219,13 +231,19 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       })) as boolean;
     },
     async claimApprove(orderId) {
-      return must(await sb.rpc('claim_approve', { p_order: orderId })) as ApproveClaim;
+      const rows = must(await sb.rpc('claim_approve', { p_order: orderId })) as
+        { outcome: ApproveClaim['outcome']; intent: string | null; attempt: number | null }[];
+      if (!rows?.[0]?.outcome) throw new Error('db_error');
+      return rows[0];
     },
     async completeApprove(orderId, detail) {
       return must(await sb.rpc('complete_approve', { p_order: orderId, p_detail: detail })) as boolean;
     },
     async claimDecline(orderId) {
-      return must(await sb.rpc('claim_decline', { p_order: orderId })) as string | null;
+      const rows = must(await sb.rpc('claim_decline', { p_order: orderId })) as
+        { new_state: string; intent: string | null; attempt: number }[];
+      const r = rows?.[0];
+      return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
     },
     async createBriefUrl(path) {
       const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
@@ -374,7 +392,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         return Promise.resolve({ orderId: null, created: false, outcome: 'rejected' as const });
       }
       const row: OrderRow = {
-        stripe_session_id: o.sessionId, draft_id: o.draftId, id: crypto.randomUUID(), number: orders.length + 1, token_hash: o.tokenHash, client_email: o.email,
+        stripe_session_id: o.sessionId, draft_id: o.draftId, id: crypto.randomUUID(), number: 1001 + orders.length, token_hash: o.tokenHash, client_email: o.email,
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [],
@@ -403,34 +421,42 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     // Mirror claim_approve / complete_approve / claim_decline (pgTAP tests the real ones, incl. the 5-minute takeover
     // of a stale 'capturing' claim, which the fake does not model: here a 'capturing' order is always in progress).
+    // An attempt is the position of the claim's event in orderEvents (the SQL uses the event's id).
     claimApprove(orderId) {
+      const none = (outcome: ApproveClaim['outcome']) => Promise.resolve({ outcome, intent: null, attempt: null });
       const o = orders.find((x) => x.id === orderId);
-      if (!o) return Promise.resolve('not_found' as const);
-      if (o.stage !== 'brief') return Promise.resolve('wrong_stage' as const);
-      if (o.payment_state === 'capturing') return Promise.resolve('in_progress' as const);
+      if (!o) return none('not_found');
+      if (o.stage !== 'brief') return none('wrong_stage');
+      if (o.payment_state === 'capturing') return none('in_progress');
       if (o.payment_state !== 'held' || !o.hold_intent || (o.hold_expires_at && new Date(o.hold_expires_at) <= now())) {
-        return Promise.resolve('hold_not_active' as const);
+        return none('hold_not_active');
       }
       o.payment_state = 'capturing';
       ev(orderId, 'capture_started', { from: 'held', to: 'capturing' });
-      return Promise.resolve('claimed' as const);
+      return Promise.resolve({ outcome: 'claimed' as const, intent: o.hold_intent, attempt: orderEvents.length });
     },
     completeApprove(orderId, detail) {
       const o = orders.find((x) => x.id === orderId);
-      if (!o || o.stage !== 'brief' || o.payment_state !== 'capturing') return Promise.resolve(false);
+      if (!o || o.stage !== 'brief' || !['capturing', 'held'].includes(o.payment_state ?? '')) return Promise.resolve(false);
+      const from = o.payment_state;
       Object.assign(o, { stage: 'approved', payment_state: 'captured', approved_at: now().toISOString() });
-      ev(orderId, 'approved', { ...detail, from: 'capturing', to: 'captured' });
+      ev(orderId, 'approved', { ...detail, from, to: 'captured' });
       return Promise.resolve(true);
     },
     claimDecline(orderId) {
       const o = orders.find((x) => x.id === orderId);
-      if (!o || o.stage !== 'brief' || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) return Promise.resolve(null);
+      if (!o) return Promise.resolve(null);
+      if (o.stage === 'declined' && o.payment_state === 'releasing' && o.hold_intent) {
+        ev(orderId, 'release_retry', {});
+        return Promise.resolve({ newState: 'releasing', intent: o.hold_intent, attempt: orderEvents.length });
+      }
+      if (o.stage !== 'brief' || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) return Promise.resolve(null);
       const from = o.payment_state;
       const to = o.hold_intent && ['fee_paid', 'hold_pending', 'held', 'hold_failed'].includes(from ?? '') ? 'releasing'
         : from === 'hold_expired' ? 'hold_expired' : 'released';
       Object.assign(o, { stage: 'declined', payment_state: to });
       ev(orderId, 'order_declined', { from, to });
-      return Promise.resolve(to);
+      return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
     rotateOrderToken(orderId, h) {

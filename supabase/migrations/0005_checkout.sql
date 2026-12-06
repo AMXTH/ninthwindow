@@ -29,7 +29,7 @@ create function public.create_order_from_checkout(
   p_fee int, p_total int, p_hold int, p_email text, p_first_name text, p_token_hash text,
   p_customer text, p_fee_intent text, p_payment_method text)
 returns table(order_id uuid, created boolean, outcome text)
-language plpgsql set search_path = public as $$
+language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 declare
   v_id uuid;
@@ -111,7 +111,7 @@ end $$;
 -- 10 minutes (the claimant crashed between claim and send). The webhook claims, sends, marks sent, and releases
 -- the claim if the send fails, so concurrent deliveries cannot both send and a crash cannot lose the email.
 create function public.claim_order_email(p_order uuid, p_kind text) returns boolean
-language plpgsql set search_path = public as $$
+language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_n int;
 begin
@@ -127,13 +127,13 @@ begin
 end $$;
 
 create function public.mark_order_email_sent(p_order uuid, p_kind text) returns void
-language sql set search_path = public as $$
+language sql security invoker set search_path = public, pg_temp as $$
   update order_events set detail = detail || jsonb_build_object('sent_at', now())
   where order_id = p_order and kind = p_kind and kind like 'email\_%';
 $$;
 
 create function public.release_order_email(p_order uuid, p_kind text) returns void
-language sql set search_path = public as $$
+language sql security invoker set search_path = public, pg_temp as $$
   delete from order_events where order_id = p_order and kind = p_kind and kind like 'email\_%' and not (detail ? 'sent_at');
 $$;
 
@@ -143,7 +143,7 @@ create function public.set_payment_state(
   p_order uuid, p_from text[], p_to text, p_kind text, p_detail jsonb,
   p_hold_intent text default null, p_hold_expires_at timestamptz default null)
 returns boolean
-language plpgsql set search_path = public as $$
+language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_from text;
 begin

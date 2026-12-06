@@ -16,7 +16,7 @@ interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number; feePm
 
 /** Fake Stripe + Resend behind one fetch. The hold endpoint honours Idempotency-Key like Stripe does. */
 function setup(opts: Opts = {}) {
-  const db = createFakeDb();
+  const db = createFakeDb(() => T0);
   const stripe: { method: string; url: string; body: URLSearchParams; headers: Record<string, string> }[] = [];
   const emails: { to: string; subject: string; text: string }[] = [];
   const byKey = new Map<string, HoldReply>();
@@ -155,7 +155,7 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   // email with an order link whose token hashes to the stored hash
   assertEquals(s.emails.length, 1);
   assertEquals(s.emails[0].to, 'ann@example.com');
-  assertMatch(s.emails[0].subject, /We have your order #1/);
+  assertMatch(s.emails[0].subject, /We have your order #1001/);
   const token = tokenFromLink(s.emails[0].text)!;
   assertEquals(await hashToken(token), o.token_hash);
   const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind);
@@ -227,7 +227,7 @@ Deno.test('a hold that comes back requires_action leaves the order with hold_fai
   assertEquals(o.payment_state, 'hold_failed');
   assertEquals(o.hold_intent, 'pi_hold_1');
   assertEquals(o.hold_expires_at, null);
-  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1', 'Confirm your payment hold']);
+  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1001', 'Confirm your payment hold']);
   assertMatch(s.emails[1].text, /\$84\.00/);
   assertEquals(tokenFromLink(s.emails[0].text), tokenFromLink(s.emails[1].text));
   const kinds = s.db.orderEvents.map((e) => e.kind);
@@ -251,7 +251,7 @@ Deno.test('a non-retryable hold error (400) is hold_failed with its code; the ow
   assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
   const o = s.db.orders[0];
   assertEquals([o.payment_state, o.hold_intent], ['hold_failed', null]);
-  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1']);
+  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1001']);
   const ev = s.db.orderEvents.find((e) => e.kind === 'hold_needs_owner');
   assertEquals([ev?.detail?.code, ev?.detail?.status], ['resource_missing', 400]);
   assert(s.db.stripeEvents.get('evt_1')?.processed_at);
@@ -330,7 +330,7 @@ Deno.test('hold_failed after order_received: hold_confirm carries the same link 
   const ev = event('evt_1', 'checkout.session.completed', session());
   assertEquals((await deliver(s.deps, ev)).status, 500);
   assertEquals((await deliver(s.deps, ev)).status, 200);
-  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1', 'Confirm your payment hold']);
+  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1001', 'Confirm your payment hold']);
   assertEquals(tokenFromLink(s.emails[0].text), tokenFromLink(s.emails[1].text));
   assertEquals(await hashToken(tokenFromLink(s.emails[1].text)!), s.db.orders[0].token_hash);
 });
@@ -481,4 +481,38 @@ Deno.test('webhooks around order-approve / order-decline: capturing and releasin
   assertEquals([o.stage, o.payment_state], ['declined', 'released']);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').length, 0);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_released').map((e) => e.detail.via), ['webhook']);
+});
+
+Deno.test('payment_intent.succeeded settles a hold capture whose answer was lost: capturing or held at brief -> approved, once', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  const succeeded = (id: string) => ({ id, object: 'payment_intent', status: 'succeeded' });
+  const approvedEvents = () => s.db.orderEvents.filter((e) => e.kind === 'approved');
+
+  // the brief-fee PaymentIntent is not a hold: ignored
+  Object.assign(o, { stage: 'brief', payment_state: 'capturing' });
+  assertEquals((await deliver(s.deps, event('evt_s0', 'payment_intent.succeeded', succeeded('pi_fee_1')))).status, 200);
+  assertEquals([o.stage, o.payment_state], ['brief', 'capturing']);
+
+  assertEquals((await deliver(s.deps, event('evt_s1', 'payment_intent.succeeded', succeeded('pi_hold_1')))).status, 200);
+  assertEquals([o.stage, o.payment_state, o.approved_at], ['approved', 'captured', T0.toISOString()]);
+  assertEquals(approvedEvents().map((e) => e.detail.via), ['webhook']);
+  // redelivered (same id) and a second event: no change, no second approval
+  await deliver(s.deps, event('evt_s1', 'payment_intent.succeeded', succeeded('pi_hold_1')));
+  await deliver(s.deps, event('evt_s2', 'payment_intent.succeeded', succeeded('pi_hold_1')));
+  assertEquals(approvedEvents().length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'capture_unexpected').length, 0);
+
+  // reverted to held at stage brief
+  Object.assign(o, { stage: 'brief', payment_state: 'held', approved_at: null });
+  await deliver(s.deps, event('evt_s3', 'payment_intent.succeeded', succeeded('pi_hold_1')));
+  assertEquals([o.stage, o.payment_state], ['approved', 'captured']);
+
+  // a capture of a declined order is an owner alert, not an approval
+  Object.assign(o, { stage: 'declined', payment_state: 'releasing' });
+  await deliver(s.deps, event('evt_s4', 'payment_intent.succeeded', succeeded('pi_hold_1')));
+  assertEquals([o.stage, o.payment_state], ['declined', 'releasing']);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'release_failed_captured').length, 1);
 });

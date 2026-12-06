@@ -24,6 +24,17 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(withBrief.briefUrl, `https://signed.test/briefs/orders/${o.id}/brief.pdf?expiresIn=600`);
 });
 
+Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  o.brief_path = `orders/${o.id}/brief.pdf`;
+  s.db.createBriefUrl = () => Promise.reject(new Error('storage down'));
+  let res!: Response;
+  await captureLogs(async () => void (res = await view(s.deps)(post({ orderToken: TOKEN }))));
+  assertEquals(res.status, 200);
+  assertEquals(Object.keys(await res.json()).sort(), [...KEYS].sort());
+});
+
 Deno.test('order-view leaks no email, Stripe ids, token hash, answersHash or other orders', async () => {
   const s = setupOrder();
   await seedOrder(s.db);
