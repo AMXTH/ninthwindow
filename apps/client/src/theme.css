@@ -63,6 +63,7 @@ p { margin: 0; }
 .nw-grow { flex: 1; min-width: 0; }
 
 /* ---------- wordmark ---------- */
+.nw-lockup { gap: 8px; }
 .nw-wordmark { font-family: var(--display); font-size: 22px; line-height: 1; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; }
 .nw-wordmark b { font-weight: 800; }
 .nw-wordmark span { font-weight: 500; color: var(--mute); }

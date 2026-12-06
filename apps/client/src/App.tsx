@@ -6,6 +6,7 @@ import { api } from './api.ts';
 import { syncWhenOnline } from './sync.ts';
 import { isFresh } from './flow.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
+import { Cube } from './ui/Cube.tsx';
 import { Home } from './screens/Home.tsx';
 import { Question } from './screens/Question.tsx';
 import { References } from './screens/References.tsx';
@@ -67,7 +68,9 @@ export function App() {
   return (
     <div className="nw-app">
       <header className="nw-row">
-        <a href="#home" aria-label="NinthWindow, start" style={{ textDecoration: 'none', borderRadius: 8 }}><Wordmark /></a>
+        <a href="#home" aria-label="NinthWindow, start" className="nw-row nw-lockup" style={{ textDecoration: 'none', borderRadius: 8 }}>
+          <Cube variant="line" size={28} /><Wordmark />
+        </a>
       </header>
       <SyncBanner />
       <main className="nw-screen">
