@@ -33,6 +33,7 @@ export interface OrderRow {
   hold_intent: string | null;
   hold_expires_at: string | null; // ISO
   stripe_session_id: string | null;
+  draft_id: string | null;
   source: string | null;
   summary: unknown;
   uploads: unknown;
@@ -57,6 +58,10 @@ export interface NewOrder {
   feeIntent: string | null;
   paymentMethod: string | null;
 }
+
+/** created: new order. existing: this session's order (retry). duplicate: the draft was already paid under another
+ * session (duplicate_payment event, no order). rejected: no draft and no order (checkout_rejected event, orderId null). */
+export type CheckoutOutcome = 'created' | 'existing' | 'duplicate' | 'rejected';
 
 export type MoveResult = 'moved' | 'already' | 'missing';
 
@@ -86,7 +91,7 @@ export interface Db {
    * (or returns the existing one for this session with created=false), claims a paid-order slot,
    * writes order_events and deletes the draft.
    */
-  createOrderFromCheckout(o: NewOrder): Promise<{ orderId: string; created: boolean }>;
+  createOrderFromCheckout(o: NewOrder): Promise<{ orderId: string | null; created: boolean; outcome: CheckoutOutcome }>;
   getOrder(id: string): Promise<OrderRow | null>;
   findOrderByTokenHash(hash: string): Promise<OrderRow | null>;
   findOrderByHoldIntent(pi: string): Promise<OrderRow | null>;
@@ -97,7 +102,10 @@ export interface Db {
   ): Promise<boolean>;
   rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
-  orderEventKinds(orderId: string): Promise<string[]>;
+  /** Claims an email_* send for an order: true only for the first caller (unique partial index). */
+  claimOrderEmail(orderId: string, kind: string): Promise<boolean>;
+  /** Gives the claim back after a failed send so a retry can send. */
+  releaseOrderEmail(orderId: string, kind: string): Promise<void>;
   addOrderEvent(orderId: string | null, kind: string, detail: Record<string, unknown>): Promise<void>;
   /** True once every step of this Stripe event has finished. */
   stripeEventDone(id: string): Promise<boolean>;
@@ -107,7 +115,7 @@ export interface Db {
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
-  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,source,summary,uploads';
+  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -164,9 +172,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
         p_event_id: o.eventId, p_session_id: o.sessionId, p_draft: o.draftId, p_plan: o.plan, p_tier: o.tier,
         p_fee: o.fee, p_total: o.total, p_hold: o.hold, p_email: o.email, p_first_name: o.firstName, p_token_hash: o.tokenHash,
         p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod,
-      })) as { order_id: string; created: boolean }[];
-      if (!rows?.[0]?.order_id) throw new Error('db_error');
-      return { orderId: rows[0].order_id, created: rows[0].created };
+      })) as { order_id: string | null; created: boolean; outcome: CheckoutOutcome }[];
+      if (!rows?.[0]?.outcome) throw new Error('db_error');
+      return { orderId: rows[0].order_id, created: rows[0].created, outcome: rows[0].outcome };
     },
     async getOrder(id) {
       return must(await sb.from('orders').select(ORDER_COLS).eq('id', id).maybeSingle()) as OrderRow | null;
@@ -189,8 +197,11 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     async setOrderUploads(orderId, uploads) {
       must(await sb.from('orders').update({ uploads }).eq('id', orderId));
     },
-    async orderEventKinds(orderId) {
-      return (must(await sb.from('order_events').select('kind').eq('order_id', orderId)) as { kind: string }[]).map((r) => r.kind);
+    async claimOrderEmail(orderId, kind) {
+      return must(await sb.rpc('claim_order_email', { p_order: orderId, p_kind: kind })) as boolean;
+    },
+    async releaseOrderEmail(orderId, kind) {
+      must(await sb.rpc('release_order_email', { p_order: orderId, p_kind: kind }));
     },
     async addOrderEvent(orderId, kind, detail) {
       must(await sb.from('order_events').insert({ order_id: orderId, kind, detail }));
@@ -299,13 +310,25 @@ export function createFakeDb(): Db & {
     createOrderFromCheckout(o) {
       if (!stripeEvents.has(o.eventId)) stripeEvents.set(o.eventId, { type: 'checkout.session.completed', processed_at: null });
       const existing = orders.find((x) => x.stripe_session_id === o.sessionId);
-      if (existing) return Promise.resolve({ orderId: existing.id, created: false });
+      if (existing) return Promise.resolve({ orderId: existing.id, created: false, outcome: 'existing' as const });
+      const paid = orders.find((x) => x.draft_id === o.draftId);
+      const once = (orderId: string | null, kind: string, detail: Record<string, unknown>) => {
+        if (!orderEvents.some((e) => e.order_id === orderId && e.kind === kind && e.detail.session === o.sessionId)) ev(orderId, kind, detail);
+      };
+      if (paid) {
+        once(paid.id, 'duplicate_payment', { session: o.sessionId, fee_intent: o.feeIntent, fee_cents: o.fee });
+        return Promise.resolve({ orderId: paid.id, created: false, outcome: 'duplicate' as const });
+      }
       const d = drafts.find((x) => x.id === o.draftId);
+      if (!d) {
+        once(null, 'checkout_rejected', { session: o.sessionId, reason: 'draft_missing', draft_id: o.draftId });
+        return Promise.resolve({ orderId: null, created: false, outcome: 'rejected' as const });
+      }
       const row: OrderRow = {
-        stripe_session_id: o.sessionId, id: crypto.randomUUID(), number: orders.length + 1, token_hash: o.tokenHash, client_email: o.email,
+        stripe_session_id: o.sessionId, draft_id: o.draftId, id: crypto.randomUUID(), number: orders.length + 1, token_hash: o.tokenHash, client_email: o.email,
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
-        hold_intent: null, hold_expires_at: null, source: d?.source ?? null, summary: d?.summary ?? null, uploads: d?.uploads ?? [],
+        hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [],
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;
@@ -314,9 +337,8 @@ export function createFakeDb(): Db & {
       if (expected !== o.tier) {
         ev(row.id, 'tier_mismatch', { charged_tier: o.tier, count_tier: expected, paid_orders_count: count, founding_limit: settings.founding_limit });
       }
-      if (d) drafts.splice(drafts.indexOf(d), 1);
-      else ev(row.id, 'draft_missing', { draft_id: o.draftId });
-      return Promise.resolve({ orderId: row.id, created: true });
+      drafts.splice(drafts.indexOf(d), 1);
+      return Promise.resolve({ orderId: row.id, created: true, outcome: 'created' as const });
     },
     getOrder: (id) => Promise.resolve(orders.find((x) => x.id === id) ?? null),
     findOrderByTokenHash: (h) => Promise.resolve(orders.find((x) => x.token_hash === h) ?? null),
@@ -340,7 +362,17 @@ export function createFakeDb(): Db & {
       if (o) o.uploads = uploads;
       return Promise.resolve();
     },
-    orderEventKinds: (orderId) => Promise.resolve(orderEvents.filter((e) => e.order_id === orderId).map((e) => e.kind)),
+    claimOrderEmail(orderId, kind) {
+      if (!kind.startsWith('email_')) return Promise.reject(new Error('not_an_email_kind'));
+      if (orderEvents.some((e) => e.order_id === orderId && e.kind === kind)) return Promise.resolve(false);
+      ev(orderId, kind, {});
+      return Promise.resolve(true);
+    },
+    releaseOrderEmail(orderId, kind) {
+      const i = orderEvents.findIndex((e) => e.order_id === orderId && e.kind === kind);
+      if (i >= 0) orderEvents.splice(i, 1);
+      return Promise.resolve();
+    },
     addOrderEvent(orderId, kind, detail) {
       ev(orderId, kind, detail);
       return Promise.resolve();

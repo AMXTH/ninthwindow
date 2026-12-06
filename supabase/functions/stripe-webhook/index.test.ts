@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { createFakeDb } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
-import { signStripePayload } from '../_shared/stripe.ts';
+import { signStripePayload, STRIPE_API_VERSION } from '../_shared/stripe.ts';
 import { makeHandler as webhook } from './index.ts';
 
 const SECRET = 'whsec_test_secret';
@@ -10,7 +10,7 @@ const NOW_SEC = T0.getTime() / 1000;
 const DRAFT = '11111111-1111-4111-8111-111111111111';
 
 interface HoldReply { status: number; body: unknown }
-interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number }
+interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number; feePm?: string | null }
 
 /** Fake Stripe + Resend behind one fetch. The hold endpoint honours Idempotency-Key like Stripe does. */
 function setup(opts: Opts = {}) {
@@ -25,8 +25,9 @@ function setup(opts: Opts = {}) {
     const headers = (init.headers ?? {}) as Record<string, string>;
     if (url.startsWith('https://api.stripe.com/')) {
       stripe.push({ method: init.method ?? 'GET', url, body: new URLSearchParams((init.body as string) ?? ''), headers });
-      if (url.endsWith('/v1/payment_intents/pi_fee_1')) {
-        return Promise.resolve(Response.json({ id: 'pi_fee_1', status: 'succeeded', payment_method: 'pm_1', customer: 'cus_1' }));
+      const fee = /\/v1\/payment_intents\/(pi_fee_\w+)$/.exec(url);
+      if (fee) {
+        return Promise.resolve(Response.json({ id: fee[1], status: 'succeeded', payment_method: opts.feePm === undefined ? 'pm_1' : opts.feePm, customer: 'cus_1' }));
       }
       if (url.endsWith('/v1/payment_intents') && init.method === 'POST') {
         const key = headers['idempotency-key'];
@@ -84,6 +85,18 @@ async function deliver(deps: ReturnType<typeof setup>['deps'], ev: unknown, opts
   return webhook(deps)(new Request('https://x/stripe-webhook', { method: 'POST', headers: { 'stripe-signature': sig }, body: raw }));
 }
 
+async function captureLogs(fn: () => Promise<void>): Promise<string> {
+  const logs: string[] = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = console.warn = console.error = (...a: unknown[]) => void logs.push(a.map(String).join(' '));
+  try {
+    await fn();
+  } finally {
+    Object.assign(console, orig);
+  }
+  return logs.join('\n');
+}
+
 const tokenFromLink = (text: string) => /https:\/\/ninthwindow\.app\/#order-([A-Za-z0-9_-]{43})/.exec(text)?.[1];
 
 Deno.test('bad signature (wrong secret, stale, missing) gives 400 and nothing is written', async () => {
@@ -128,7 +141,8 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   assertEquals(s.holdPosts().length, 1);
   assertEquals(h.headers['idempotency-key'], `hold-${o.id}`);
   assertEquals(h.headers.authorization, 'Bearer sk_test_123');
-  for (const [k, v] of [['amount', '8400'], ['currency', 'usd'], ['capture_method', 'manual'], ['off_session', 'true'], ['confirm', 'true'],
+  assertEquals(h.headers['stripe-version'], STRIPE_API_VERSION);
+  for (const [k, v] of [['amount', '8400'], ['currency', 'usd'], ['payment_method_types[0]', 'card'], ['capture_method', 'manual'], ['off_session', 'true'], ['confirm', 'true'],
     ['customer', 'cus_1'], ['payment_method', 'pm_1'], ['metadata[orderId]', o.id], ['metadata[kind]', 'hold']]) {
     assertEquals(h.body.get(k), v, k);
   }
@@ -142,7 +156,7 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   const token = tokenFromLink(s.emails[0].text)!;
   assertEquals(await hashToken(token), o.token_hash);
   const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind);
-  assertEquals(kinds, ['order_created', 'hold_placed', 'email_order_received', 'uploads_moved']);
+  assertEquals(kinds, ['order_created', 'email_order_received', 'hold_placed', 'uploads_moved']);
   assert(s.db.stripeEvents.get('evt_1')?.processed_at, 'event marked processed at the end');
   // never logs secrets, email, token or body
   const all = logs.join('\n');
@@ -167,9 +181,12 @@ Deno.test('a crash after the order commit is finished by the retry: one order, o
   const s = setup({ emailFailFirst: 1 });
   await seedDraft(s.db);
   const ev = event('evt_1', 'checkout.session.completed', session());
-  assertEquals((await deliver(s.deps, ev)).status, 500);
+  const logs = await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 500));
+  assert(logs.includes('webhook_failed email_failed_503'), logs);
+  assert(!logs.includes('ann@example.com'));
   const firstHash = s.db.orders[0].token_hash;
-  assertEquals(s.db.orders[0].payment_state, 'held');
+  assertEquals(s.db.orders[0].payment_state, 'fee_paid', 'order_received is sent before the hold');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_order_received').length, 0, 'failed send released its claim');
   assertEquals(s.db.stripeEvents.get('evt_1')?.processed_at ?? null, null, 'not marked processed');
   assertEquals((await deliver(s.deps, ev)).status, 200);
   assertEquals(s.db.orders.length, 1);
@@ -224,6 +241,100 @@ Deno.test('a declined hold (402 card_error) is hold_failed and keeps the Payment
   assertEquals(s.db.orderEvents.find((e) => e.kind === 'hold_failed')?.detail?.code, 'authentication_required');
 });
 
+Deno.test('a non-retryable hold error (400) is hold_failed with its code; the owner is told, no hold_confirm without an intent', async () => {
+  const s = setup({ hold: () => ({ status: 400, body: { error: { type: 'invalid_request_error', code: 'resource_missing' } } }) });
+  await seedDraft(s.db);
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
+  const o = s.db.orders[0];
+  assertEquals([o.payment_state, o.hold_intent], ['hold_failed', null]);
+  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1']);
+  const ev = s.db.orderEvents.find((e) => e.kind === 'hold_needs_owner');
+  assertEquals([ev?.detail?.code, ev?.detail?.status], ['resource_missing', 400]);
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+});
+
+Deno.test('a 402 without a PaymentIntent and a missing saved card both go to the owner, not hold_confirm', async () => {
+  const s = setup({ hold: () => ({ status: 402, body: { error: { type: 'card_error', code: 'card_declined' } } }) });
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  assertEquals(s.db.orders[0].payment_state, 'hold_failed');
+  assertEquals(s.emails.length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_needs_owner').length, 1);
+
+  const n = setup({ feePm: null });
+  await seedDraft(n.db);
+  await deliver(n.deps, event('evt_1', 'checkout.session.completed', session()));
+  assertEquals([n.db.orders[0].payment_state, n.holdPosts().length, n.emails.length], ['hold_failed', 0, 1]);
+  assertEquals(n.db.orderEvents.find((e) => e.kind === 'hold_needs_owner')?.detail?.reason, 'no_saved_card');
+});
+
+Deno.test('409 and 429 on the hold are retried (500), not treated as a failed hold', async () => {
+  for (const status of [409, 429]) {
+    const s = setup({ hold: () => ({ status, body: { error: { type: 'idempotency_error' } } }) });
+    await seedDraft(s.db);
+    assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 500);
+    assertEquals(s.db.orders[0].payment_state, 'fee_paid');
+  }
+});
+
+Deno.test('a second paid session for the same draft creates no order, hold or email and records duplicate_payment', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const second = session({ id: 'cs_test_2', payment_intent: 'pi_fee_2' });
+  assertEquals((await deliver(s.deps, event('evt_2', 'checkout.session.completed', second))).status, 200);
+  assertEquals(s.db.orders.length, 1);
+  assertEquals(s.holdPosts().length, 1);
+  assertEquals(s.emails.length, 1);
+  assertEquals(s.db.settings.paid_orders_count, 1);
+  const dup = s.db.orderEvents.filter((e) => e.kind === 'duplicate_payment');
+  assertEquals(dup.map((e) => [e.order_id, e.detail.session]), [[s.db.orders[0].id, 'cs_test_2']]);
+  assert(s.db.stripeEvents.get('evt_2')?.processed_at);
+});
+
+Deno.test('a paid session whose draft is gone creates no order and records checkout_rejected', async () => {
+  const s = setup();
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
+  assertEquals(s.db.orders.length + s.holdPosts().length + s.emails.length, 0);
+  assertEquals(s.db.settings.paid_orders_count, 0);
+  assertEquals(s.db.orderEvents.map((e) => [e.order_id, e.kind, e.detail.reason]), [[null, 'checkout_rejected', 'draft_missing']]);
+});
+
+Deno.test('concurrent duplicate deliveries send one order_received whose link works', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  const [a, b] = await Promise.all([deliver(s.deps, ev), deliver(s.deps, ev)]);
+  assertEquals([a.status, b.status], [200, 200]);
+  assertEquals(s.db.orders.length, 1);
+  assertEquals(s.emails.length, 1);
+  assertEquals(await hashToken(tokenFromLink(s.emails[0].text)!), s.db.orders[0].token_hash);
+  assertEquals(s.db.orders[0].hold_intent, 'pi_hold_1');
+});
+
+Deno.test('payment_intent.amount_capturable_updated: a confirmed hold_failed hold becomes held, idempotently', async () => {
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_action' } }) });
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  assertEquals(o.payment_state, 'hold_failed');
+  const pi = (status: string, id = 'pi_hold_1') => ({ id, object: 'payment_intent', status, amount_capturable: 8400 });
+  assertEquals((await deliver(s.deps, event('evt_a0', 'payment_intent.amount_capturable_updated', pi('requires_action')))).status, 200);
+  assertEquals(o.payment_state, 'hold_failed', 'only requires_capture counts');
+  assertEquals((await deliver(s.deps, event('evt_a1', 'payment_intent.amount_capturable_updated', pi('requires_capture')))).status, 200);
+  assertEquals([o.payment_state, o.hold_expires_at], ['held', '2026-12-13T10:00:00.000Z']);
+  assertEquals((await deliver(s.deps, event('evt_a2', 'payment_intent.amount_capturable_updated', pi('requires_capture')))).status, 200);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_confirmed').length, 1);
+  for (const [payment_state, stage] of [['released', 'submitted'], ['captured', 'approved'], ['hold_expired', 'submitted'], ['hold_failed', 'declined']]) {
+    o.payment_state = payment_state;
+    o.stage = stage;
+    await deliver(s.deps, event(`evt_${payment_state}_${stage}`, 'payment_intent.amount_capturable_updated', pi('requires_capture')));
+    assertEquals(o.payment_state, payment_state);
+  }
+  await deliver(s.deps, event('evt_other', 'payment_intent.amount_capturable_updated', pi('requires_capture', 'pi_unknown')));
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_confirmed').length, 1);
+});
+
 Deno.test('a Stripe outage on the hold returns 500 so Stripe retries; the retry places the hold', async () => {
   let fail = true;
   const s = setup({ hold: (n) => fail ? { status: 500, body: { error: { type: 'api_error' } } } : { status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture' } } });
@@ -231,7 +342,7 @@ Deno.test('a Stripe outage on the hold returns 500 so Stripe retries; the retry 
   const ev = event('evt_1', 'checkout.session.completed', session());
   assertEquals((await deliver(s.deps, ev)).status, 500);
   assertEquals(s.db.orders[0].payment_state, 'fee_paid');
-  assertEquals(s.emails.length, 0);
+  assertEquals(s.emails.length, 1, 'the client already has the order link');
   fail = false;
   assertEquals((await deliver(s.deps, ev)).status, 200);
   assertEquals([s.db.orders.length, s.db.orders[0].payment_state, s.emails.length], [1, 'held', 1]);

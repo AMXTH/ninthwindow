@@ -2,6 +2,8 @@
 // Never logs keys, bodies or card details; errors carry only status and Stripe's error code.
 
 const API = 'https://api.stripe.com/v1';
+/** Pinned so response shapes do not change with the account default (decisions.md). Set the webhook endpoint to the same version. */
+export const STRIPE_API_VERSION = '2025-03-31.basil';
 const ID_RE = /^[A-Za-z0-9_]{3,255}$/;
 
 export interface PaymentIntent {
@@ -40,7 +42,7 @@ export function formEncode(obj: Record<string, Param>, out = new URLSearchParams
 
 export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
   async function call<T>(method: 'GET' | 'POST', path: string, params?: Record<string, Param>, idempotencyKey?: string): Promise<T> {
-    const headers: Record<string, string> = { authorization: `Bearer ${secretKey}` };
+    const headers: Record<string, string> = { authorization: `Bearer ${secretKey}`, 'stripe-version': STRIPE_API_VERSION };
     if (params) headers['content-type'] = 'application/x-www-form-urlencoded';
     if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
     const res = await fetchFn(`${API}${path}`, { method, headers, body: params ? formEncode(params).toString() : undefined });

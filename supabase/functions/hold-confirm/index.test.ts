@@ -26,7 +26,7 @@ async function seedOrder(db: ReturnType<typeof createFakeDb>, over: Partial<Orde
     id: crypto.randomUUID(), number: 1, token_hash: await hashToken('order-tok'), client_email: 'a@b.co', first_name: 'A',
     plan: 'starter', tier: 'founding', fee_cents: 1500, total_cents: 4900, hold_cents: 3400, stage: 'submitted',
     payment_state: 'hold_failed', stripe_customer: 'cus_1', stripe_payment_method: 'pm_1', fee_intent: 'pi_fee_1',
-    hold_intent: 'pi_hold_1', hold_expires_at: null, stripe_session_id: 'cs_1', source: null, summary: null, uploads: [], ...over,
+    hold_intent: 'pi_hold_1', hold_expires_at: null, stripe_session_id: 'cs_1', draft_id: null, source: null, summary: null, uploads: [], ...over,
   });
 }
 

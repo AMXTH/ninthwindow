@@ -45,60 +45,72 @@ function emailOpts(deps: Deps) {
   return { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' };
 }
 
-/** Places the manual-capture hold once (state guard + Stripe Idempotency-Key hold-<orderId>). */
+const holdExpiry = (deps: Deps) => new Date(deps.now().getTime() + HOLD_DAYS * 86_400_000).toISOString();
+
+/** Stripe answers that a retry can change: outages, idempotency conflicts, rate limits. Everything else is a result. */
+const retryable = (e: unknown) => !(e instanceof StripeError) || e.status >= 500 || e.status === 409 || e.status === 429;
+
+/**
+ * Places the manual-capture hold once (state guard + Stripe Idempotency-Key hold-<orderId>).
+ * requires_capture -> held. A failed hold with a PaymentIntent -> hold_failed (the client can finish it via
+ * hold-confirm). A failed hold without one (no saved card, or a non-retryable 4xx with no intent) -> hold_failed
+ * with a hold_needs_owner event, because there is nothing for the client to confirm.
+ */
 async function placeHold(deps: Deps, stripe: Stripe, o: OrderRow): Promise<void> {
   if (o.payment_state !== 'fee_paid') return;
   if (!o.stripe_customer || !o.stripe_payment_method) {
-    await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_failed', { reason: 'no_saved_card' });
+    await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_needs_owner', { reason: 'no_saved_card' });
     return;
   }
   let pi: PaymentIntent | undefined;
-  let code: string | undefined;
+  let err: StripeError | undefined;
   try {
     pi = await stripe.createPaymentIntent({
       amount: o.hold_cents, currency: 'usd', customer: o.stripe_customer, payment_method: o.stripe_payment_method,
-      capture_method: 'manual', off_session: true, confirm: true,
+      payment_method_types: ['card'], capture_method: 'manual', off_session: true, confirm: true,
       description: `NinthWindow order #${o.number} — plan balance hold`,
       metadata: { orderId: o.id, kind: 'hold' },
     }, `hold-${o.id}`);
   } catch (e) {
-    // 402 = the card was declined or needs authentication: a result, not an outage. Anything else is retried by Stripe.
-    if (!(e instanceof StripeError) || e.status !== 402) throw e;
-    pi = e.paymentIntent;
-    code = e.code;
+    if (retryable(e)) throw e; // 500 -> Stripe retries the event
+    err = e as StripeError;
+    pi = err.paymentIntent;
   }
   if (pi?.status === 'requires_capture') {
-    const expires = new Date(deps.now().getTime() + HOLD_DAYS * 86_400_000).toISOString();
-    await deps.db.setPaymentState(o.id, ['fee_paid'], 'held', 'hold_placed', { intent: pi.id }, { holdIntent: pi.id, holdExpiresAt: expires });
-  } else {
+    await deps.db.setPaymentState(o.id, ['fee_paid'], 'held', 'hold_placed', { intent: pi.id },
+      { holdIntent: pi.id, holdExpiresAt: holdExpiry(deps) });
+  } else if (pi?.id) {
     await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_failed',
-      { intent: pi?.id ?? null, status: pi?.status ?? null, code: code ?? pi?.last_payment_error?.code ?? null },
-      { holdIntent: pi?.id ?? null });
+      { intent: pi.id, pi_status: pi.status ?? null, code: err?.code ?? pi.last_payment_error?.code ?? null, http_status: err?.status ?? 200 },
+      { holdIntent: pi.id });
+  } else {
+    await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_needs_owner',
+      { code: err?.code ?? null, status: err?.status ?? null, type: err?.type ?? null });
   }
 }
 
 /**
- * Sends order_received (and hold_confirm when the hold failed), each at most once: an
- * email_<template> order_events row is written after a successful send.
- * The raw order token exists only in the run that created the order. On a retry (created=false)
- * it cannot be recovered, so if an email is still owed we rotate to a fresh token first. Its link
- * then works and any link from an earlier email is replaced (documented in decisions.md).
+ * Sends one email at most once per order: the email_<template> event is claimed first (unique index), the
+ * email is sent only by the claim's winner, and the claim is released if the send fails so a retry can send.
+ * The raw order token exists only in the run that created the order. A retry (created=false) that wins a
+ * claim cannot recover it, so it rotates to a fresh token first; that link works and a link from any earlier
+ * email is replaced (decisions.md).
  */
-async function sendEmails(deps: Deps, o: OrderRow, token: string | null): Promise<void> {
-  const sent = new Set(await deps.db.orderEventKinds(o.id));
-  const owed: ('order_received' | 'hold_confirm')[] = [];
-  if (!sent.has('email_order_received')) owed.push('order_received');
-  if (o.payment_state === 'hold_failed' && !sent.has('email_hold_confirm')) owed.push('hold_confirm');
-  if (owed.length === 0 || !o.client_email) return;
-  if (!token) {
-    token = newToken();
-    await deps.db.rotateOrderToken(o.id, await hashToken(token));
-    await deps.db.addOrderEvent(o.id, 'token_rotated', { reason: 'email_retry' });
-  }
-  const vars = { link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
-  for (const t of owed) {
-    await sendEmail(o.client_email, t, vars, emailOpts(deps), deps.fetch);
-    await deps.db.addOrderEvent(o.id, `email_${t}`, {});
+async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'hold_confirm', ctx: { token: string | null }) {
+  if (!o.client_email) return;
+  const kind = `email_${template}`;
+  if (!(await deps.db.claimOrderEmail(o.id, kind))) return;
+  try {
+    if (!ctx.token) {
+      ctx.token = newToken();
+      await deps.db.rotateOrderToken(o.id, await hashToken(ctx.token));
+      await deps.db.addOrderEvent(o.id, 'token_rotated', { reason: 'email_retry' });
+    }
+    const vars = { link: orderLink(ctx.token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
+    await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch);
+  } catch (e) {
+    await deps.db.releaseOrderEmail(o.id, kind).catch(() => {});
+    throw e;
   }
 }
 
@@ -141,17 +153,26 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
   const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
   const feePi = await stripe.retrievePaymentIntent(paid.feeIntent);
   const token = newToken();
-  const { orderId, created } = await deps.db.createOrderFromCheckout({
+  const { orderId, created, outcome } = await deps.db.createOrderFromCheckout({
     eventId, ...paid, tokenHash: await hashToken(token),
     customer: paid.customer ?? idOf(feePi.customer), paymentMethod: idOf(feePi.payment_method),
   });
+  if (outcome === 'duplicate' || outcome === 'rejected' || !orderId) {
+    // duplicate_payment / checkout_rejected was written in the transaction; the owner refunds by hand
+    console.warn('checkout_not_ordered', outcome);
+    return;
+  }
   const load = async () => {
     const o = await deps.db.getOrder(orderId);
     if (!o) throw new Error('order_missing');
     return o;
   };
+  const ctx = { token: created ? token : null };
+  // The order link goes out first, so the client has it whatever happens to the hold.
+  await sendOnce(deps, await load(), 'order_received', ctx);
   await placeHold(deps, stripe, await load());
-  await sendEmails(deps, await load(), created ? token : null);
+  const o = await load();
+  if (o.payment_state === 'hold_failed' && o.hold_intent) await sendOnce(deps, o, 'hold_confirm', ctx);
   await moveUploads(deps.db, await load());
 }
 
@@ -162,6 +183,24 @@ async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
   // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone
   await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed'], 'hold_expired', 'hold_expired',
     { intent: id, reason: str(pi.cancellation_reason) });
+}
+
+/** The client finished a failed hold with Stripe.js (3-D Secure or another card): hold_failed -> held. */
+async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
+  const id = str(pi.id);
+  if (!id || pi.status !== 'requires_capture') return;
+  const o = await deps.db.findOrderByHoldIntent(id);
+  if (!o || o.stage === 'declined') return;
+  // released / captured / hold_expired / held are not in `from`: ignored, and a repeat is a no-op
+  await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
+    { holdExpiresAt: holdExpiry(deps) });
+}
+
+/** A content-free reason for logs: Stripe status/code, email_failed_<status>, or a known code. Never data. */
+function reason(e: unknown): string {
+  if (e instanceof StripeError) return e.message;
+  const m = e instanceof Error ? e.message : '';
+  return /^[a-z0-9_]{1,64}$/.test(m) ? m : 'error';
 }
 
 export function makeHandler(deps: Deps) {
@@ -181,8 +220,14 @@ export function makeHandler(deps: Deps) {
     if (!id || !type || !obj || typeof obj !== 'object') return json({ error: 'bad_request' }, 400);
     if (await deps.db.stripeEventDone(id)) return json({ received: true, duplicate: true });
 
-    if (type === 'checkout.session.completed') await onCheckoutCompleted(deps, id, obj);
-    else if (type === 'payment_intent.canceled') await onPaymentIntentCanceled(deps, obj);
+    try {
+      if (type === 'checkout.session.completed') await onCheckoutCompleted(deps, id, obj);
+      else if (type === 'payment_intent.canceled') await onPaymentIntentCanceled(deps, obj);
+      else if (type === 'payment_intent.amount_capturable_updated') await onAmountCapturableUpdated(deps, obj);
+    } catch (e) {
+      console.error('webhook_failed', reason(e));
+      throw e;
+    }
     // Marked only after every step succeeded; an exception above returns 500 and Stripe retries.
     await deps.db.markStripeEventDone(id, type);
     return json({ received: true });

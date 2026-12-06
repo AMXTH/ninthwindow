@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects } from 'jsr:@std/assert@1';
-import { createStripe, formEncode, signStripePayload, StripeError, verifyStripeSignature } from './stripe.ts';
+import { createStripe, formEncode, STRIPE_API_VERSION, signStripePayload, StripeError, verifyStripeSignature } from './stripe.ts';
 
 const SECRET = 'whsec_test_secret';
 const NOW = 1_796_000_000;
@@ -45,6 +45,8 @@ Deno.test('client: bearer key, form body, Idempotency-Key, 402 carries the payme
   const h = seen[1].init.headers as Record<string, string>;
   assertEquals(h.authorization, 'Bearer sk_test_123');
   assertEquals(h['idempotency-key'], 'hold-1');
+  assertEquals(h['stripe-version'], STRIPE_API_VERSION);
+  assertEquals((seen[0].init.headers as Record<string, string>)['stripe-version'], STRIPE_API_VERSION);
   assertEquals(h['content-type'], 'application/x-www-form-urlencoded');
   assertEquals(seen[1].init.body, 'amount=100');
   await assertRejects(() => s.retrievePaymentIntent('../customers/cus_1'));
