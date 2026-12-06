@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { DEFAULT_PRICES } from './pricing.ts';
 
 export interface DraftRow {
   id: string;
@@ -12,6 +13,52 @@ export interface DraftRow {
   source: string | null;
   expires_at: string; // ISO
 }
+
+export interface OrderRow {
+  id: string;
+  number: number;
+  token_hash: string | null;
+  client_email: string | null;
+  first_name: string | null;
+  plan: string | null;
+  tier: string | null;
+  fee_cents: number | null;
+  total_cents: number | null;
+  hold_cents: number | null;
+  stage: string;
+  payment_state: string | null;
+  stripe_customer: string | null;
+  stripe_payment_method: string | null;
+  fee_intent: string | null;
+  hold_intent: string | null;
+  hold_expires_at: string | null; // ISO
+  stripe_session_id: string | null;
+  source: string | null;
+  summary: unknown;
+  uploads: unknown;
+}
+
+/** The settings row: owner-editable prices plus the paid-order counter and founding limit. */
+export interface Pricing { prices: unknown; paidOrdersCount: number; foundingLimit: number }
+
+export interface NewOrder {
+  eventId: string;
+  sessionId: string;
+  draftId: string;
+  plan: string;
+  tier: string;
+  fee: number;
+  total: number;
+  hold: number;
+  email: string;
+  firstName: string;
+  tokenHash: string;
+  customer: string | null;
+  feeIntent: string | null;
+  paymentMethod: string | null;
+}
+
+export type MoveResult = 'moved' | 'already' | 'missing';
 
 export type DraftPatch = Partial<Omit<DraftRow, 'id'>>;
 export type VisitKind = 'open' | 'start' | 'save' | 'summary' | 'checkout' | 'paid';
@@ -30,9 +77,37 @@ export interface Db {
   claimRewriteRound(hash: string): Promise<number | null>;
   /** Gives a claimed round back (a failed rewrite never consumes one). */
   releaseRewriteRound(hash: string): Promise<void>;
-  /** Signed upload URL for a path in the private `uploads` bucket (single use, cannot overwrite). */
+  /** Signed upload URL for a path in the private `uploads` bucket (cannot overwrite; not single use, see decisions.md). */
   createSignedUploadUrl(path: string): Promise<string>;
+
+  getPricing(): Promise<Pricing>;
+  /**
+   * One transaction (SQL create_order_from_checkout): records the Stripe event, creates the order
+   * (or returns the existing one for this session with created=false), claims a paid-order slot,
+   * writes order_events and deletes the draft.
+   */
+  createOrderFromCheckout(o: NewOrder): Promise<{ orderId: string; created: boolean }>;
+  getOrder(id: string): Promise<OrderRow | null>;
+  findOrderByTokenHash(hash: string): Promise<OrderRow | null>;
+  findOrderByHoldIntent(pi: string): Promise<OrderRow | null>;
+  /** Guarded transition + order_events row in one transaction. False (nothing written) when the state is not in `from`. */
+  setPaymentState(
+    orderId: string, from: string[], to: string, kind: string, detail: Record<string, unknown>,
+    patch?: { holdIntent?: string | null; holdExpiresAt?: string | null },
+  ): Promise<boolean>;
+  rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
+  setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
+  orderEventKinds(orderId: string): Promise<string[]>;
+  addOrderEvent(orderId: string | null, kind: string, detail: Record<string, unknown>): Promise<void>;
+  /** True once every step of this Stripe event has finished. */
+  stripeEventDone(id: string): Promise<boolean>;
+  markStripeEventDone(id: string, type: string): Promise<void>;
+  /** Moves an object inside the `uploads` bucket. 'already' when only the destination exists, 'missing' when neither does. */
+  moveUpload(from: string, to: string): Promise<MoveResult>;
 }
+
+const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
+  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,source,summary,uploads';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -79,6 +154,68 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       const r = await sb.storage.from('uploads').createSignedUploadUrl(path);
       return must(r)!.signedUrl;
     },
+    async getPricing() {
+      const r = must(await sb.from('settings').select('prices,paid_orders_count,founding_limit').eq('id', 1).single()) as
+        { prices: unknown; paid_orders_count: number; founding_limit: number };
+      return { prices: r.prices, paidOrdersCount: r.paid_orders_count, foundingLimit: r.founding_limit };
+    },
+    async createOrderFromCheckout(o) {
+      const rows = must(await sb.rpc('create_order_from_checkout', {
+        p_event_id: o.eventId, p_session_id: o.sessionId, p_draft: o.draftId, p_plan: o.plan, p_tier: o.tier,
+        p_fee: o.fee, p_total: o.total, p_hold: o.hold, p_email: o.email, p_first_name: o.firstName, p_token_hash: o.tokenHash,
+        p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod,
+      })) as { order_id: string; created: boolean }[];
+      if (!rows?.[0]?.order_id) throw new Error('db_error');
+      return { orderId: rows[0].order_id, created: rows[0].created };
+    },
+    async getOrder(id) {
+      return must(await sb.from('orders').select(ORDER_COLS).eq('id', id).maybeSingle()) as OrderRow | null;
+    },
+    async findOrderByTokenHash(hash) {
+      return must(await sb.from('orders').select(ORDER_COLS).eq('token_hash', hash).maybeSingle()) as OrderRow | null;
+    },
+    async findOrderByHoldIntent(pi) {
+      return must(await sb.from('orders').select(ORDER_COLS).eq('hold_intent', pi).maybeSingle()) as OrderRow | null;
+    },
+    async setPaymentState(orderId, from, to, kind, detail, patch = {}) {
+      return must(await sb.rpc('set_payment_state', {
+        p_order: orderId, p_from: from, p_to: to, p_kind: kind, p_detail: detail,
+        p_hold_intent: patch.holdIntent ?? null, p_hold_expires_at: patch.holdExpiresAt ?? null,
+      })) as boolean;
+    },
+    async rotateOrderToken(orderId, tokenHash) {
+      must(await sb.from('orders').update({ token_hash: tokenHash }).eq('id', orderId));
+    },
+    async setOrderUploads(orderId, uploads) {
+      must(await sb.from('orders').update({ uploads }).eq('id', orderId));
+    },
+    async orderEventKinds(orderId) {
+      return (must(await sb.from('order_events').select('kind').eq('order_id', orderId)) as { kind: string }[]).map((r) => r.kind);
+    },
+    async addOrderEvent(orderId, kind, detail) {
+      must(await sb.from('order_events').insert({ order_id: orderId, kind, detail }));
+    },
+    async stripeEventDone(id) {
+      const r = must(await sb.from('stripe_events').select('processed_at').eq('id', id).maybeSingle()) as { processed_at: string | null } | null;
+      return !!r?.processed_at;
+    },
+    async markStripeEventDone(id, type) {
+      must(await sb.from('stripe_events').upsert({ id, type, processed_at: new Date().toISOString() }));
+    },
+    async moveUpload(from, to) {
+      const bucket = sb.storage.from('uploads');
+      const { error } = await bucket.move(from, to);
+      if (!error) return 'moved';
+      const exists = async (path: string) => {
+        const i = path.lastIndexOf('/');
+        const r = await bucket.list(path.slice(0, i), { search: path.slice(i + 1), limit: 10 });
+        if (r.error) throw new Error('storage_error');
+        return (r.data ?? []).some((f) => f.name === path.slice(i + 1));
+      };
+      if (await exists(to)) return 'already';
+      if (await exists(from)) throw new Error('storage_error'); // source is still there: a real failure, retry later
+      return 'missing';
+    },
   };
 }
 
@@ -88,12 +225,28 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 }
 
 /** In-memory Db for tests (also usable by later functions' tests). */
-export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: VisitKind; source: string | null }[]; hits: Map<string, number> } {
+export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown> }
+export function createFakeDb(): Db & {
+  drafts: DraftRow[];
+  visits: { kind: VisitKind; source: string | null }[];
+  hits: Map<string, number>;
+  orders: OrderRow[];
+  orderEvents: FakeOrderEvent[];
+  stripeEvents: Map<string, { type: string; processed_at: string | null }>;
+  settings: { prices: unknown; paid_orders_count: number; founding_limit: number };
+  objects: Set<string>;
+} {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
   const hits = new Map<string, number>();
+  const orders: OrderRow[] = [];
+  const orderEvents: FakeOrderEvent[] = [];
+  const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
+  const settings = { prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20 };
+  const objects = new Set<string>();
+  const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) => orderEvents.push({ order_id, kind, detail });
   return {
-    drafts, visits, hits,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -139,5 +292,71 @@ export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: Visit
       return Promise.resolve();
     },
     createSignedUploadUrl: (path) => Promise.resolve(`https://signed.test/${path}`),
+    getPricing: () => Promise.resolve({
+      prices: structuredClone(settings.prices), paidOrdersCount: settings.paid_orders_count, foundingLimit: settings.founding_limit,
+    }),
+    // Mirrors SQL create_order_from_checkout (pgTAP tests the real one).
+    createOrderFromCheckout(o) {
+      if (!stripeEvents.has(o.eventId)) stripeEvents.set(o.eventId, { type: 'checkout.session.completed', processed_at: null });
+      const existing = orders.find((x) => x.stripe_session_id === o.sessionId);
+      if (existing) return Promise.resolve({ orderId: existing.id, created: false });
+      const d = drafts.find((x) => x.id === o.draftId);
+      const row: OrderRow = {
+        stripe_session_id: o.sessionId, id: crypto.randomUUID(), number: orders.length + 1, token_hash: o.tokenHash, client_email: o.email,
+        first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
+        payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
+        hold_intent: null, hold_expires_at: null, source: d?.source ?? null, summary: d?.summary ?? null, uploads: d?.uploads ?? [],
+      };
+      orders.push(row);
+      const count = ++settings.paid_orders_count;
+      const expected = count <= settings.founding_limit ? 'founding' : 'standard';
+      ev(row.id, 'order_created', { payment_state: 'fee_paid', plan: o.plan, tier: o.tier, paid_orders_count: count });
+      if (expected !== o.tier) {
+        ev(row.id, 'tier_mismatch', { charged_tier: o.tier, count_tier: expected, paid_orders_count: count, founding_limit: settings.founding_limit });
+      }
+      if (d) drafts.splice(drafts.indexOf(d), 1);
+      else ev(row.id, 'draft_missing', { draft_id: o.draftId });
+      return Promise.resolve({ orderId: row.id, created: true });
+    },
+    getOrder: (id) => Promise.resolve(orders.find((x) => x.id === id) ?? null),
+    findOrderByTokenHash: (h) => Promise.resolve(orders.find((x) => x.token_hash === h) ?? null),
+    findOrderByHoldIntent: (pi) => Promise.resolve(orders.find((x) => x.hold_intent === pi) ?? null),
+    setPaymentState(orderId, from, to, kind, detail, patch = {}) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || !o.payment_state || !from.includes(o.payment_state)) return Promise.resolve(false);
+      ev(orderId, kind, { ...detail, from: o.payment_state, to });
+      o.payment_state = to;
+      if (patch.holdIntent) o.hold_intent = patch.holdIntent;
+      if (patch.holdExpiresAt) o.hold_expires_at = patch.holdExpiresAt;
+      return Promise.resolve(true);
+    },
+    rotateOrderToken(orderId, h) {
+      const o = orders.find((x) => x.id === orderId);
+      if (o) o.token_hash = h;
+      return Promise.resolve();
+    },
+    setOrderUploads(orderId, uploads) {
+      const o = orders.find((x) => x.id === orderId);
+      if (o) o.uploads = uploads;
+      return Promise.resolve();
+    },
+    orderEventKinds: (orderId) => Promise.resolve(orderEvents.filter((e) => e.order_id === orderId).map((e) => e.kind)),
+    addOrderEvent(orderId, kind, detail) {
+      ev(orderId, kind, detail);
+      return Promise.resolve();
+    },
+    stripeEventDone: (id) => Promise.resolve(!!stripeEvents.get(id)?.processed_at),
+    markStripeEventDone(id, type) {
+      stripeEvents.set(id, { type, processed_at: new Date().toISOString() });
+      return Promise.resolve();
+    },
+    moveUpload(from, to) {
+      if (objects.has(from)) {
+        objects.delete(from);
+        objects.add(to);
+        return Promise.resolve('moved' as MoveResult);
+      }
+      return Promise.resolve((objects.has(to) ? 'already' : 'missing') as MoveResult);
+    },
   };
 }

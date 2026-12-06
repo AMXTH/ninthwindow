@@ -1,0 +1,66 @@
+begin;
+select plan(29);
+
+insert into drafts(id, resume_hash, answers, uploads, summary, source, expires_at) values
+  ('00000000-0000-0000-0000-0000000000d1', 'd1', '{}', '[{"path":"drafts/00000000-0000-0000-0000-0000000000d1/0.jpg"}]',
+   '{"cards":[{"key":"purpose","title":"P","text":"T"}]}', 'eight-windows', now() + interval '1 day');
+
+-- first delivery creates the order
+create temp table r1 as select * from create_order_from_checkout('evt_1', 'cs_1', '00000000-0000-0000-0000-0000000000d1',
+  'two_weeks', 'founding', 1500, 9900, 8400, 'a@b.co', 'Ann', 'hash1', 'cus_1', 'pi_fee_1', 'pm_1');
+select is((select created from r1), true, 'first call creates the order');
+select is((select count(*)::int from orders where stripe_session_id = 'cs_1'), 1, 'one order');
+select is((select paid_orders_count from settings), 1, 'claimed once');
+select ok(exists(select 1 from stripe_events where id = 'evt_1'), 'stripe event recorded in the same call');
+select is((select processed_at from stripe_events where id = 'evt_1'), null, 'event not marked processed yet');
+select is((select payment_state from orders where stripe_session_id = 'cs_1'), 'fee_paid', 'payment_state fee_paid');
+select is((select summary->'cards'->0->>'key' from orders where stripe_session_id = 'cs_1'), 'purpose', 'summary copied');
+select is((select uploads->0->>'path' from orders where stripe_session_id = 'cs_1'),
+  'drafts/00000000-0000-0000-0000-0000000000d1/0.jpg', 'uploads copied');
+select is((select source from orders where stripe_session_id = 'cs_1'), 'eight-windows', 'source copied');
+select is((select (fee_cents, total_cents, hold_cents, tier, plan, token_hash, stripe_payment_method, fee_intent, stripe_customer)::text
+  from orders where stripe_session_id = 'cs_1'), '(1500,9900,8400,founding,two_weeks,hash1,pm_1,pi_fee_1,cus_1)', 'amounts and ids stored');
+select is((select count(*)::int from drafts where id = '00000000-0000-0000-0000-0000000000d1'), 0, 'draft deleted');
+select is((select count(*)::int from order_events e join r1 on e.order_id = r1.order_id where kind = 'order_created'), 1, 'order_created event');
+select is((select count(*)::int from order_events where kind = 'tier_mismatch'), 0, 'no tier mismatch');
+
+-- second call (same session, retry or second event) is a no-op that returns the same order
+create temp table r2 as select * from create_order_from_checkout('evt_2', 'cs_1', '00000000-0000-0000-0000-0000000000d1',
+  'two_weeks', 'founding', 1500, 9900, 8400, 'a@b.co', 'Ann', 'hash2', 'cus_1', 'pi_fee_1', 'pm_1');
+select is((select created from r2), false, 'second call created=false');
+select is((select order_id from r2), (select order_id from r1), 'second call returns the same order');
+select is((select count(*)::int from orders), 1, 'still one order');
+select is((select paid_orders_count from settings), 1, 'still claimed once');
+select is((select token_hash from orders), 'hash1', 'token hash unchanged');
+
+-- 21st paid order with founding metadata keeps founding amounts and logs tier_mismatch
+update settings set paid_orders_count = 20;
+create temp table r3 as select * from create_order_from_checkout('evt_3', 'cs_3', '00000000-0000-0000-0000-00000000dead',
+  'starter', 'founding', 1500, 4900, 3400, 'c@d.co', 'Cy', 'hash3', 'cus_3', 'pi_fee_3', 'pm_3');
+select is((select (tier, fee_cents, hold_cents)::text from orders o join r3 on o.id = r3.order_id), '(founding,1500,3400)', 'keeps founding amounts');
+select is((select detail->>'paid_orders_count' from order_events e join r3 on e.order_id = r3.order_id where kind = 'tier_mismatch'), '21', 'tier_mismatch logged');
+select is((select count(*)::int from order_events e join r3 on e.order_id = r3.order_id where kind = 'draft_missing'), 1, 'missing draft logged, order still created');
+
+-- constraints
+select throws_ok($$select create_order_from_checkout('evt_4', 'cs_4', null, 'gold', 'founding', 1500, 4900, 3400, 'e@f.co', 'E', 'h4', null, null, null)$$,
+  '23514', null, 'plan check');
+select throws_ok($$select create_order_from_checkout('evt_5', 'cs_5', null, 'starter', 'vip', 1500, 4900, 3400, 'e@f.co', 'E', 'h5', null, null, null)$$,
+  '23514', null, 'tier check');
+
+-- set_payment_state: guarded transition with an event
+select is(set_payment_state((select order_id from r1), array['fee_paid'], 'held', 'hold_placed', '{}', 'pi_hold_1', now() + interval '7 days'), true, 'transition applied');
+select is(set_payment_state((select order_id from r1), array['fee_paid'], 'hold_failed', 'hold_failed', '{}', null, null), false, 'guarded: not from held');
+
+-- grants: service_role only
+select ok(has_function_privilege('service_role', 'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text)', 'execute'), 'service_role may create orders');
+select ok(not has_function_privilege('anon', 'set_payment_state(uuid,text[],text,text,jsonb,text,timestamptz)', 'execute'), 'anon has no execute on set_payment_state');
+set local role anon;
+select throws_ok($$select create_order_from_checkout('evt_6', 'cs_6', null, 'starter', 'founding', 1500, 4900, 3400, 'e@f.co', 'E', 'h6', null, null, null)$$,
+  '42501', null, 'anon cannot create orders');
+reset role;
+set local role authenticated;
+select throws_ok($$select set_payment_state(gen_random_uuid(), array['held'], 'released', 'x', '{}', null, null)$$, '42501', null, 'authenticated cannot set payment state');
+reset role;
+
+select * from finish();
+rollback;

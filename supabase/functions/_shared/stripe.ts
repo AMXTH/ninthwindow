@@ -1,0 +1,116 @@
+// Minimal fetch-based Stripe client (no SDK) and webhook signature check with Web Crypto.
+// Never logs keys, bodies or card details; errors carry only status and Stripe's error code.
+
+const API = 'https://api.stripe.com/v1';
+const ID_RE = /^[A-Za-z0-9_]{3,255}$/;
+
+export interface PaymentIntent {
+  id: string;
+  status: string;
+  client_secret?: string | null;
+  payment_method?: string | { id: string } | null;
+  customer?: string | { id: string } | null;
+  last_payment_error?: { code?: string; decline_code?: string } | null;
+}
+
+export class StripeError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code?: string,
+    readonly type?: string,
+    readonly paymentIntent?: PaymentIntent,
+  ) {
+    super(`stripe_${status}${code ? `_${code}` : ''}`);
+  }
+}
+
+type Param = string | number | boolean | null | undefined | Param[] | { [k: string]: Param };
+
+/** Stripe's form encoding: a[b][0][c]=v. Undefined and null are skipped. */
+export function formEncode(obj: Record<string, Param>, out = new URLSearchParams(), prefix = ''): URLSearchParams {
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}[${k}]` : k;
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v)) formEncode(Object.fromEntries(v.map((x, i) => [String(i), x])), out, key);
+    else if (typeof v === 'object') formEncode(v, out, key);
+    else out.append(key, String(v));
+  }
+  return out;
+}
+
+export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
+  async function call<T>(method: 'GET' | 'POST', path: string, params?: Record<string, Param>, idempotencyKey?: string): Promise<T> {
+    const headers: Record<string, string> = { authorization: `Bearer ${secretKey}` };
+    if (params) headers['content-type'] = 'application/x-www-form-urlencoded';
+    if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+    const res = await fetchFn(`${API}${path}`, { method, headers, body: params ? formEncode(params).toString() : undefined });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const e = body?.error ?? {};
+      throw new StripeError(res.status, typeof e.code === 'string' ? e.code : undefined, typeof e.type === 'string' ? e.type : undefined,
+        e.payment_intent && typeof e.payment_intent.id === 'string' ? e.payment_intent : undefined);
+    }
+    return body as T;
+  }
+  const checkId = (id: string) => {
+    if (!ID_RE.test(id)) throw new Error('stripe_bad_id');
+    return id;
+  };
+  return {
+    createCheckoutSession: (p: Record<string, Param>) => call<{ id: string; url: string }>('POST', '/checkout/sessions', p),
+    retrievePaymentIntent: async (id: string) => await call<PaymentIntent>('GET', `/payment_intents/${checkId(id)}`),
+    createPaymentIntent: (p: Record<string, Param>, idempotencyKey: string) =>
+      call<PaymentIntent>('POST', '/payment_intents', p, idempotencyKey),
+  };
+}
+export type Stripe = ReturnType<typeof createStripe>;
+
+const enc = new TextEncoder();
+
+async function hmacHex(secret: string, payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payload)));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Constant-time for equal lengths (the length of a hex SHA-256 is public). */
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * Verifies a `Stripe-Signature` header: HMAC-SHA256 of `${t}.${rawBody}` with the endpoint secret,
+ * any v1 entry may match, and t must be within `toleranceSec` of now (either side).
+ */
+export async function verifyStripeSignature(
+  rawBody: string,
+  header: string | null,
+  secret: string,
+  nowSec: number,
+  toleranceSec = 300,
+): Promise<boolean> {
+  if (!header || !secret) return false;
+  let t: number | null = null;
+  const v1: string[] = [];
+  for (const part of header.split(',')) {
+    const i = part.indexOf('=');
+    if (i < 1) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k === 't' && /^\d+$/.test(v)) t = Number(v);
+    else if (k === 'v1') v1.push(v);
+  }
+  if (t === null || v1.length === 0 || Math.abs(nowSec - t) > toleranceSec) return false;
+  const expected = await hmacHex(secret, `${t}.${rawBody}`);
+  let ok = false;
+  for (const s of v1) ok = safeEqual(s, expected) || ok; // check every entry, no early exit
+  return ok;
+}
+
+/** Test helper: signs a payload exactly as Stripe does (used for fixture events). */
+export async function signStripePayload(rawBody: string, secret: string, t: number): Promise<string> {
+  return `t=${t},v1=${await hmacHex(secret, `${t}.${rawBody}`)}`;
+}

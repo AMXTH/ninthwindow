@@ -1,0 +1,27 @@
+import type { PlanId, PriceSettings } from './pricing.ts';
+
+export const PLANS: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
+export const TIERS = ['founding', 'standard'] as const;
+export const isPlan = (v: unknown): v is PlanId => typeof v === 'string' && (PLANS as readonly string[]).includes(v);
+export const isTier = (v: unknown): v is (typeof TIERS)[number] => v === 'founding' || v === 'standard';
+
+export const SITE = 'https://ninthwindow.app';
+export const orderLink = (token: string) => `${SITE}/#order-${token}`;
+export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+const cents = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/** Validates the settings.prices jsonb (owner-editable). Null when any amount is missing or not whole cents. */
+export function readPrices(raw: unknown, foundingLimit: number): PriceSettings | null {
+  const p = raw as Record<string, { fee?: unknown; plans?: Record<string, unknown> }> | null;
+  if (!p || typeof p !== 'object') return null;
+  for (const tier of TIERS) {
+    const t = p[tier];
+    if (!t || !cents(t.fee) || !t.plans) return null;
+    for (const plan of PLANS) {
+      const v = t.plans[plan];
+      if (!cents(v) || v <= (t.fee as number)) return null;
+    }
+  }
+  return { founding: p.founding as PriceSettings['founding'], standard: p.standard as PriceSettings['standard'], foundingLimit };
+}
