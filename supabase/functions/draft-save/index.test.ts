@@ -1,12 +1,15 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { createFakeDb } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
+import { draftToken } from '../_shared/orderToken.ts';
+import { captureLogs } from '../_shared/orderTestKit.ts';
 import { makeHandler as save } from './index.ts';
 import { makeHandler as resume } from '../draft-resume/index.ts';
 import { makeHandler as track } from '../track/index.ts';
 
 const T0 = new Date('2026-12-06T10:00:00Z');
-function setup(turnstileOk = true) {
+const TOKEN_SECRET = 'draft-token-secret-'.padEnd(40, 'z');
+function setup(turnstileOk = true, tokenSecret: string | null = TOKEN_SECRET) { // null: not set
   const db = createFakeDb();
   const calls: { url: string; body?: string }[] = [];
   let clock = T0;
@@ -15,7 +18,8 @@ function setup(turnstileOk = true) {
     if (url.includes('turnstile')) return Promise.resolve(Response.json({ success: turnstileOk }));
     return Promise.resolve(Response.json({ id: 'e1' }));
   }) as unknown as typeof fetch;
-  const env = (k: string) => ({ TURNSTILE_SECRET: 's', RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>' } as Record<string, string>)[k];
+  const env = (k: string) => ({ TURNSTILE_SECRET: 's', RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>',
+    ...(tokenSecret === null ? {} : { ORDER_TOKEN_SECRET: tokenSecret }) } as Record<string, string>)[k];
   const deps = { db, fetch: f, now: () => clock, env };
   return { db, calls, deps, setClock: (d: Date) => (clock = d) };
 }
@@ -133,4 +137,29 @@ Deno.test('summary answersHash is server-owned: client cannot set it and a clien
   (s.db.drafts[0].summary as Record<string, unknown>).answersHash = 'server-hash';
   await save(s.deps)(post({ ...base, resumeToken, summary: { cards: [{ key: 'purpose' }], answersHash: 'forged' } }));
   assertEquals(s.db.drafts[0].summary, { cards: [{ key: 'purpose' }], answersHash: 'server-hash' });
+});
+
+Deno.test('create derives the resume token from the server-generated draft id (HMAC, draft: purpose)', async () => {
+  const s = setup();
+  const { resumeToken } = await (await save(s.deps)(post({ ...base, id: '00000000-0000-0000-0000-000000000009' }))).json();
+  const d = s.db.drafts[0];
+  assert(/^[0-9a-f-]{36}$/.test(d.id) && d.id !== '00000000-0000-0000-0000-000000000009', 'id is generated server-side');
+  assertEquals(resumeToken, await draftToken(TOKEN_SECRET, d.id));
+  assertEquals(d.resume_hash, await hashToken(resumeToken));
+  // a second draft gets another id and so another token
+  const second = await (await save(s.deps)(post(base))).json();
+  assert(second.resumeToken !== resumeToken);
+});
+
+Deno.test('create fails closed with 500 no_token_secret when ORDER_TOKEN_SECRET is missing or short; nothing is written', async () => {
+  for (const secret of [null, '', 'short'.repeat(6)]) {
+    const s = setup(true, secret);
+    let res!: Response;
+    const logs = await captureLogs(async () => void (res = await save(s.deps)(post({ ...base, email: 'a@b.co' }))));
+    assertEquals(res.status, 500);
+    assertEquals((await res.json()).error, 'no_token_secret');
+    assertEquals(s.db.drafts.length, 0);
+    assert(!s.calls.some((c) => c.url.includes('resend')));
+    assert(logs.includes('no_token_secret') && !logs.includes('a@b.co'), logs);
+  }
 });

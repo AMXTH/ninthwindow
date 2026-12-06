@@ -1,0 +1,242 @@
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { createFakeDb, type DraftRow } from '../_shared/db.ts';
+import { hashToken } from '../_shared/tokens.ts';
+import { draftToken } from '../_shared/orderToken.ts';
+import { captureLogs, seedOrder } from '../_shared/orderTestKit.ts';
+import { makeHandler as daily } from './index.ts';
+
+const T0 = new Date('2026-12-06T09:17:00Z');
+const H = 3_600_000;
+const DAY = 24 * H;
+const CRON = 'cron-secret-'.padEnd(40, 'c');
+const TOKEN_SECRET = 'token-secret-'.padEnd(40, 't');
+
+interface Opts { resendStatus?: number; pis?: Record<string, number | string>; env?: Record<string, string | undefined> }
+
+function setup(opts: Opts = {}) {
+  let clock = T0;
+  const db = createFakeDb(() => clock);
+  const mail: { to: string; body: string }[] = [];
+  const stripe: string[] = [];
+  const f = ((url: string, init: RequestInit = {}) => {
+    if (url === 'https://api.resend.com/emails') {
+      const b = JSON.parse(String(init.body));
+      if ((opts.resendStatus ?? 200) !== 200) return Promise.resolve(new Response('{}', { status: opts.resendStatus }));
+      mail.push({ to: b.to, body: b.text });
+      return Promise.resolve(Response.json({ id: 'e1' }));
+    }
+    const m = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/(\w+)$/.exec(url);
+    if (m && (init.method ?? 'GET') === 'GET') {
+      stripe.push(m[1]);
+      const st = opts.pis?.[m[1]];
+      if (typeof st === 'number') return Promise.resolve(Response.json({ error: { code: 'api_error' } }, { status: st }));
+      if (st === undefined) return Promise.reject(new TypeError('network'));
+      return Promise.resolve(Response.json({ id: m[1], status: st }));
+    }
+    return Promise.reject(new Error(`unexpected ${url}`));
+  }) as unknown as typeof fetch;
+  const vars: Record<string, string | undefined> = {
+    DAILY_CRON_SECRET: CRON, ORDER_TOKEN_SECRET: TOKEN_SECRET, RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>',
+    STRIPE_SECRET_KEY: 'sk_test_1', ...opts.env,
+  };
+  const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
+  return { db, mail, stripe, deps, setClock: (d: Date) => (clock = d) };
+}
+
+const req = (secret: string | null = CRON) =>
+  new Request('https://x/daily', { method: 'POST', headers: secret === null ? {} : { 'x-cron-secret': secret } });
+
+async function run(s: ReturnType<typeof setup>, secret: string | null = CRON) {
+  let res!: Response;
+  const logs = await captureLogs(async () => void (res = await daily(s.deps)(req(secret))));
+  const text = await res.text();
+  return { status: res.status, body: JSON.parse(text), text, logs };
+}
+
+/** A draft created `ageDays` before the clock, with the resume hash of its derived token. */
+async function seedDraft(s: ReturnType<typeof setup>, ageDays: number, over: Partial<DraftRow> = {}): Promise<DraftRow> {
+  const id = crypto.randomUUID();
+  const created = new Date(T0.getTime() - ageDays * DAY);
+  const d: DraftRow = {
+    id, resume_hash: await hashToken(await draftToken(TOKEN_SECRET, id)), email: 'ann@example.com', answers: {}, uploads: [],
+    summary: null, rewrite_rounds: 0, plan: null, source: null, created_at: created.toISOString(), reminded_at: null,
+    expires_at: new Date(created.getTime() + 7 * DAY).toISOString(), ...over,
+  };
+  s.db.drafts.push(d);
+  return d;
+}
+
+Deno.test('wrong, missing or unset cron secret is 401 and touches nothing', async () => {
+  for (const [secret, env] of [
+    [null, undefined], ['wrong', undefined], [CRON.slice(0, -1) + 'x', undefined], ['', ''], [CRON, ''], [CRON, 'short'],
+  ] as [string | null, string | undefined][]) {
+    const s = setup(env === undefined ? {} : { env: { DAILY_CRON_SECRET: env } });
+    const d = await seedDraft(s, 8);
+    s.db.objects.add(`drafts/${d.id}/0.jpg`);
+    const r = await run(s, secret);
+    assertEquals(r.status, 401, `${secret} / ${env}`);
+    assertEquals(r.body, { error: 'unauthorized' });
+    assertEquals(s.db.drafts.length, 1);
+    assertEquals(s.db.objects.size, 1);
+    assertEquals(s.mail.length + s.stripe.length, 0);
+  }
+  const s = setup();
+  assertEquals((await daily(s.deps)(new Request('https://x/daily', { method: 'GET', headers: { 'x-cron-secret': CRON } }))).status, 405);
+});
+
+Deno.test('a 5.5-day-old draft with an email gets one reminder with its resume link; a second run sends none', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 5.5);
+  await seedDraft(s, 4.5, { email: 'young@example.com' });
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(s.mail.length, 1);
+  assertEquals(s.mail[0].to, 'ann@example.com');
+  assert(s.mail[0].body.includes(`https://ninthwindow.app/#resume-${await draftToken(TOKEN_SECRET, d.id)}`), s.mail[0].body);
+  assert(s.mail[0].body.includes('deleted in 2 days'));
+  assertEquals(d.reminded_at, T0.toISOString());
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 1, skipped: 0, failed: 0 });
+  const again = await run(s);
+  assertEquals(s.mail.length, 1);
+  assertEquals(again.body.steps.reminders, { due: 0, sent: 0, skipped: 0, failed: 0 });
+});
+
+Deno.test('a draft with no email is never emailed or claimed', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 6, { email: null });
+  for (let i = 0; i < 2; i++) await run(s);
+  assertEquals(s.mail.length, 0);
+  assertEquals(d.reminded_at, null);
+});
+
+Deno.test('a draft whose stored hash is not the derived token is not emailed (the link would be dead)', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 6, { resume_hash: await hashToken('legacy-random-token') });
+  const r = await run(s);
+  assertEquals(s.mail.length, 0);
+  assertEquals(d.reminded_at, null);
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 1, failed: 0 });
+});
+
+Deno.test('a failed reminder send releases the claim so the next run sends it', async () => {
+  const s = setup({ resendStatus: 500 });
+  const d = await seedDraft(s, 5.5);
+  const r = await run(s);
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 0, failed: 1 });
+  assertEquals(d.reminded_at, null, 'claim released');
+  assert(r.logs.includes('email_failed_500') && !r.logs.includes('ann@example.com'), r.logs);
+  const ok = setup();
+  ok.db.drafts.push(d);
+  await run(ok);
+  assertEquals(ok.mail.length, 1);
+  assertEquals(d.reminded_at, T0.toISOString());
+});
+
+Deno.test('an 8-day-old draft and its 2 files are deleted; live drafts and other files are kept; gone files are tolerated', async () => {
+  const s = setup();
+  const old = await seedDraft(s, 8, { uploads: [{ path: 'x/0.jpg' }, { path: 'x/1.jpg' }] });
+  const gone = await seedDraft(s, 9, { uploads: [{ path: 'y/0.jpg' }] }); // its files were already removed
+  const live = await seedDraft(s, 2);
+  for (const p of [`drafts/${old.id}/0.jpg`, `drafts/${old.id}/1.jpg`, `drafts/${live.id}/0.jpg`, `orders/o1/0.jpg`]) s.db.objects.add(p);
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(s.db.drafts.map((d) => d.id), [live.id]);
+  assertEquals([...s.db.objects].sort(), [`drafts/${live.id}/0.jpg`, 'orders/o1/0.jpg'].sort());
+  assertEquals(r.body.steps.expire, { expired: 2, deleted: 2, objects: 2, failed: 0 });
+  assert(!s.db.drafts.some((d) => d.id === gone.id));
+  assertEquals(s.mail.length, 0, 'expired drafts are not reminded');
+});
+
+Deno.test('a held order expiring in 20 h gets one hold_expiring event per UTC day', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 20 * H).toISOString() });
+  const sub = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 10 * H).toISOString() });
+  await seedOrder(s.db, { stage: 'approved', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 10 * H).toISOString() });
+  await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_failed', hold_expires_at: new Date(T0.getTime() + 10 * H).toISOString() });
+  await seedOrder(s.db, { stage: 'brief', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 30 * H).toISOString() });
+  await seedOrder(s.db, { stage: 'brief', payment_state: 'held', hold_expires_at: new Date(T0.getTime() - H).toISOString() });
+  const count = (id: string) => s.db.orderEvents.filter((e) => e.order_id === id && e.kind === 'hold_expiring').length;
+  assertEquals((await run(s)).body.steps.holds, { flagged: 2 });
+  assertEquals((await run(s)).body.steps.holds, { flagged: 0 }, 'same day: no second event');
+  assertEquals([count(o.id), count(sub.id)], [1, 1]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expiring').length, 2);
+  assertEquals(s.db.orderEvents.find((e) => e.order_id === o.id && e.kind === 'hold_expiring')?.detail.hold_expires_at, o.hold_expires_at);
+  s.setClock(new Date(T0.getTime() + 15 * H)); // 00:17 UTC next day, hold expires in 5 h
+  await run(s);
+  assertEquals(count(o.id), 2, 'one more on the next UTC day');
+});
+
+Deno.test('keepalive pings the database and old rate_hits rows are deleted', async () => {
+  const s = setup();
+  let pings = 0;
+  s.db.ping = () => (pings++, Promise.resolve());
+  s.db.hits.set(`save:1.1.1.1|${new Date(T0.getTime() - 2 * DAY).toISOString()}`, 3);
+  s.db.hits.set(`save:1.1.1.1|${new Date(T0.getTime() - DAY - 60_000).toISOString()}`, 1);
+  s.db.hits.set(`save:1.1.1.1|${new Date(T0.getTime() - H).toISOString()}`, 2);
+  const r = await run(s);
+  assertEquals(pings, 1);
+  assertEquals(r.body.steps.keepalive, { ok: true });
+  assertEquals(r.body.steps.rateHits, { deleted: 2 });
+  assertEquals([...s.db.hits.keys()], [`save:1.1.1.1|${new Date(T0.getTime() - H).toISOString()}`]);
+});
+
+Deno.test('orders stuck in capturing for over 10 minutes are reconciled from the hold PaymentIntent', async () => {
+  const s = setup({ pis: { pi_s: 'succeeded', pi_r: 'requires_capture', pi_c: 'canceled', pi_p: 'processing', pi_5: 503 } });
+  const ids: Record<string, string> = {};
+  for (const pi of ['pi_s', 'pi_r', 'pi_c', 'pi_p', 'pi_5', 'pi_x', 'pi_fresh']) {
+    const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'capturing', hold_intent: pi, token_hash: pi });
+    ids[pi] = o.id;
+    const age = pi === 'pi_fresh' ? 5 : 11;
+    s.db.orderEvents.push({ order_id: o.id, kind: 'capture_started', detail: {}, at: new Date(T0.getTime() - age * 60_000).toISOString() });
+  }
+  const r = await run(s);
+  const st = (pi: string) => { const o = s.db.orders.find((x) => x.id === ids[pi])!; return `${o.stage}/${o.payment_state}`; };
+  assertEquals(st('pi_s'), 'approved/captured');
+  assertEquals(st('pi_r'), 'brief/held');
+  assertEquals(st('pi_c'), 'brief/hold_expired');
+  for (const pi of ['pi_p', 'pi_5', 'pi_x', 'pi_fresh']) assertEquals(st(pi), 'brief/capturing', pi);
+  const ev = (pi: string, kind: string) => s.db.orderEvents.find((e) => e.order_id === ids[pi] && e.kind === kind);
+  assertEquals(ev('pi_s', 'approved')?.detail.via, 'daily');
+  assertEquals([ev('pi_r', 'capture_reconciled')?.detail.to, ev('pi_r', 'capture_reconciled')?.detail.pi_status], ['held', 'requires_capture']);
+  assertEquals(ev('pi_c', 'capture_reconciled')?.detail.to, 'hold_expired');
+  assert(!s.stripe.includes('pi_fresh'), 'a claim younger than 10 minutes is left to order-approve');
+  assertEquals(r.body.steps.capturing, { stuck: 6, approved: 1, held: 1, expired: 1, unresolved: 1, failed: 2 });
+  assert(r.logs.includes('capture_reconcile_failed stripe_503_api_error'), r.logs);
+  assert(r.logs.includes('capture_reconcile_failed network_error'), r.logs);
+  assert(r.logs.includes('capture_unresolved processing'), r.logs);
+  assert(!/\bpi_/.test(r.logs), r.logs);
+});
+
+Deno.test('one failing step does not stop the others; the summary has counts only', async () => {
+  const s = setup({ env: { ORDER_TOKEN_SECRET: undefined } }); // reminders cannot build links
+  s.db.expiredDrafts = () => Promise.reject(new Error('db_error'));
+  const due = await seedDraft(s, 5.5);
+  const old = await seedDraft(s, 8);
+  const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 20 * H).toISOString() });
+  s.db.hits.set(`k|${new Date(T0.getTime() - 2 * DAY).toISOString()}`, 1);
+  const r = await run(s);
+  assertEquals(r.status, 500);
+  assertEquals(r.body.ok, false);
+  assertEquals(r.body.steps.reminders, { error: 'no_token_secret' });
+  assertEquals(r.body.steps.expire, { error: 'db_error' });
+  assertEquals(r.body.steps.holds, { flagged: 1 });
+  assertEquals(r.body.steps.keepalive, { ok: true });
+  assertEquals(r.body.steps.rateHits, { deleted: 1 });
+  assertEquals(r.body.steps.capturing.stuck, 0);
+  assertEquals(due.reminded_at, null, 'nothing claimed without a token secret');
+  assert(s.db.drafts.some((d) => d.id === old.id));
+  assertEquals(s.db.orderEvents.filter((e) => e.order_id === o.id && e.kind === 'hold_expiring').length, 1);
+  assert(r.logs.includes('daily_step_failed reminders no_token_secret'), r.logs);
+  assert(r.logs.includes('daily_step_failed expire db_error'), r.logs);
+  for (const secret of ['ann@example.com', CRON, TOKEN_SECRET, due.id]) {
+    assert(!r.text.includes(secret) && !r.logs.includes(secret), secret);
+  }
+});
+
+Deno.test('a reminder summary never carries emails or tokens', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 5.5);
+  const r = await run(s);
+  const token = await draftToken(TOKEN_SECRET, d.id);
+  for (const x of ['ann@example.com', token, d.id]) assert(!r.text.includes(x) && !r.logs.includes(x), x);
+});

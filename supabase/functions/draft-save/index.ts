@@ -1,8 +1,10 @@
-import { hashToken, newToken } from '../_shared/tokens.ts';
+import { hashToken } from '../_shared/tokens.ts';
+import { draftToken, hasTokenSecret } from '../_shared/orderToken.ts';
 import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
+import { resumeLink } from '../_shared/orders.ts';
 
 const DAY = 86_400_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -53,11 +55,19 @@ export function makeHandler(deps: Deps) {
       });
       expiresAt = d.expires_at;
     } else {
-      token = newToken();
+      // The id is generated here and the resume token derived from it (HMAC, see orderToken.ts), so the daily job can
+      // rebuild the same link for the day-5 reminder. Fail closed before anything is written without the secret.
+      const secret = deps.env('ORDER_TOKEN_SECRET');
+      if (!hasTokenSecret(secret)) {
+        console.error('draft_save_failed', 'no_token_secret');
+        return json({ error: 'no_token_secret' }, 500, origin);
+      }
+      const id = crypto.randomUUID();
+      token = await draftToken(secret, id);
       expiresAt = new Date(deps.now().getTime() + 7 * DAY).toISOString();
       emailIsNew = !!email;
       await deps.db.insertDraft({
-        resume_hash: await hashToken(token), email, answers: b.answers, uploads: [], // uploads are server-owned (upload-url)
+        id, resume_hash: await hashToken(token), email, answers: b.answers, uploads: [], // uploads are server-owned (upload-url)
         summary: withHash(null), plan, source, expires_at: expiresAt,
       });
     }
@@ -67,7 +77,7 @@ export function makeHandler(deps: Deps) {
       if (!(await rateLimit(deps.db, emailKey, 3, 3600, deps.now))) {
         console.warn('draft_email_skipped_rate_limit');
       } else try {
-        await sendEmail(email, 'draft_saved', { link: `https://ninthwindow.app/#resume-${token}` },
+        await sendEmail(email, 'draft_saved', { link: resumeLink(token) },
           { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
       } catch { console.warn('draft_email_failed'); } // draft is saved; never log the address
     }

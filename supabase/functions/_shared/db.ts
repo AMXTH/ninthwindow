@@ -12,6 +12,9 @@ export interface DraftRow {
   plan: string | null;
   source: string | null;
   expires_at: string; // ISO
+  created_at?: string; // ISO (database default)
+  /** Set when the day-5 reminder is claimed (daily job); null again if the send failed. */
+  reminded_at?: string | null;
 }
 
 export interface OrderRow {
@@ -87,7 +90,8 @@ export interface Db {
   /** Atomically increments and returns the counter for (key, windowStart). */
   hitRate(key: string, windowStart: Date): Promise<number>;
   findDraftByHash(hash: string): Promise<DraftRow | null>;
-  insertDraft(row: Omit<DraftRow, 'id' | 'rewrite_rounds'>): Promise<void>;
+  /** Pass `id` to choose the draft id (draft-save does, to derive the resume token from it). */
+  insertDraft(row: Omit<DraftRow, 'id' | 'rewrite_rounds'> & { id?: string }): Promise<void>;
   updateDraft(hash: string, patch: DraftPatch): Promise<void>;
   insertVisit(kind: VisitKind, source: string | null): Promise<void>;
   /** Atomically claims upload paths for a draft (server-owned `uploads`). Null when the 10-file cap would be exceeded. */
@@ -151,6 +155,30 @@ export interface Db {
   markStripeEventDone(id: string, type: string): Promise<void>;
   /** Moves an object inside the `uploads` bucket. 'already' when only the destination exists, 'missing' when neither does. */
   moveUpload(from: string, to: string): Promise<MoveResult>;
+
+  // Daily job (migration 0007). Every time condition uses the database clock.
+  /** Ids of drafts due a day-5 reminder: an email, created 5+ days ago, not yet expired, reminded_at null. */
+  dueDraftReminders(): Promise<string[]>;
+  /** Atomically claims the reminder (sets reminded_at) when the draft is still due and its resume_hash is `hash`.
+   * Returns the email to send to, or null when there is nothing to claim. */
+  claimDraftReminder(draftId: string, hash: string): Promise<string | null>;
+  /** Gives a claimed reminder back (reminded_at null) after a failed send. */
+  releaseDraftReminder(draftId: string): Promise<void>;
+  /** Ids of drafts past expires_at. */
+  expiredDrafts(): Promise<string[]>;
+  /** Removes every object under `drafts/<id>/` in the `uploads` bucket; returns how many were removed (0 if none). */
+  removeDraftObjects(draftId: string): Promise<number>;
+  /** Deletes the draft row if it is (still) past expires_at. */
+  deleteExpiredDraft(draftId: string): Promise<boolean>;
+  /** Writes hold_expiring for held orders (stage submitted/brief) whose hold ends within 24 h, at most once per order per
+   * UTC day. Returns how many events were written. */
+  flagExpiringHolds(): Promise<number>;
+  /** Deletes rate_hits windows older than 1 day; returns how many. */
+  purgeRateHits(): Promise<number>;
+  /** Orders in payment_state 'capturing' whose latest capture_started is older than 10 minutes. */
+  stuckCapturingOrders(): Promise<{ id: string; holdIntent: string | null }[]>;
+  /** A cheap `select 1`, so the free project never sleeps. */
+  ping(): Promise<void>;
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
@@ -294,6 +322,45 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       if (await exists(from)) throw new Error('storage_error'); // source is still there: a real failure, retry later
       return 'missing';
     },
+    async dueDraftReminders() {
+      return (must(await sb.rpc('due_draft_reminders')) as string[] | null) ?? [];
+    },
+    async claimDraftReminder(draftId, hash) {
+      return must(await sb.rpc('claim_draft_reminder', { p_draft: draftId, p_hash: hash })) as string | null;
+    },
+    async releaseDraftReminder(draftId) {
+      must(await sb.rpc('release_draft_reminder', { p_draft: draftId }));
+    },
+    async expiredDrafts() {
+      return (must(await sb.rpc('expired_drafts')) as string[] | null) ?? [];
+    },
+    async removeDraftObjects(draftId) {
+      const bucket = sb.storage.from('uploads');
+      const dir = `drafts/${draftId}`;
+      const r = await bucket.list(dir, { limit: 100 });
+      if (r.error) throw new Error('storage_error');
+      const paths = (r.data ?? []).filter((f) => f.id !== null).map((f) => `${dir}/${f.name}`);
+      if (paths.length === 0) return 0;
+      const d = await bucket.remove(paths);
+      if (d.error) throw new Error('storage_error');
+      return (d.data ?? []).length;
+    },
+    async deleteExpiredDraft(draftId) {
+      return must(await sb.rpc('delete_expired_draft', { p_draft: draftId })) as boolean;
+    },
+    async flagExpiringHolds() {
+      return must(await sb.rpc('flag_expiring_holds')) as number;
+    },
+    async purgeRateHits() {
+      return must(await sb.rpc('purge_rate_hits')) as number;
+    },
+    async stuckCapturingOrders() {
+      const rows = (must(await sb.rpc('stuck_capturing_orders')) as { id: string; hold_intent: string | null }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, holdIntent: r.hold_intent }));
+    },
+    async ping() {
+      if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
+    },
   };
 }
 
@@ -303,7 +370,7 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 }
 
 /** In-memory Db for tests (also usable by later functions' tests). */
-export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown> }
+export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown>; at?: string }
 /** `now` stands in for the database clock (SQL now()) where a fake mirrors time-dependent SQL. */
 export function createFakeDb(now: () => Date = () => new Date()): Db & {
   drafts: DraftRow[];
@@ -323,7 +390,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = { prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20 };
   const objects = new Set<string>();
-  const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) => orderEvents.push({ order_id, kind, detail });
+  const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
+    orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
+  const DAY = 86_400_000;
+  const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
+    && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
     drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects,
     hitRate(key, w) {
@@ -334,7 +405,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     findDraftByHash: (h) => Promise.resolve(drafts.find((d) => d.resume_hash === h) ?? null),
     insertDraft(row) {
-      drafts.push({ id: crypto.randomUUID(), rewrite_rounds: 0, ...row });
+      drafts.push({ id: crypto.randomUUID(), rewrite_rounds: 0, created_at: now().toISOString(), reminded_at: null, ...row });
       return Promise.resolve();
     },
     updateDraft(h, patch) {
@@ -509,5 +580,56 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       }
       return Promise.resolve((objects.has(to) ? 'already' : 'missing') as MoveResult);
     },
+    // Daily job: mirrors the 0007 SQL functions (pgTAP tests the real ones).
+    dueDraftReminders: () => Promise.resolve(drafts.filter(due).map((d) => d.id)),
+    claimDraftReminder(draftId, hash) {
+      const d = drafts.find((x) => x.id === draftId);
+      if (!d || d.resume_hash !== hash || !due(d)) return Promise.resolve(null);
+      d.reminded_at = now().toISOString();
+      return Promise.resolve(d.email);
+    },
+    releaseDraftReminder(draftId) {
+      const d = drafts.find((x) => x.id === draftId);
+      if (d) d.reminded_at = null;
+      return Promise.resolve();
+    },
+    expiredDrafts: () => Promise.resolve(drafts.filter((d) => new Date(d.expires_at) <= now()).map((d) => d.id)),
+    removeDraftObjects(draftId) {
+      let n = 0;
+      for (const p of [...objects]) if (p.startsWith(`drafts/${draftId}/`)) n += objects.delete(p) ? 1 : 0;
+      return Promise.resolve(n);
+    },
+    deleteExpiredDraft(draftId) {
+      const i = drafts.findIndex((d) => d.id === draftId && new Date(d.expires_at) <= now());
+      if (i >= 0) drafts.splice(i, 1);
+      return Promise.resolve(i >= 0);
+    },
+    flagExpiringHolds() {
+      const t = now().getTime();
+      const today = now().toISOString().slice(0, 10);
+      let n = 0;
+      for (const o of orders) {
+        const exp = o.hold_expires_at ? new Date(o.hold_expires_at).getTime() : NaN;
+        if (o.payment_state !== 'held' || !['submitted', 'brief'].includes(o.stage) || !(exp > t && exp <= t + DAY)) continue;
+        if (orderEvents.some((e) => e.order_id === o.id && e.kind === 'hold_expiring' && e.at?.slice(0, 10) === today)) continue;
+        ev(o.id, 'hold_expiring', { hold_expires_at: o.hold_expires_at, stage: o.stage });
+        n++;
+      }
+      return Promise.resolve(n);
+    },
+    purgeRateHits() {
+      let n = 0;
+      for (const k of [...hits.keys()]) {
+        if (new Date(k.slice(k.lastIndexOf('|') + 1)).getTime() < now().getTime() - DAY) n += hits.delete(k) ? 1 : 0;
+      }
+      return Promise.resolve(n);
+    },
+    stuckCapturingOrders() {
+      const cutoff = now().getTime() - 10 * 60_000;
+      return Promise.resolve(orders.filter((o) => o.payment_state === 'capturing' && !orderEvents.some((e) =>
+        e.order_id === o.id && e.kind === 'capture_started' && new Date(e.at ?? 0).getTime() > cutoff,
+      )).map((o) => ({ id: o.id, holdIntent: o.hold_intent })));
+    },
+    ping: () => Promise.resolve(),
   };
 }
