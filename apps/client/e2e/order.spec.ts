@@ -71,6 +71,8 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
   await expect(page.getByTestId('money')).toContainText('Paid today$15');
   await expect(page.getByTestId('money')).toContainText('Held on card$84');
   await expect(page.getByTestId('money')).toContainText('Hold endsFri');
+  await expect(page.getByTestId('money').locator('.nw-sr')).toHaveText('Friday, Dec 11, 10:00 AM'); // the full date, read out
+  await expect(read).toHaveAccessibleName('Read the brief (opens in a new tab)');
   await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
   await expect(approveKey(page)).toBeVisible();
   await expect(page.getByText('Approving charges the $84 hold and starts the build.')).toBeVisible();
@@ -92,17 +94,21 @@ test('Hold to approve calls order-approve once and the belt moves to Building', 
   expect(mock.named('order-approve')).toHaveLength(0);
   await hold(page);
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Building, step 3 of 5');
-  await expect(page.getByText("We're building your app.")).toBeVisible();
+  await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
   await expect(approveKey(page)).toHaveCount(0);
   expect(mock.named('order-approve')).toHaveLength(1);
   expect(mock.named('order-approve')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+  // the hold key is gone: focus goes to the heading and the change is announced
+  await expect(h1(page)).toBeFocused();
+  await expect(page.getByTestId('order-news')).toHaveText("Approved. We're building your app.");
+  await expect(page.getByTestId('order-news')).toHaveAttribute('role', 'status');
 });
 
 test('402: the card could not be charged; the stage stays at Brief', async ({ page }) => {
   const mock = await openOrder(page, () => VIEW);
   mock.on('order-approve', () => ({ status: 402, json: { error: 'capture_failed' } }));
   await hold(page);
-  await expect(page.getByText("Your card couldn't be charged — confirm your card")).toBeVisible();
+  await expect(page.getByText("Your card couldn't be charged — try Hold to approve again in a minute.")).toBeVisible();
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Brief, step 2 of 5');
   await expect(approveKey(page)).toBeEnabled();
   expect(mock.named('order-approve')).toHaveLength(1);
@@ -127,7 +133,7 @@ test('503 capture_pending: "confirming your payment", then a 5 s poll settles it
   view = { ...VIEW, stage: 'approved', paymentState: 'captured' };
   await page.clock.runFor(5_000);
   await expect.poll(() => mock.named('order-view').length).toBeGreaterThan(before);
-  await expect(page.getByText("We're building your app.")).toBeVisible();
+  await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
 });
 
 test('Decline asks first; Escape keeps it; Decline releases the hold and the brief is kept', async ({ page }) => {
@@ -139,9 +145,11 @@ test('Decline asks first; Escape keeps it; Decline releases the hold and the bri
   });
   await page.getByRole('button', { name: 'Decline' }).click();
   const sheet = page.getByRole('dialog', { name: 'Decline this brief?' });
-  await expect(sheet).toContainText('Your card hold is released and you keep the brief.');
+  await expect(sheet).toHaveAccessibleDescription('Your card hold is released and you keep the brief.');
+  await expect(sheet.getByRole('button', { name: 'Keep it' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeFocused(); // back where it was
   await page.getByRole('button', { name: 'Decline' }).click();
   await sheet.getByRole('button', { name: 'Keep it' }).click();
   await expect(sheet).toHaveCount(0);
@@ -149,9 +157,87 @@ test('Decline asks first; Escape keeps it; Decline releases the hold and the bri
   await page.getByRole('button', { name: 'Decline' }).click();
   await sheet.getByRole('button', { name: 'Decline' }).click();
   await expect(page.getByText('You keep your brief. Thanks for trying NinthWindow.')).toBeVisible();
+  await expect(h1(page)).toBeFocused(); // the Decline key that opened the sheet is gone
+  await expect(page.getByTestId('order-news')).toHaveText('Brief declined. You keep your brief.');
   expect(mock.named('order-decline')).toHaveLength(1);
   expect(mock.named('order-decline')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
   await expect(approveKey(page)).toHaveCount(0);
+});
+
+test('approve: a lost connection waits for the next view to say what happened', async ({ page }) => {
+  let release!: () => void;
+  const mock = await openOrder(page, () => VIEW);
+  mock.on('order-approve', () => {
+    // the answer is lost; the next view is slow to come
+    mock.on('order-view', () => new Promise((r) => { release = () => r({ json: { ...VIEW, stage: 'approved', paymentState: 'captured' } }); }));
+    return 'abort';
+  });
+  await hold(page);
+  await expect(page.getByText("We're confirming your payment — check back in a minute")).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+  await expect.poll(() => mock.named('order-view').length).toBe(2); // asked at once
+  release();
+  await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
+  await expect(page.getByText("We're confirming your payment — check back in a minute")).toHaveCount(0);
+  expect(mock.named('order-approve')).toHaveLength(1);
+});
+
+test('approve: 409 wrong_stage shows the order as it is now', async ({ page }) => {
+  let view: View = VIEW;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-approve', () => {
+    view = { ...VIEW, stage: 'declined', paymentState: 'released' }; // declined in another tab
+    return { status: 409, json: { error: 'wrong_stage' } };
+  });
+  await expect(approveKey(page)).toBeVisible();
+  const before = mock.named('order-view').length;
+  await hold(page);
+  await expect(page.getByText('You keep your brief. Thanks for trying NinthWindow.')).toBeVisible();
+  expect(mock.named('order-view').length).toBeGreaterThan(before);
+});
+
+test('Decline is not offered while an approve is running', async ({ page }) => {
+  let answer!: () => void;
+  const mock = await openOrder(page, () => VIEW);
+  mock.on('order-approve', () => new Promise((r) => { answer = () => r({ status: 402, json: { error: 'capture_failed' } }); }));
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
+  await hold(page);
+  await expect.poll(() => mock.named('order-approve').length).toBe(1);
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+  await expect(approveKey(page)).toHaveAttribute('aria-disabled', 'true');
+  answer();
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
+});
+
+test('decline 409: says so, then the note goes with the next view', async ({ page }) => {
+  await page.clock.install();
+  let view: View = VIEW;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-decline', () => {
+    view = { ...VIEW, paymentState: 'hold_expired' };
+    return { status: 409, json: { error: 'wrong_stage' } };
+  });
+  await page.getByRole('button', { name: 'Decline' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Decline' }).click();
+  await expect(page.getByText("This order can't be declined any more.")).toBeVisible();
+  await page.clock.runFor(60_000);
+  await expect(page.getByText("This order can't be declined any more.")).toHaveCount(0);
+});
+
+test('arriving from another screen: the heading keeps focus when the order loads', async ({ page }) => {
+  const mock = await mockBackend(page);
+  let answer!: () => void;
+  mock.on('order-view', () => new Promise((r) => { answer = () => r({ json: VIEW }); }));
+  await page.goto('/#home');
+  await page.evaluate((t) => { location.hash = `#order-${t}`; }, ORDER_TOKEN);
+  await expect(h1(page)).toHaveText('Your order');
+  await expect(h1(page)).toBeFocused();
+  await expect.poll(() => mock.named('order-view').length).toBe(1);
+  answer();
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  await expect(h1(page)).toBeFocused();
+  await expect(page.getByTestId('order-news')).toHaveText(''); // the first load is not news
 });
 
 test('declined: the brief is kept, a quiet belt, no approve', async ({ page }) => {
@@ -168,7 +254,7 @@ test('approved and later: we are building your app', async ({ page }) => {
   for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4'], ['delivered', 'Delivered, step 5']]) {
     await openOrder(page, () => ({ ...VIEW, stage, paymentState: 'captured' }));
     await page.reload(); // the same link: a hash change alone would not load it again
-    await expect(page.getByText("We're building your app.")).toBeVisible();
+    await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
     await expect(belt(page)).toHaveAttribute('aria-label', `Order progress: ${light} of 5`);
     await expect(approveKey(page)).toHaveCount(0);
   }
@@ -273,7 +359,9 @@ test('Read the brief fetches a fresh link when the one on the page is over 8 min
   view = { ...VIEW, briefUrl: fresh };
   const popup = page.waitForEvent('popup');
   await page.getByRole('link', { name: 'Read the brief' }).click();
-  expect((await popup).url()).toBe(fresh);
+  const tab = await popup; // opened blank inside the tap, then sent to the fresh link
+  await tab.waitForURL(fresh);
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
 });
 
 for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {

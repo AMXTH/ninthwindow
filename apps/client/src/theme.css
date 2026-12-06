@@ -436,6 +436,7 @@ textarea.nw-answer__text { resize: vertical; }
   background: repeating-linear-gradient(90deg, #d6d9de 0 4px, transparent 4px 8px);
 }
 .nw-belt[data-quiet] .nw-belt__art { opacity: .55; }
+.nw-belt[data-quiet] .nw-belt__lit { fill: #b9bdc4; }
 .nw-order__brief { display: grid; gap: 10px; padding: 16px; }
 .nw-order__gist {
   color: var(--ink-2); font-size: 14px;
@@ -445,6 +446,8 @@ a.nw-order__read { text-decoration: none; }
 .nw-order__read { height: 46px; margin-top: 2px; }
 .nw-order__money { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px 16px; }
 .nw-order__money > div { display: grid; gap: 2px; min-width: 0; }
+.nw-order__money--one { grid-template-columns: 1fr; }
+.nw-order__money--one > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .nw-order__money b { font: 800 20px/1.1 var(--display); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .nw-order__note { display: grid; gap: 6px; padding: 16px; }
 .nw-order__note > .nw-row { align-items: flex-start; gap: 12px; }

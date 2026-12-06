@@ -4,7 +4,9 @@
  *
  * Allowed: this site; the edge functions host (VITE_FUNCTIONS_URL's origin) and the Supabase project origin
  * (VITE_SUPABASE_URL: the signed upload PUT, and images) for connect; Cloudflare Turnstile and Stripe.js for script
- * and frame (hooks.stripe.com is the frame Stripe.js opens for 3-D Secure); api.stripe.com for connect. Fonts are
+ * and frame, as Stripe documents it (js.stripe.com and *.js.stripe.com; hooks.stripe.com is the 3-D Secure frame;
+ * m.stripe.network is framed by some Stripe flows); api.stripe.com for connect. A production build without the
+ * functions or Supabase URL fails (the site could not work, and the policy would be wrong). Fonts are
  * self-hosted, so no font host. api.github.com only in a Dev tools build (VITE_DEVTOOLS=1).
  * The dev server additionally allows inline scripts/styles and websockets, which Vite's client and React refresh need.
  */
@@ -26,17 +28,23 @@ function originOf(name: string, value: string | undefined): string | null {
 export function contentSecurityPolicy(env: Env, { dev }: { dev: boolean }): string {
   const fn = originOf('VITE_FUNCTIONS_URL', env.VITE_FUNCTIONS_URL);
   const sb = originOf('VITE_SUPABASE_URL', env.VITE_SUPABASE_URL);
+  if (!dev) {
+    for (const [name, v] of [['VITE_FUNCTIONS_URL', fn], ['VITE_SUPABASE_URL', sb]] as const) {
+      if (!v) throw new Error(`${name} is not set: the production build needs it (see .env.example)`);
+    }
+  }
   const uniq = (xs: (string | null | false | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))];
   const d: Record<string, string[]> = {
     'default-src': ["'self'"],
-    'script-src': uniq(["'self'", dev && "'unsafe-inline'", 'https://challenges.cloudflare.com', 'https://js.stripe.com']),
+    'script-src': uniq(["'self'", dev && "'unsafe-inline'", 'https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://*.js.stripe.com']),
     // React's style props go through the CSSOM (not blocked); 'unsafe-inline' is for inline styles the Turnstile and
     // Stripe widgets may set, and Vite's injected <style> tags in dev
     'style-src': ["'self'", "'unsafe-inline'"],
     'img-src': uniq(["'self'", 'data:', 'blob:', sb]),
     'font-src': ["'self'"],
     'connect-src': uniq(["'self'", fn, sb, 'https://api.stripe.com', env.VITE_DEVTOOLS === '1' && 'https://api.github.com', dev && 'ws:', dev && 'wss:']),
-    'frame-src': ['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://hooks.stripe.com'],
+    'frame-src': ['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
+      'https://m.stripe.network'],
     'worker-src': ["'self'"],
     'manifest-src': ["'self'"],
     'object-src': ["'none'"],

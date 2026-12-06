@@ -38,13 +38,16 @@ function headline(v: OrderView): string {
   return 'Your app is in the works';
 }
 
-/** Opens a link in a new tab with no opener and no referrer (the signed brief URL must not leak this page's address). */
-function openTab(url: string) {
-  const a = document.createElement('a');
-  a.href = url;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  a.click();
+/** One sentence for screen readers when the order moves on while the page is open (approve, decline, a poll). */
+function news(v: OrderView): string {
+  const hold = dollars(v.holdCents);
+  if (v.stage === 'declined') return 'Brief declined. You keep your brief.';
+  if (isBuilding(v.stage)) return "Approved. We're building your app.";
+  if (v.paymentState === 'capturing') return "We're confirming your payment.";
+  if (v.paymentState === 'hold_failed') return 'Your card needs one more check.';
+  if (v.paymentState === 'hold_expired') return 'Your card hold expired.';
+  if (v.stage === 'brief' && v.paymentState === 'held') return `Your brief is ready. ${hold} is held on your card.`;
+  return headline(v);
 }
 
 /**
@@ -55,6 +58,8 @@ function openTab(url: string) {
  * The page asks order-view every 60 s while it is visible, at once when it becomes visible again, and every 5 s for up
  * to 2 minutes while a payment is being confirmed. Offline, the last view stays with a note. The token is used only for
  * these calls: it is never stored, logged or shown, and neither is the client's email (order-view never returns it).
+ *
+ * When the order moves on after the first load, focus goes to the heading and a polite status line says what changed.
  */
 export function Order({ token }: { token: string }) {
   const [view, setView] = useState<OrderView | null>(null);
@@ -62,6 +67,7 @@ export function Order({ token }: { token: string }) {
   const [offline, setOffline] = useState(false);
   /** Poll fast until this time (ms), after an approve whose outcome is not known yet or a confirmed card. */
   const [fastUntil, setFastUntil] = useState<number | null>(null);
+  /** An approve's outcome is not known yet (503, in_progress, a lost connection): until the next view says. */
   const [pending, setPending] = useState(false);
   const [approving, setApproving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -72,6 +78,7 @@ export function Order({ token }: { token: string }) {
   const [confirming, setConfirming] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
   const [briefError, setBriefError] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState('');
 
   const live = useRef(true);
   /** Each view request and each action's answer takes a number; an answer older than the last applied one is dropped. */
@@ -79,12 +86,23 @@ export function Order({ token }: { token: string }) {
   const applied = useRef(0);
   const fetchedAt = useRef(0);
   const fastSpent = useRef(false);
+  const confirmBusy = useRef(false);
+  /** Views applied so far, and the last one a message may outlive (it is cleared by the view after). */
+  const views = useRef(0);
+  const messageUntil = useRef<number | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shownState = useRef<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
   useEffect(() => {
     live.current = true;
     return () => { live.current = false; };
+  }, []);
+
+  const say = useCallback((text: string, opts: { forViews?: number } = {}) => {
+    setMessage(text);
+    messageUntil.current = opts.forViews === undefined ? null : views.current + opts.forViews;
   }, []);
 
   const apply = useCallback((v: OrderView) => {
@@ -99,6 +117,11 @@ export function Order({ token }: { token: string }) {
       if (!live.current || mine < applied.current) return v;
       applied.current = mine;
       fetchedAt.current = Date.now();
+      views.current++;
+      if (messageUntil.current !== null && views.current > messageUntil.current) {
+        messageUntil.current = null;
+        setMessage(null);
+      }
       setView(v);
       if (v.paymentState !== 'capturing') setPending(false); // the capture settled (either way)
       setOffline(false);
@@ -124,6 +147,22 @@ export function Order({ token }: { token: string }) {
   useEffect(() => {
     if (view?.paymentState === 'capturing' && !fastSpent.current && fastUntil === null) goFast();
   }, [view, fastUntil, goFast]);
+
+  // the order moved on after the first load: focus the heading and say what changed
+  const state = view ? `${view.stage}/${view.paymentState}` : null;
+  useEffect(() => {
+    if (!view || state === null) return;
+    const before = shownState.current;
+    shownState.current = state;
+    if (before === null || before === state) return;
+    setAnnounce(news(view));
+    heading.current?.focus({ preventScroll: false });
+  }, [state, view]);
+
+  // the decline sheet belongs to the brief stage only
+  useEffect(() => {
+    if (view && view.stage !== 'brief') setDeclineOpen(false);
+  }, [view]);
 
   // polling while visible
   useEffect(() => {
@@ -154,6 +193,13 @@ export function Order({ token }: { token: string }) {
 
   // ---------- actions ----------
 
+  /** The answer is not known yet: a view asked for before now must not clear the wait. */
+  const waitForOutcome = () => {
+    applied.current = ++seq.current;
+    setPending(true);
+    goFast();
+  };
+
   const approve = async () => {
     setApproving(true);
     setMessage(null);
@@ -164,20 +210,15 @@ export function Order({ token }: { token: string }) {
       void refresh();
     } catch (e) {
       const err = asApiError(e);
-      if (err.status === 402) setMessage("Your card couldn't be charged — confirm your card");
-      else if (err.status === 503 || err.code === 'in_progress') {
-        applied.current = ++seq.current; // a view asked for before this answer must not clear it
-        setPending(true);
-        goFast();
-      }
+      if (err.status === 402) say("Your card couldn't be charged — try Hold to approve again in a minute.");
+      else if (err.status === 503 || err.code === 'in_progress') waitForOutcome();
       else if (err.status === 409) void refresh(); // wrong_stage or hold_not_active: the fresh view shows why
-      else if (err.status === 429) setMessage('Lots of tries just now. Wait a minute, then try again.');
+      else if (err.status === 429) say('Lots of tries just now. Wait a minute, then try again.');
       else if (err.status === 0) {
-        // the capture may or may not have happened: find out
-        setMessage("We lost the connection. This page checks where your approval got to by itself.");
-        goFast();
+        // the capture may or may not have happened: wait for the next view to say
+        waitForOutcome();
         void refresh();
-      } else setMessage('Something went wrong on our side. Nothing was charged; try again in a minute.');
+      } else say('Something went wrong on our side. Nothing was charged; try again in a minute.');
     } finally {
       if (live.current) setApproving(false);
     }
@@ -186,6 +227,7 @@ export function Order({ token }: { token: string }) {
   const decline = async () => {
     setDeclining(true);
     setDeclineError(null);
+    setMessage(null);
     try {
       const r = await api.declineOrder(token);
       const v = viewRef.current;
@@ -196,7 +238,8 @@ export function Order({ token }: { token: string }) {
       const err = asApiError(e);
       if (err.status === 409) {
         setDeclineOpen(false);
-        setMessage("This order can't be declined any more.");
+        // stays through the view this asks for, and goes with the one after (or the next action)
+        say("This order can't be declined any more.", { forViews: 1 });
         void refresh();
       } else if (err.status === 0) setDeclineError("We couldn't reach NinthWindow. Check your connection and try again.");
       else if (err.status === 429) setDeclineError('Lots of tries just now. Wait a minute, then try again.');
@@ -207,9 +250,11 @@ export function Order({ token }: { token: string }) {
   };
 
   const confirmCard = async () => {
-    if (confirming) return;
+    if (confirmBusy.current) return; // a double tap runs it once
+    confirmBusy.current = true;
     setConfirming(true);
     setCardError(null);
+    setMessage(null);
     try {
       const { clientSecret, paymentMethod } = await api.holdConfirm(token);
       const problem = await confirmHold(clientSecret, paymentMethod);
@@ -230,43 +275,64 @@ export function Order({ token }: { token: string }) {
         else setCardError('Something went wrong on our side. Try again in a minute.');
       }
     } finally {
+      confirmBusy.current = false;
       if (live.current) setConfirming(false);
     }
   };
 
-  /** Read the brief: the link on the page is used while it is fresh; an old one is replaced first. */
-  const readBrief = async (e?: MouseEvent<HTMLAnchorElement>) => {
+  /**
+   * Read the brief: a fresh link on the page opens itself (a real link). An old one (or none) is replaced first: a
+   * blank tab opens now, inside the tap (so no popup blocker stops it), with no way back to this page, and is sent to
+   * the fresh signed URL once it arrives; if none arrives, the tab closes and the page says so.
+   */
+  const readBrief = (e?: MouseEvent<HTMLAnchorElement>) => {
     setBriefError(null);
-    if (e && view?.briefUrl && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return; // the link opens itself
+    if (e && view?.briefUrl && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return;
     e?.preventDefault();
-    const v = await refresh();
-    if (v?.briefUrl) openTab(v.briefUrl);
-    else setBriefError("We couldn't get the brief just now. Try again in a moment.");
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    void refresh().then((v) => {
+      if (v?.briefUrl && tab) tab.location.replace(v.briefUrl);
+      else {
+        tab?.close();
+        if (live.current) setBriefError("We couldn't get the brief just now. Try again in a moment.");
+      }
+    });
   };
 
-  // ---------- screens ----------
+  // ---------- the page ----------
+
+  const errorText: Record<Exclude<Load, 'ok'>, string> = {
+    loading: 'Opening your order…',
+    invalid: "This link isn't valid.",
+    limited: 'Lots of checks on this order just now. Wait a minute, then try again.',
+    offline: "You're offline. Connect and try again.",
+    error: "We couldn't open your order just now. Try again in a minute.",
+  };
+  const waitState = load === 'ok' ? 'loading' : load;
+
+  // The head is the same elements before and after the order loads, so the heading the app focuses on arrival keeps
+  // its focus when the order appears.
+  const head = (
+    <div className="nw-question__head">
+      <p className="nw-sm" aria-hidden={!view || undefined}>
+        {view ? <>Order #{view.number}{view.firstName ? ` · ${view.firstName}` : ''}</> : ' '}
+      </p>
+      <h1 ref={heading} tabIndex={-1}>{view ? headline(view) : waitState === 'invalid' ? 'Order link' : 'Your order'}</h1>
+    </div>
+  );
 
   if (!view) {
-    const text: Record<Exclude<Load, 'ok'>, string> = {
-      loading: 'Opening your order…',
-      invalid: "This link isn't valid.",
-      limited: 'Lots of checks on this order just now. Wait a minute, then try again.',
-      offline: "You're offline. Connect and try again.",
-      error: "We couldn't open your order just now. Try again in a minute.",
-    };
-    const state = load === 'ok' ? 'loading' : load;
     return (
       <section className="nw-screen nw-order">
-        <div className="nw-question__head">
-          <h1 tabIndex={-1}>{state === 'invalid' ? 'Order link' : 'Your order'}</h1>
-        </div>
+        {head}
         <Card className="nw-order__note">
           <p className="nw-row nw-body" role="status">
-            {state === 'loading' ? <span className="nw-spin" aria-hidden="true" /> : <span className={`nw-led${state === 'invalid' ? '' : ' nw-led--amber'}`} aria-hidden="true" />}
-            {text[state]}
+            {waitState === 'loading' ? <span className="nw-spin" aria-hidden="true" /> : <span className={`nw-led${waitState === 'invalid' ? '' : ' nw-led--amber'}`} aria-hidden="true" />}
+            {errorText[waitState]}
           </p>
-          {state === 'invalid' && <p className="nw-sm">Open the newest email from NinthWindow and use its link.</p>}
-          {(state === 'limited' || state === 'offline' || state === 'error') && (
+          {waitState === 'invalid' && <p className="nw-sm">Open the newest email from NinthWindow and use its link.</p>}
+          {(waitState === 'limited' || waitState === 'offline' || waitState === 'error') && (
             <Key className="nw-pill nw-order__retry" act="click" onPress={() => { setLoad('loading'); void refresh(); }}>Try again</Key>
           )}
         </Card>
@@ -277,24 +343,24 @@ export function Order({ token }: { token: string }) {
   const ps = view.paymentState;
   const confirmingPayment = pending || ps === 'capturing';
   const hold = dollars(view.holdCents);
-  const canDecline = view.stage === 'brief' && !confirmingPayment;
+  const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
   const needsCard = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
   const holdNote = view.stage === 'submitted' || view.stage === 'brief';
+  const showHold = ps === 'held' || ps === 'capturing';
 
+  const newTab = <span className="nw-sr"> (opens in a new tab)</span>;
   const briefLink = view.briefUrl ? (
     <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={view.briefUrl} target="_blank" rel="noopener noreferrer"
-      onClick={(e) => void readBrief(e)}>Read the brief</a>
+      onClick={readBrief}>Read the brief{newTab}</a>
   ) : (
-    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => void readBrief()}>Read the brief</Key>
+    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>Read the brief{newTab}</Key>
   );
 
   return (
     <section className="nw-screen nw-order">
-      <div className="nw-question__head">
-        <p className="nw-sm">Order #{view.number}{view.firstName ? ` · ${view.firstName}` : ''}</p>
-        <h1 tabIndex={-1}>{headline(view)}</h1>
-      </div>
+      {head}
+      <p className="nw-sr" role="status" data-testid="order-news">{announce}</p>
 
       {offline && (
         <p className="nw-banner" role="status">
@@ -323,12 +389,15 @@ export function Order({ token }: { token: string }) {
             {briefLink}
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>
-          <Card className="nw-order__money" data-testid="money">
+          <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
             <div><span className="nw-sm">Paid today</span><b>{dollars(view.feeCents)}</b></div>
-            {(ps === 'held' || ps === 'capturing') && (
+            {showHold && (
               <>
                 <div><span className="nw-sm">Held on card</span><b>{hold}</b></div>
-                <div><span className="nw-sm">Hold ends</span><b title={fullDate(view.holdExpiresAt)}>{weekday(view.holdExpiresAt)}</b></div>
+                <div>
+                  <span className="nw-sm">Hold ends</span>
+                  <b><span aria-hidden="true">{weekday(view.holdExpiresAt)}</span><span className="nw-sr">{fullDate(view.holdExpiresAt)}</span></b>
+                </div>
               </>
             )}
           </Card>
@@ -379,7 +448,7 @@ export function Order({ token }: { token: string }) {
       {message && <p className="nw-error nw-order__message" role="alert">{message}</p>}
 
       <div className="nw-foot">
-        {(canDecline || needsCard) && (
+        {(canDecline || canApprove || needsCard) && (
           <div className="nw-row nw-order__keys">
             {canDecline && <Pill className="nw-grow" onPress={() => { setDeclineError(null); setDeclineOpen(true); }}>Decline</Pill>}
             {needsCard ? (
@@ -400,8 +469,8 @@ export function Order({ token }: { token: string }) {
       </div>
 
       {declineOpen && (
-        <Sheet title="Decline this brief?" onClose={() => { if (!declining) setDeclineOpen(false); }}>
-          <p className="nw-body">Your card hold is released and you keep the brief.</p>
+        <Sheet title="Decline this brief?" description="Your card hold is released and you keep the brief."
+          onClose={() => { if (!declining) setDeclineOpen(false); }}>
           {declineError && <p className="nw-error" role="alert">{declineError}</p>}
           <div className="nw-row nw-sheet__keys">
             <Key className="nw-pill nw-grow" act="click" data-autofocus onPress={() => setDeclineOpen(false)}>Keep it</Key>

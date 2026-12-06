@@ -49,7 +49,7 @@ export function Belt({ stage }: { stage: Stage | (string & {}) }) {
         <path className="ink" d="M166 60h14M166 66h14M166 72h9" strokeWidth="1.6" />
         {/* phone on the belt */}
         <rect className="ink" x="136" y="92" width="20" height="34" rx="5" style={{ fill: '#fff' }} />
-        <rect x="140" y="98" width="12" height="18" rx="2" fill="#3ccf9a" />
+        <rect className="nw-belt__lit" x="140" y="98" width="12" height="18" rx="2" fill="#3ccf9a" />
         {/* box at the end */}
         <path className="ink" d="M266 126v-20h28v20M266 106l6-8h28l-6 8M294 126l6-8v-20" />
         <path className="ink" d="M150 88c-4-6-2-10 2-12M156 88c4-6 2-10-2-12" strokeWidth="1.4" opacity=".5" />

@@ -10,8 +10,10 @@ describe('contentSecurityPolicy', () => {
 
   it('allows self, the functions and storage origins, Turnstile and Stripe, and nothing inline for scripts', () => {
     expect(prod['default-src']).toEqual(["'self'"]);
-    expect(prod['script-src']).toEqual(["'self'", 'https://challenges.cloudflare.com', 'https://js.stripe.com']);
-    expect(prod['frame-src']).toEqual(['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://hooks.stripe.com']);
+    // Stripe's documented CSP for Stripe.js and 3-D Secure, plus m.stripe.network (used by some Stripe flows)
+    expect(prod['script-src']).toEqual(["'self'", 'https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://*.js.stripe.com']);
+    expect(prod['frame-src']).toEqual(['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://*.js.stripe.com',
+      'https://hooks.stripe.com', 'https://m.stripe.network']);
     expect(prod['connect-src']).toEqual(["'self'", 'https://abc.supabase.co', 'https://api.stripe.com']);
     expect(prod['img-src']).toEqual(["'self'", 'data:', 'blob:', 'https://abc.supabase.co']);
     expect(prod['font-src']).toEqual(["'self'"]);
@@ -29,7 +31,9 @@ describe('contentSecurityPolicy', () => {
   });
 
   it('adds api.github.com only for the dev tools build', () => {
-    const p = directives(contentSecurityPolicy({ VITE_SUPABASE_URL: 'https://abc.supabase.co', VITE_DEVTOOLS: '1' }, { dev: false }));
+    const p = directives(contentSecurityPolicy({
+      VITE_FUNCTIONS_URL: 'https://abc.supabase.co/functions/v1', VITE_SUPABASE_URL: 'https://abc.supabase.co', VITE_DEVTOOLS: '1',
+    }, { dev: false }));
     expect(p['connect-src']).toContain('https://api.github.com');
   });
 
@@ -38,6 +42,12 @@ describe('contentSecurityPolicy', () => {
     expect(p['script-src']).toContain("'unsafe-inline'");
     expect(p['style-src']).toContain("'unsafe-inline'");
     expect(p['connect-src']).toContain('ws:');
+  });
+
+  it('a production build needs the functions and Supabase URLs (the dev server does not)', () => {
+    expect(() => contentSecurityPolicy({ VITE_SUPABASE_URL: 'https://abc.supabase.co' }, { dev: false })).toThrow(/VITE_FUNCTIONS_URL/);
+    expect(() => contentSecurityPolicy({ VITE_FUNCTIONS_URL: 'https://abc.supabase.co/functions/v1' }, { dev: false })).toThrow(/VITE_SUPABASE_URL/);
+    expect(() => contentSecurityPolicy({}, { dev: true })).not.toThrow();
   });
 
   it('refuses a value that is not a plain https origin rather than writing it into the policy', () => {
