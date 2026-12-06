@@ -8,6 +8,11 @@ import { isPlan, readPrices, SITE } from '../_shared/orders.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_NAME = 60;
+// Stripe lets a Checkout Session live 30 minutes to 24 hours. The session must end before the draft does, so a client
+// cannot pay for a draft that the daily job has deleted (it would get no order): it expires at the draft's expiry or
+// just under 24 h, whichever is sooner, and checkout refuses when fewer than 31 minutes remain (1 minute of slack).
+const MIN_SESSION_SEC = 31 * 60;
+const MAX_SESSION_SEC = 24 * 3600 - 60;
 export const FEE_LINE = 'NinthWindow brief fee — credited to your plan';
 
 const hasCards = (summary: unknown) => {
@@ -36,6 +41,10 @@ export function makeHandler(deps: Deps) {
     if (!d) return json({ error: 'not_found' }, 404, origin);
     if (new Date(d.expires_at) <= deps.now()) return json({ error: 'expired' }, 410, origin);
     if (!hasCards(d.summary)) return json({ error: 'no_summary' }, 409, origin);
+    const nowSec = Math.floor(deps.now().getTime() / 1000);
+    const draftEndSec = Math.floor(new Date(d.expires_at).getTime() / 1000);
+    if (draftEndSec - nowSec < MIN_SESSION_SEC) return json({ error: 'draft_expiring' }, 410, origin);
+    const sessionEndSec = Math.min(draftEndSec, nowSec + MAX_SESSION_SEC);
 
     // Same rule as next_tier(): founding while paid_orders_count < settings.founding_limit, on one read of the row.
     const pricing = await deps.db.getPricing();
@@ -54,6 +63,7 @@ export function makeHandler(deps: Deps) {
       payment_intent_data: { setup_future_usage: 'off_session', metadata: { draftId: d.id, kind: 'fee' } },
       // The webhook trusts these (signed by Stripe) and re-checks amount_total against fee.
       metadata: { draftId: d.id, plan: b.plan, tier: q.tier, fee: q.fee, total: q.total, hold: q.hold, firstName },
+      expires_at: sessionEndSec,
       success_url: `${SITE}/#paid`,
       cancel_url: `${SITE}/#plan`,
     });

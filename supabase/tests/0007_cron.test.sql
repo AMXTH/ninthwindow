@@ -1,5 +1,5 @@
 begin;
-select plan(33);
+select plan(42);
 
 -- extensions and the cron job
 select ok(exists (select 1 from pg_extension where extname = 'pg_cron'), 'pg_cron installed');
@@ -22,7 +22,12 @@ insert into drafts(id, resume_hash, email, created_at, expires_at) values
   ('00000000-0000-0000-0000-0000000000d1', 'h1', 'a@b.co', now() - interval '6 days', now() + interval '1 day'),
   ('00000000-0000-0000-0000-0000000000d2', 'h2', 'a@b.co', now() - interval '4 days', now() + interval '3 days'),
   ('00000000-0000-0000-0000-0000000000d3', 'h3', null, now() - interval '6 days', now() + interval '1 day'),
-  ('00000000-0000-0000-0000-0000000000d4', 'h4', 'a@b.co', now() - interval '8 days', now() - interval '1 day');
+  ('00000000-0000-0000-0000-0000000000d4', 'h4', 'a@b.co', now() - interval '9 days', now() - interval '2 days'),
+  ('00000000-0000-0000-0000-0000000000d5', 'h5', 'a@b.co', now() - interval '7 days 12 hours', now() - interval '12 hours'),
+  ('00000000-0000-0000-0000-0000000000d6', 'h6', 'a@b.co', now() - interval '10 days', now() - interval '3 days');
+-- d6 was paid for: an order still references it
+insert into orders(token_hash, plan, tier, fee_cents, total_cents, hold_cents, stage, payment_state, draft_id) values
+  ('hd6', 'starter', 'founding', 1500, 4900, 3400, 'submitted', 'fee_paid', '00000000-0000-0000-0000-0000000000d6');
 select is(array(select due_draft_reminders()), array['00000000-0000-0000-0000-0000000000d1'::uuid], 'only the 5+ day draft with an email is due');
 select is(claim_draft_reminder('00000000-0000-0000-0000-0000000000d1', 'wrong'), null, 'a wrong hash claims nothing');
 select is(claim_draft_reminder('00000000-0000-0000-0000-0000000000d1', 'h1'), 'a@b.co', 'claim returns the address');
@@ -36,8 +41,11 @@ select is(claim_draft_reminder('00000000-0000-0000-0000-0000000000d3', 'h3'), nu
 select is(claim_draft_reminder('00000000-0000-0000-0000-0000000000d4', 'h4'), null, 'an expired draft cannot be claimed');
 
 -- expiry
-select is(array(select expired_drafts()), array['00000000-0000-0000-0000-0000000000d4'::uuid], 'expired drafts listed');
+select is(array(select expired_drafts()), array['00000000-0000-0000-0000-0000000000d4'::uuid],
+  'only drafts expired over a day ago and not referenced by an order are listed');
 select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d1'), false, 'a live draft is not deleted');
+select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d5'), false, 'grace day: a draft expired 12 h ago is not deleted');
+select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d6'), false, 'a draft referenced by an order is not deleted');
 select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d4'), true, 'the expired draft is deleted');
 
 -- hold_expiring: one per order per UTC day
@@ -66,6 +74,17 @@ insert into order_events(order_id, kind, at) values
   ('00000000-0000-0000-0000-0000000000f2', 'capture_started', now() - interval '2 minutes');
 select is((select array_agg((id, hold_intent)::text) from stuck_capturing_orders()),
   array['(00000000-0000-0000-0000-0000000000f1,pi_f1)'], 'only the order whose latest claim is 10+ minutes old');
+
+-- revert_stale_capture: only while the latest capture_started is 10+ minutes old
+select is(revert_stale_capture('00000000-0000-0000-0000-0000000000f2', 'held', '{}'), false, 'a fresh takeover is not reverted');
+select is((select payment_state from orders where id = '00000000-0000-0000-0000-0000000000f2'), 'capturing', 'still capturing');
+select is(revert_stale_capture('00000000-0000-0000-0000-0000000000f1', 'held', '{"pi_status":"requires_capture"}'), true, 'stale claim reverted');
+select is((select (payment_state, stage)::text from orders where id = '00000000-0000-0000-0000-0000000000f1'), '(held,brief)', 'held again, stage brief');
+select is((select detail->>'to' || '/' || (detail->>'pi_status') from order_events
+           where order_id = '00000000-0000-0000-0000-0000000000f1' and kind = 'capture_reconciled'), 'held/requires_capture', 'capture_reconciled event');
+select is(revert_stale_capture('00000000-0000-0000-0000-0000000000f1', 'hold_expired', '{}'), false, 'not capturing any more: no-op');
+select throws_ok($$select revert_stale_capture('00000000-0000-0000-0000-0000000000f1', 'captured', '{}')$$, 'P0001', 'bad_target',
+  'only held or hold_expired');
 select is(keepalive(), 1, 'keepalive');
 
 -- grants and function settings
@@ -73,15 +92,15 @@ select ok(
   (select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
                    and not has_function_privilege('authenticated', f, 'execute'))
    from unnest(array['due_draft_reminders()', 'claim_draft_reminder(uuid,text)', 'release_draft_reminder(uuid)', 'expired_drafts()',
-                     'delete_expired_draft(uuid)', 'flag_expiring_holds()', 'purge_rate_hits()', 'stuck_capturing_orders()', 'keepalive()']) f),
+                     'delete_expired_draft(uuid)', 'flag_expiring_holds()', 'purge_rate_hits()', 'stuck_capturing_orders()', 'revert_stale_capture(uuid,text,jsonb)', 'keepalive()']) f),
   '0007 functions: service_role only');
 select ok(not has_function_privilege('anon', 'invoke_daily()', 'execute') and not has_function_privilege('authenticated', 'invoke_daily()', 'execute')
   and not has_function_privilege('service_role', 'invoke_daily()', 'execute'), 'invoke_daily: no API role may call it');
 select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in ('due_draft_reminders', 'claim_draft_reminder', 'release_draft_reminder',
              'expired_drafts', 'delete_expired_draft', 'flag_expiring_holds', 'purge_rate_hits', 'stuck_capturing_orders', 'keepalive',
-             'invoke_daily')
-             and not p.prosecdef and p.proconfig = array['search_path=public, pg_temp']), 10,
+             'invoke_daily', 'revert_stale_capture')
+             and not p.prosecdef and p.proconfig = array['search_path=public, pg_temp']), 11,
   '0007 functions: security invoker, search_path public, pg_temp');
 
 select * from finish();

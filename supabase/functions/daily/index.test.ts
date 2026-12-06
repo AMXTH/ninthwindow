@@ -11,17 +11,21 @@ const DAY = 24 * H;
 const CRON = 'cron-secret-'.padEnd(40, 'c');
 const TOKEN_SECRET = 'token-secret-'.padEnd(40, 't');
 
-interface Opts { resendStatus?: number; pis?: Record<string, number | string>; env?: Record<string, string | undefined> }
+interface Opts { resendStatus?: number; resendReplies?: number[]; pis?: Record<string, number | string>; env?: Record<string, string | undefined> }
 
 function setup(opts: Opts = {}) {
   let clock = T0;
   const db = createFakeDb(() => clock);
   const mail: { to: string; body: string }[] = [];
+  const sleeps: number[] = [];
+  const replies = [...(opts.resendReplies ?? [])];
   const stripe: string[] = [];
   const f = ((url: string, init: RequestInit = {}) => {
     if (url === 'https://api.resend.com/emails') {
       const b = JSON.parse(String(init.body));
-      if ((opts.resendStatus ?? 200) !== 200) return Promise.resolve(new Response('{}', { status: opts.resendStatus }));
+      const scripted = replies.shift();
+      if (scripted !== undefined && scripted !== 200) return Promise.resolve(new Response('{}', { status: scripted }));
+      if (scripted === undefined && (opts.resendStatus ?? 200) !== 200) return Promise.resolve(new Response('{}', { status: opts.resendStatus }));
       mail.push({ to: b.to, body: b.text });
       return Promise.resolve(Response.json({ id: 'e1' }));
     }
@@ -40,7 +44,8 @@ function setup(opts: Opts = {}) {
     STRIPE_SECRET_KEY: 'sk_test_1', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, mail, stripe, deps, setClock: (d: Date) => (clock = d) };
+  const sleep = (ms: number) => (sleeps.push(ms), Promise.resolve());
+  return { db, mail, stripe, deps, sleeps, sleep, setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON) =>
@@ -48,7 +53,7 @@ const req = (secret: string | null = CRON) =>
 
 async function run(s: ReturnType<typeof setup>, secret: string | null = CRON) {
   let res!: Response;
-  const logs = await captureLogs(async () => void (res = await daily(s.deps)(req(secret))));
+  const logs = await captureLogs(async () => void (res = await daily(s.deps, s.sleep)(req(secret))));
   const text = await res.text();
   return { status: res.status, body: JSON.parse(text), text, logs };
 }
@@ -95,10 +100,10 @@ Deno.test('a 5.5-day-old draft with an email gets one reminder with its resume l
   assert(s.mail[0].body.includes(`https://ninthwindow.app/#resume-${await draftToken(TOKEN_SECRET, d.id)}`), s.mail[0].body);
   assert(s.mail[0].body.includes('deleted in 2 days'));
   assertEquals(d.reminded_at, T0.toISOString());
-  assertEquals(r.body.steps.reminders, { due: 1, sent: 1, skipped: 0, failed: 0 });
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 1, skipped: 0, failed: 0, deferred: 0 });
   const again = await run(s);
   assertEquals(s.mail.length, 1);
-  assertEquals(again.body.steps.reminders, { due: 0, sent: 0, skipped: 0, failed: 0 });
+  assertEquals(again.body.steps.reminders, { due: 0, sent: 0, skipped: 0, failed: 0, deferred: 0 });
 });
 
 Deno.test('a draft with no email is never emailed or claimed', async () => {
@@ -115,14 +120,15 @@ Deno.test('a draft whose stored hash is not the derived token is not emailed (th
   const r = await run(s);
   assertEquals(s.mail.length, 0);
   assertEquals(d.reminded_at, null);
-  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 1, failed: 0 });
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 1, failed: 0, deferred: 0 });
 });
 
 Deno.test('a failed reminder send releases the claim so the next run sends it', async () => {
   const s = setup({ resendStatus: 500 });
   const d = await seedDraft(s, 5.5);
   const r = await run(s);
-  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 0, failed: 1 });
+  assertEquals([r.status, r.body.ok], [200, false], 'a failed count is ok:false but still 200');
+  assertEquals(r.body.steps.reminders, { due: 1, sent: 0, skipped: 0, failed: 1, deferred: 0 });
   assertEquals(d.reminded_at, null, 'claim released');
   assert(r.logs.includes('email_failed_500') && !r.logs.includes('ann@example.com'), r.logs);
   const ok = setup();
@@ -132,9 +138,9 @@ Deno.test('a failed reminder send releases the claim so the next run sends it', 
   assertEquals(d.reminded_at, T0.toISOString());
 });
 
-Deno.test('an 8-day-old draft and its 2 files are deleted; live drafts and other files are kept; gone files are tolerated', async () => {
+Deno.test('a draft past its expiry plus the grace day and its 2 files are deleted; live drafts and other files are kept; gone files are tolerated', async () => {
   const s = setup();
-  const old = await seedDraft(s, 8, { uploads: [{ path: 'x/0.jpg' }, { path: 'x/1.jpg' }] });
+  const old = await seedDraft(s, 8.5, { uploads: [{ path: 'x/0.jpg' }, { path: 'x/1.jpg' }] });
   const gone = await seedDraft(s, 9, { uploads: [{ path: 'y/0.jpg' }] }); // its files were already removed
   const live = await seedDraft(s, 2);
   for (const p of [`drafts/${old.id}/0.jpg`, `drafts/${old.id}/1.jpg`, `drafts/${live.id}/0.jpg`, `orders/o1/0.jpg`]) s.db.objects.add(p);
@@ -239,4 +245,56 @@ Deno.test('a reminder summary never carries emails or tokens', async () => {
   const r = await run(s);
   const token = await draftToken(TOKEN_SECRET, d.id);
   for (const x of ['ann@example.com', token, d.id]) assert(!r.text.includes(x) && !r.logs.includes(x), x);
+});
+
+Deno.test('grace day: a draft expired less than a day ago keeps its row and files', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 7.5); // expired 12 h ago
+  const edge = await seedDraft(s, 8); // expired exactly 1 day ago: still kept (strictly older than a day goes)
+  s.db.objects.add(`drafts/${d.id}/0.jpg`);
+  const r = await run(s);
+  assertEquals(r.body.steps.expire, { expired: 0, deleted: 0, objects: 0, failed: 0 });
+  assertEquals(s.db.drafts.map((x) => x.id), [d.id, edge.id]);
+  assertEquals(s.db.objects.size, 1);
+});
+
+Deno.test('a draft referenced by an order is never deleted, nor are its files', async () => {
+  const s = setup();
+  const d = await seedDraft(s, 10);
+  await seedOrder(s.db, { draft_id: d.id, uploads: [{ path: `drafts/${d.id}/0.jpg` }] });
+  s.db.objects.add(`drafts/${d.id}/0.jpg`);
+  const r = await run(s);
+  assertEquals(r.body.steps.expire, { expired: 0, deleted: 0, objects: 0, failed: 0 });
+  assertEquals(s.db.drafts.length, 1);
+  assertEquals(s.db.objects.size, 1);
+  assertEquals(await s.db.deleteExpiredDraft(d.id), false, 'the row delete re-checks the order reference');
+});
+
+Deno.test('a fresh takeover between the listing and the revert is not reverted', async () => {
+  const s = setup({ pis: { pi_r: 'requires_capture' } });
+  const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'capturing', hold_intent: 'pi_r' });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'capture_started', detail: {}, at: new Date(T0.getTime() - 11 * 60_000).toISOString() });
+  const list = s.db.stuckCapturingOrders.bind(s.db);
+  s.db.stuckCapturingOrders = async () => {
+    const rows = await list();
+    s.db.orderEvents.push({ order_id: o.id, kind: 'capture_started', detail: {}, at: T0.toISOString() }); // order-approve takes over
+    return rows;
+  };
+  const r = await run(s);
+  assertEquals(o.payment_state, 'capturing');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'capture_reconciled').length, 0);
+  assertEquals(r.body.steps.capturing, { stuck: 1, approved: 0, held: 0, expired: 0, unresolved: 1, failed: 0 });
+});
+
+Deno.test('reminders are paced 600 ms apart, a 429 is retried once, and a run sends at most 50', async () => {
+  const s = setup({ resendReplies: [200, 429, 200, 429, 429] });
+  for (let i = 0; i < 53; i++) await seedDraft(s, 5.5 + i / 1000);
+  const r = await run(s);
+  assertEquals(r.body.steps.reminders, { due: 53, sent: 49, skipped: 0, failed: 1, deferred: 3 });
+  assertEquals(s.mail.length, 49);
+  assertEquals(s.sleeps.filter((ms) => ms === 600).length, 49, 'a pause between consecutive sends');
+  assertEquals(s.sleeps.filter((ms) => ms === 1500).length, 2, 'one back-off per 429');
+  assertEquals(s.db.drafts.filter((d) => d.reminded_at).length, 49, 'the failed one is released, the deferred never claimed');
+  const next = await run(s);
+  assertEquals(next.body.steps.reminders.sent, 4);
 });

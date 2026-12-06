@@ -1,7 +1,7 @@
 import { json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
-import { draftToken, hasTokenSecret } from '../_shared/orderToken.ts';
+import { draftToken, hasTokenSecret, MIN_SECRET } from '../_shared/orderToken.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { resumeLink } from '../_shared/orders.ts';
 import { createStripe } from '../_shared/stripe.ts';
@@ -12,16 +12,23 @@ import { stripeReason } from '../_shared/orderAccess.ts';
  * Not a browser endpoint: no CORS, no Turnstile. The header must equal DAILY_CRON_SECRET (32+ chars), else 401.
  *
  * Steps run one after the other and each on its own: a failing step is logged with a reason code and reported as
- * { error } in the summary, and the others still run. The answer is { ok, steps } with counts only (200, or 500 when
- * a step failed); it never carries emails, tokens or ids.
+ * { error } in the summary, and the others still run. The answer is { ok, steps } with counts only; it never carries
+ * emails, tokens or ids. 500 when a step threw; 200 otherwise, with ok:false when any step counted failed > 0.
  *   reminders  day-5 draft_reminder, once per draft: claim (reminded_at) before sending, release if the send fails.
- *   expire     drafts past expires_at: their drafts/<id>/ uploads, then the row.
+ *              At most 50 a run, 600 ms apart (Resend's rate limit), one retry after a 429; the rest wait for tomorrow,
+ *              so the run stays well inside pg_net's 60 s timeout.
+ *   expire     drafts expired over a day ago and not referenced by an order: their drafts/<id>/ uploads, then the row.
  *   holds      hold_expiring event for held orders whose hold ends within 24 h (at most one per order per UTC day).
  *   keepalive  select 1, so the free project never pauses.
  *   rateHits   rate_hits windows older than 1 day.
  *   capturing  orders stuck in 'capturing' for 10+ minutes, settled from the hold PaymentIntent's status.
  */
-const MIN_SECRET = 32;
+const MAX_REMINDERS = 50;
+const SEND_GAP_MS = 600;
+const RETRY_429_MS = 1500;
+
+type Sleep = (ms: number) => Promise<void>;
+const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Constant-time compare of two strings of any length (compares their SHA-256 digests). */
 async function secretMatches(given: string | null, expected: string | undefined): Promise<boolean> {
@@ -36,13 +43,18 @@ async function secretMatches(given: string | null, expected: string | undefined)
 
 const reason = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,64}$/.test(e.message) ? e.message : 'error');
 
-async function reminders(deps: Deps) {
+async function reminders(deps: Deps, sleep: Sleep) {
   const secret = deps.env('ORDER_TOKEN_SECRET');
   if (!hasTokenSecret(secret)) throw new Error('no_token_secret');
   const opts = { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' };
   const ids = await deps.db.dueDraftReminders();
-  const c = { due: ids.length, sent: 0, skipped: 0, failed: 0 };
+  const c = { due: ids.length, sent: 0, skipped: 0, failed: 0, deferred: 0 };
+  let attempts = 0;
   for (const id of ids) {
+    if (attempts >= MAX_REMINDERS) {
+      c.deferred++; // never claimed: tomorrow's run picks it up
+      continue;
+    }
     const token = await draftToken(secret, id);
     // The claim also checks the stored hash, so a draft whose token is not derivable is never sent a dead link.
     const email = await deps.db.claimDraftReminder(id, await hashToken(token));
@@ -50,8 +62,16 @@ async function reminders(deps: Deps) {
       c.skipped++;
       continue;
     }
+    if (attempts++ > 0) await sleep(SEND_GAP_MS);
+    const send = () => sendEmail(email, 'draft_reminder', { link: resumeLink(token) }, opts, deps.fetch);
     try {
-      await sendEmail(email, 'draft_reminder', { link: resumeLink(token) }, opts, deps.fetch);
+      try {
+        await send();
+      } catch (e) {
+        if (reason(e) !== 'email_failed_429') throw e;
+        await sleep(RETRY_429_MS);
+        await send();
+      }
       c.sent++;
     } catch (e) {
       c.failed++;
@@ -97,13 +117,14 @@ async function capturing(deps: Deps) {
       continue;
     }
     const detail = { intent: o.holdIntent, pi_status: status, via: 'daily' };
-    // Each outcome goes through the existing guarded paths, which write the order_events row.
+    // Each outcome goes through a guarded SQL path, which writes the order_events row. A captured hold is the truth
+    // whoever captured it (complete_approve); a revert is applied only while the claim is still stale.
     if (status === 'succeeded') {
       if (await deps.db.completeApprove(o.id, detail)) c.approved++;
       else c.unresolved++;
     } else if (status === 'requires_capture' || status === 'canceled') {
       const to = status === 'canceled' ? 'hold_expired' : 'held';
-      if (await deps.db.setPaymentState(o.id, ['capturing'], to, 'capture_reconciled', detail)) c[to === 'held' ? 'held' : 'expired']++;
+      if (await deps.db.revertStaleCapture(o.id, to, detail)) c[to === 'held' ? 'held' : 'expired']++;
       else c.unresolved++;
     } else {
       c.unresolved++;
@@ -113,7 +134,7 @@ async function capturing(deps: Deps) {
   return c;
 }
 
-const STEPS: [string, (deps: Deps) => Promise<Record<string, unknown>>][] = [
+const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [
   ['reminders', reminders],
   ['expire', expire],
   ['holds', async (deps) => ({ flagged: await deps.db.flagExpiringHolds() })],
@@ -122,7 +143,8 @@ const STEPS: [string, (deps: Deps) => Promise<Record<string, unknown>>][] = [
   ['capturing', capturing],
 ];
 
-export function makeHandler(deps: Deps) {
+/** `sleep` is injectable so tests do not wait for the send pacing. */
+export function makeHandler(deps: Deps, sleep: Sleep = realSleep) {
   return async (req: Request): Promise<Response> => {
     if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
     if (!(await secretMatches(req.headers.get('x-cron-secret'), deps.env('DAILY_CRON_SECRET')))) {
@@ -130,16 +152,20 @@ export function makeHandler(deps: Deps) {
     }
     const steps: Record<string, unknown> = {};
     let ok = true;
+    let threw = false;
     for (const [name, step] of STEPS) {
       try {
-        steps[name] = await step(deps);
+        const r = await step(deps, sleep);
+        steps[name] = r;
+        if (typeof r.failed === 'number' && r.failed > 0) ok = false;
       } catch (e) {
         ok = false;
+        threw = true;
         steps[name] = { error: reason(e) };
         console.error('daily_step_failed', name, reason(e));
       }
     }
-    return json({ ok, steps }, ok ? 200 : 500);
+    return json({ ok, steps }, threw ? 500 : 200);
   };
 }
 

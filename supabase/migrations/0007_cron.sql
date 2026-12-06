@@ -41,18 +41,26 @@ language sql security invoker set search_path = public, pg_temp as $$
   update drafts set reminded_at = null where id = p_draft
 $$;
 
+-- Drafts the job may delete: expired more than a day ago (a grace day, so a Checkout Session that ended with the
+-- draft is long settled) and not referenced by any order. orders.draft_id outlives the draft (0005), and while the
+-- webhook is still moving an order's uploads out of drafts/<id>/ those files must stay, so a referenced draft id is
+-- never touched: not its row, not its files.
 create function public.expired_drafts() returns setof uuid
 language sql stable security invoker set search_path = public, pg_temp as $$
-  select id from drafts where expires_at <= now() order by expires_at limit 500
+  select d.id from drafts d
+  where d.expires_at < now() - interval '1 day'
+    and not exists (select 1 from orders o where o.draft_id = d.id)
+  order by d.expires_at limit 500
 $$;
 
--- Deletes the row only if it is still expired. The job removes the drafts/<id>/ objects first.
+-- Deletes the row only if it is still deletable (same rule). The job removes the drafts/<id>/ objects first.
 create function public.delete_expired_draft(p_draft uuid) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   v_n int;
 begin
-  delete from drafts where id = p_draft and expires_at <= now();
+  delete from drafts d where d.id = p_draft and d.expires_at < now() - interval '1 day'
+    and not exists (select 1 from orders o where o.draft_id = d.id);
   get diagnostics v_n = row_count;
   return v_n = 1;
 end $$;
@@ -95,6 +103,26 @@ language sql stable security invoker set search_path = public, pg_temp as $$
   limit 100
 $$;
 
+-- The daily job's revert of a stuck capture to 'held' (hold still requires_capture) or 'hold_expired' (canceled).
+-- Locks the order and applies only while it is 'capturing' AND no capture_started is newer than 10 minutes, so an
+-- order-approve takeover that started after the job listed the order is never reverted under it. Writes a
+-- capture_reconciled event. False (nothing written) otherwise.
+create function public.revert_stale_capture(p_order uuid, p_to text, p_detail jsonb) returns boolean
+language plpgsql security invoker set search_path = public, pg_temp as $$
+begin
+  if p_to not in ('held', 'hold_expired') then raise exception 'bad_target'; end if;
+  perform 1 from orders where id = p_order and payment_state = 'capturing' for update;
+  if not found then return false; end if;
+  if exists (select 1 from order_events e where e.order_id = p_order and e.kind = 'capture_started'
+             and e.at > now() - interval '10 minutes') then
+    return false;
+  end if;
+  update orders set payment_state = p_to where id = p_order;
+  insert into order_events(order_id, kind, detail)
+  values (p_order, 'capture_reconciled', coalesce(p_detail, '{}'::jsonb) || jsonb_build_object('from', 'capturing', 'to', p_to));
+  return true;
+end $$;
+
 create function public.keepalive() returns int
 language sql stable security invoker set search_path = public, pg_temp as $$
   select 1
@@ -102,11 +130,11 @@ $$;
 
 revoke all on function public.due_draft_reminders(), public.claim_draft_reminder(uuid, text), public.release_draft_reminder(uuid),
   public.expired_drafts(), public.delete_expired_draft(uuid), public.flag_expiring_holds(), public.purge_rate_hits(),
-  public.stuck_capturing_orders(), public.keepalive()
+  public.stuck_capturing_orders(), public.revert_stale_capture(uuid, text, jsonb), public.keepalive()
   from public, anon, authenticated;
 grant execute on function public.due_draft_reminders(), public.claim_draft_reminder(uuid, text), public.release_draft_reminder(uuid),
   public.expired_drafts(), public.delete_expired_draft(uuid), public.flag_expiring_holds(), public.purge_rate_hits(),
-  public.stuck_capturing_orders(), public.keepalive()
+  public.stuck_capturing_orders(), public.revert_stale_capture(uuid, text, jsonb), public.keepalive()
   to service_role;
 
 -- The cron command. Reads the URL and secret from Vault at run time; returns null (does nothing) when either is

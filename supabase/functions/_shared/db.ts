@@ -164,11 +164,11 @@ export interface Db {
   claimDraftReminder(draftId: string, hash: string): Promise<string | null>;
   /** Gives a claimed reminder back (reminded_at null) after a failed send. */
   releaseDraftReminder(draftId: string): Promise<void>;
-  /** Ids of drafts past expires_at. */
+  /** Ids of drafts the job may delete: expired more than a day ago (grace day) and not referenced by orders.draft_id. */
   expiredDrafts(): Promise<string[]>;
   /** Removes every object under `drafts/<id>/` in the `uploads` bucket; returns how many were removed (0 if none). */
   removeDraftObjects(draftId: string): Promise<number>;
-  /** Deletes the draft row if it is (still) past expires_at. */
+  /** Deletes the draft row if it is (still) deletable under the expiredDrafts rule. */
   deleteExpiredDraft(draftId: string): Promise<boolean>;
   /** Writes hold_expiring for held orders (stage submitted/brief) whose hold ends within 24 h, at most once per order per
    * UTC day. Returns how many events were written. */
@@ -177,6 +177,9 @@ export interface Db {
   purgeRateHits(): Promise<number>;
   /** Orders in payment_state 'capturing' whose latest capture_started is older than 10 minutes. */
   stuckCapturingOrders(): Promise<{ id: string; holdIntent: string | null }[]>;
+  /** SQL revert_stale_capture: capturing -> held | hold_expired (capture_reconciled event) only while no capture_started
+   * is newer than 10 minutes, so a fresh order-approve takeover is never reverted. False when nothing changed. */
+  revertStaleCapture(orderId: string, to: 'held' | 'hold_expired', detail: Record<string, unknown>): Promise<boolean>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
@@ -358,6 +361,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       const rows = (must(await sb.rpc('stuck_capturing_orders')) as { id: string; hold_intent: string | null }[] | null) ?? [];
       return rows.map((r) => ({ id: r.id, holdIntent: r.hold_intent }));
     },
+    async revertStaleCapture(orderId, to, detail) {
+      return must(await sb.rpc('revert_stale_capture', { p_order: orderId, p_to: to, p_detail: detail })) as boolean;
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -393,6 +399,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
+  const deletable = (d: DraftRow) => new Date(d.expires_at).getTime() < now().getTime() - DAY && !orders.some((o) => o.draft_id === d.id);
+  const freshCapture = (orderId: string) => orderEvents.some((e) =>
+    e.order_id === orderId && e.kind === 'capture_started' && new Date(e.at ?? 0).getTime() > now().getTime() - 10 * 60_000);
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
@@ -593,14 +602,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (d) d.reminded_at = null;
       return Promise.resolve();
     },
-    expiredDrafts: () => Promise.resolve(drafts.filter((d) => new Date(d.expires_at) <= now()).map((d) => d.id)),
+    expiredDrafts: () => Promise.resolve(drafts.filter(deletable).map((d) => d.id)),
     removeDraftObjects(draftId) {
       let n = 0;
       for (const p of [...objects]) if (p.startsWith(`drafts/${draftId}/`)) n += objects.delete(p) ? 1 : 0;
       return Promise.resolve(n);
     },
     deleteExpiredDraft(draftId) {
-      const i = drafts.findIndex((d) => d.id === draftId && new Date(d.expires_at) <= now());
+      const i = drafts.findIndex((d) => d.id === draftId && deletable(d));
       if (i >= 0) drafts.splice(i, 1);
       return Promise.resolve(i >= 0);
     },
@@ -624,11 +633,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       }
       return Promise.resolve(n);
     },
-    stuckCapturingOrders() {
-      const cutoff = now().getTime() - 10 * 60_000;
-      return Promise.resolve(orders.filter((o) => o.payment_state === 'capturing' && !orderEvents.some((e) =>
-        e.order_id === o.id && e.kind === 'capture_started' && new Date(e.at ?? 0).getTime() > cutoff,
-      )).map((o) => ({ id: o.id, holdIntent: o.hold_intent })));
+    stuckCapturingOrders: () => Promise.resolve(orders.filter((o) => o.payment_state === 'capturing' && !freshCapture(o.id))
+      .map((o) => ({ id: o.id, holdIntent: o.hold_intent }))),
+    revertStaleCapture(orderId, to, detail) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.payment_state !== 'capturing' || freshCapture(orderId)) return Promise.resolve(false);
+      o.payment_state = to;
+      ev(orderId, 'capture_reconciled', { ...detail, from: 'capturing', to });
+      return Promise.resolve(true);
     },
     ping: () => Promise.resolve(),
   };

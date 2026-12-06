@@ -119,3 +119,26 @@ Deno.test('rate limit 10/min per IP, checked first', async () => {
   assertEquals((await checkout(s.deps)(post(base))).status, 429);
   assert((await checkout(s.deps)(post(base, '2.2.2.2'))).status !== 429);
 });
+
+Deno.test('the Checkout Session expires no later than the draft (and within Stripe\'s 24 h)', async () => {
+  const far = setup();
+  await seed(far.db); // draft expires in 7 days
+  assertEquals((await checkout(far.deps)(post(base))).status, 200);
+  assertEquals(far.stripe[0].body.get('expires_at'), String(T0.getTime() / 1000 + 86_400 - 60), 'capped just under 24 h');
+  const near = setup();
+  await seed(near.db, { expires_at: '2026-12-06T12:00:00.000Z' }); // 2 h left
+  assertEquals((await checkout(near.deps)(post(base))).status, 200);
+  assertEquals(near.stripe[0].body.get('expires_at'), String(Date.parse('2026-12-06T12:00:00.000Z') / 1000), 'capped at the draft expiry');
+});
+
+Deno.test('checkout refuses with 410 draft_expiring when under 31 minutes remain (Stripe needs 30)', async () => {
+  const s = setup();
+  await seed(s.db, { expires_at: '2026-12-06T10:30:59.000Z' });
+  const res = await checkout(s.deps)(post(base));
+  assertEquals(res.status, 410);
+  assertEquals((await res.json()).error, 'draft_expiring');
+  assertEquals(s.stripe.length, 0);
+  const ok = setup();
+  await seed(ok.db, { expires_at: '2026-12-06T10:31:00.000Z' });
+  assertEquals((await checkout(ok.deps)(post(base))).status, 200);
+});
