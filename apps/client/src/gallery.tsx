@@ -22,7 +22,7 @@ function Gallery() {
       </header>
       <div className="nw-row" style={{ gap: 14 }}>
         <Cube size={92} title="Pearl cube" />
-        <h1 className="nw-grow">Your own app, made for you.</h1>
+        <h1 className="nw-grow">Your app. Your way.</h1>
       </div>
       <div className="nw-row">
         <Key label="Back" style={{ width: 44 }}>‹</Key>

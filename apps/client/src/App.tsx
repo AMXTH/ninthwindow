@@ -14,7 +14,7 @@ function Screen({ route }: { route: Route }) {
       return (
         <section className="nw-screen" style={{ alignItems: 'center', textAlign: 'center', justifyContent: 'center' }}>
           <Cube size={180} title="NinthWindow" />
-          <h1>Your own app, made for you.</h1>
+          <h1>Your app. Your way.</h1>
         </section>
       );
     case 'q': return <Placeholder title="A few questions" note={`Question: ${route.id}`} />;
