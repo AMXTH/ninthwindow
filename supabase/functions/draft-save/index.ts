@@ -19,7 +19,7 @@ export function makeHandler(deps: Deps) {
     if (!(await verifyTurnstile(String(b.turnstile ?? ''), ip, deps.env('TURNSTILE_SECRET') ?? '', deps.fetch))) {
       return json({ error: 'turnstile_failed' }, 403, origin);
     }
-    if (!isObj(b.answers) || !Array.isArray(b.uploads)) return json({ error: 'bad_request' }, 400, origin);
+    if (!isObj(b.answers)) return json({ error: 'bad_request' }, 400, origin);
     const email = typeof b.email === 'string' && b.email ? b.email.trim() : null;
     if (email && !EMAIL_RE.test(email)) return json({ error: 'bad_email' }, 400, origin);
     if (b.plan != null && !PLANS.includes(b.plan as string)) return json({ error: 'bad_plan' }, 400, origin);
@@ -38,7 +38,7 @@ export function makeHandler(deps: Deps) {
       if (new Date(d.expires_at) <= deps.now()) return json({ error: 'expired' }, 410, origin);
       emailIsNew = !!email && d.email !== email;
       await deps.db.updateDraft(hash, {
-        answers: b.answers, uploads: b.uploads,
+        answers: b.answers,
         ...('summary' in b ? { summary } : {}),
         ...('plan' in b ? { plan } : {}),
         ...(source ? { source } : {}),
@@ -50,7 +50,7 @@ export function makeHandler(deps: Deps) {
       expiresAt = new Date(deps.now().getTime() + 7 * DAY).toISOString();
       emailIsNew = !!email;
       await deps.db.insertDraft({
-        resume_hash: await hashToken(token), email, answers: b.answers, uploads: b.uploads,
+        resume_hash: await hashToken(token), email, answers: b.answers, uploads: [], // uploads are server-owned (upload-url)
         summary, plan, source, expires_at: expiresAt,
       });
     }

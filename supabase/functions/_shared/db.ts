@@ -23,6 +23,8 @@ export interface Db {
   insertDraft(row: Omit<DraftRow, 'id'>): Promise<void>;
   updateDraft(hash: string, patch: DraftPatch): Promise<void>;
   insertVisit(kind: VisitKind, source: string | null): Promise<void>;
+  /** Atomically claims upload paths for a draft (server-owned `uploads`). Null when the 10-file cap would be exceeded. */
+  claimUploadSlots(draftId: string, count: number): Promise<string[] | null>;
   /** Signed upload URL for a path in the private `uploads` bucket (single use, cannot overwrite). */
   createSignedUploadUrl(path: string): Promise<string>;
 }
@@ -58,6 +60,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async insertVisit(kind, source) {
       must(await sb.from('visits').insert({ kind, source }));
+    },
+    async claimUploadSlots(draftId, count) {
+      return must(await sb.rpc('claim_upload_slots', { p_draft: draftId, p_count: count })) as string[] | null;
     },
     async createSignedUploadUrl(path) {
       const r = await sb.storage.from('uploads').createSignedUploadUrl(path);
@@ -97,6 +102,20 @@ export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: Visit
     insertVisit(kind, source) {
       visits.push({ kind, source });
       return Promise.resolve();
+    },
+    claimUploadSlots(draftId, count) {
+      const d = drafts.find((x) => x.id === draftId);
+      if (!d || count < 1 || count > 10) return Promise.resolve(null);
+      const ex = Array.isArray(d.uploads) ? d.uploads as { path?: string }[] : [];
+      if (ex.length + count > 10) return Promise.resolve(null);
+      let next = 0;
+      for (const u of ex) {
+        const m = /\/(\d+)\.jpg$/.exec(u.path ?? '');
+        if (m) next = Math.max(next, Number(m[1]) + 1);
+      }
+      const paths = Array.from({ length: count }, (_, i) => `drafts/${draftId}/${next + i}.jpg`);
+      d.uploads = [...ex, ...paths.map((path) => ({ path }))];
+      return Promise.resolve(paths);
     },
     createSignedUploadUrl: (path) => Promise.resolve(`https://signed.test/${path}`),
   };

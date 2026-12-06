@@ -41,22 +41,24 @@ Deno.test('refuses more than 10 files per draft with 409', async () => {
   assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 1 }))).status, 409);
 });
 
-Deno.test('11 in one request is 409; existing uploads count towards the limit', async () => {
+Deno.test('11 in one request is 400; existing uploads count towards the limit', async () => {
   const s = setup();
   await seed(s.db, Array.from({ length: 8 }, (_, i) => ({ path: `x/${i}.jpg` })));
   assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 3 }))).status, 409);
   assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 2 }))).status, 200);
   const s2 = setup();
   await seed(s2.db);
-  assertEquals((await upload(s2.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 11 }))).status, 409);
+  assertEquals((await upload(s2.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 11 }))).status, 400);
 });
 
-Deno.test('bad count is 400; unknown token 404; expired 410; bad Turnstile 403', async () => {
+Deno.test('bad count is 400 (before Turnstile); unknown token 404; expired 410; bad Turnstile 403', async () => {
   const s = setup();
   await seed(s.db);
-  for (const count of [0, -1, 1.5, '2', null]) {
+  for (const count of [0, -1, 1.5, 11, '2', null]) {
     assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'tok', count }))).status, 400);
   }
+  const t = setup(false);
+  assertEquals((await upload(t.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 0 }))).status, 400);
   assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'nope', count: 1 }))).status, 404);
   s.setClock(new Date('2026-12-14T00:00:00Z'));
   assertEquals((await upload(s.deps)(post({ turnstile: 't', resumeToken: 'tok', count: 1 }))).status, 410);

@@ -48,6 +48,19 @@ describe('prepareImage', () => {
     expect(r).toEqual({ error: 'type' });
   });
 
+  it('falls back to the extension when type is empty, and flattens transparency on white', async () => {
+    const c = document.createElement('canvas');
+    c.width = 20; c.height = 20; // fully transparent
+    const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), 'image/png'));
+    const r = await prepareImage(new File([blob], 't.png', { type: '' }));
+    if ('error' in r) throw new Error(r.error);
+    const bmp = await createImageBitmap(r.blob);
+    const g = Object.assign(document.createElement('canvas'), { width: 20, height: 20 }).getContext('2d')!;
+    g.drawImage(bmp, 0, 0);
+    expect(Array.from(g.getImageData(10, 10, 1, 1).data.slice(0, 3)).every((v) => v > 240)).toBe(true);
+    expect(await prepareImage(new File([new Uint8Array(5)], 'x.pdf', { type: '' }))).toEqual({ error: 'type' });
+  });
+
   it('refuses files over 10 MB', async () => {
     const r = await prepareImage(new File([new Uint8Array(40 * 1024 * 1024)], 'big.png', { type: 'image/png' }));
     expect(r).toEqual({ error: 'size' });

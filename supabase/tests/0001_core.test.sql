@@ -1,5 +1,5 @@
 begin;
-select plan(6);
+select plan(11);
 select ok((select relrowsecurity from pg_class where relname='orders'), 'RLS on orders');
 select ok((select relrowsecurity from pg_class where relname='drafts'), 'RLS on drafts');
 set local role anon;
@@ -8,5 +8,11 @@ select throws_ok($$insert into drafts(answers) values ('{}')$$, '42501', null, '
 reset role;
 select is((select public from storage.buckets where id='uploads'), false, 'uploads bucket private');
 select is((select claim_paid_order()), 1, 'first paid order claims 1');
+select is((select file_size_limit from storage.buckets where id='uploads'), 10485760::bigint, 'uploads limited to 10 MB');
+select is((select allowed_mime_types from storage.buckets where id='uploads'), array['image/jpeg'], 'uploads jpeg only');
+insert into drafts(id, resume_hash, answers, uploads, expires_at) values ('00000000-0000-0000-0000-000000000001', 'h1', '{}', '[]', now() + interval '1 day');
+select is(claim_upload_slots('00000000-0000-0000-0000-000000000001', 3), array['drafts/00000000-0000-0000-0000-000000000001/0.jpg','drafts/00000000-0000-0000-0000-000000000001/1.jpg','drafts/00000000-0000-0000-0000-000000000001/2.jpg'], 'claims slots 0..2');
+select is(claim_upload_slots('00000000-0000-0000-0000-000000000001', 8), null, 'cap of 10 enforced');
+select is((select jsonb_array_length(uploads) from drafts where resume_hash='h1'), 3, 'only the first claim recorded');
 select * from finish();
 rollback;

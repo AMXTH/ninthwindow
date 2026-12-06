@@ -115,3 +115,13 @@ Deno.test('per-recipient email limit: 4th new draft still saves, email skipped',
   assertEquals(s.db.drafts.length, 4);
   assertEquals(s.calls.filter((c) => c.url.includes('resend')).length, 3);
 });
+
+Deno.test('uploads are server-owned: create stores [], update ignores client uploads', async () => {
+  const s = setup();
+  const { resumeToken } = await (await save(s.deps)(post({ ...base, uploads: [{ path: 'drafts/other/0.jpg' }] }))).json();
+  assertEquals(s.db.drafts[0].uploads, []);
+  s.db.drafts[0].uploads = [{ path: `drafts/${s.db.drafts[0].id}/0.jpg` }];
+  await save(s.deps)(post({ ...base, resumeToken, uploads: [{ path: 'drafts/other/0.jpg' }] }));
+  await save(s.deps)(post({ ...base, resumeToken, uploads: [] }));
+  assertEquals(s.db.drafts[0].uploads, [{ path: `drafts/${s.db.drafts[0].id}/0.jpg` }]);
+});
