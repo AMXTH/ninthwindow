@@ -163,3 +163,29 @@ Deno.test('create fails closed with 500 no_token_secret when ORDER_TOKEN_SECRET 
     assert(logs.includes('no_token_secret') && !logs.includes('a@b.co'), logs);
   }
 });
+
+Deno.test('answers.ref_links: valid links are saved; anything else is 400 and writes nothing', async () => {
+  const s = setup();
+  const links = [{ url: 'https://example.com/look', note: 'this colour' }];
+  const { resumeToken } = await (await save(s.deps)(post({ ...base, answers: { a: 1, ref_links: links } }))).json();
+  assertEquals((s.db.drafts[0].answers as Record<string, unknown>).ref_links, links);
+  const ok = { url: 'https://example.com', note: '' };
+  for (const bad of [
+    'https://example.com',
+    [{ url: 'http://example.com', note: '' }],
+    [{ url: 'javascript:alert(1)', note: '' }],
+    [{ url: 'https://example.com/' + 'x'.repeat(481), note: '' }],
+    [{ url: 'https://example.com', note: 'n'.repeat(301) }],
+    [{ url: 'https://example.com' }],
+    Array(11).fill(ok),
+  ]) {
+    const res = await save(s.deps)(post({ ...base, resumeToken, answers: { a: 2, ref_links: bad } }));
+    assertEquals(res.status, 400);
+    assertEquals((await res.json()).error, 'bad_ref_links');
+  }
+  assertEquals((s.db.drafts[0].answers as Record<string, unknown>).a, 1);
+  const fresh = setup();
+  assertEquals((await save(fresh.deps)(post({ ...base, answers: { ref_links: [{ url: 'ftp://x.co', note: '' }] } }))).status, 400);
+  assertEquals(fresh.db.drafts.length, 0);
+  assertEquals((await save(s.deps)(post({ ...base, resumeToken, answers: { a: 3, ref_links: Array(10).fill(ok) } }))).status, 200);
+});

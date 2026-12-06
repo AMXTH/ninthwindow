@@ -102,6 +102,11 @@ export interface Db {
   releaseRewriteRound(hash: string): Promise<void>;
   /** Signed upload URL for a path in the private `uploads` bucket (cannot overwrite; not single use, see decisions.md). */
   createSignedUploadUrl(path: string): Promise<string>;
+  /** SQL remove_upload: atomically drops `path` from the draft's uploads when it is listed there and lies under
+   * `drafts/<draftId>/`. True when it was removed. */
+  removeUpload(draftId: string, path: string): Promise<boolean>;
+  /** Deletes one object from the `uploads` bucket; an object that is already gone is fine. */
+  deleteUploadObject(path: string): Promise<void>;
 
   getPricing(): Promise<Pricing>;
   /**
@@ -228,6 +233,14 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async releaseRewriteRound(hash) {
       must(await sb.rpc('release_rewrite_round', { p_hash: hash }));
+    },
+    async removeUpload(draftId, path) {
+      return must(await sb.rpc('remove_upload', { p_draft: draftId, p_path: path })) === true;
+    },
+    async deleteUploadObject(path) {
+      // Storage answers success with an empty list when the object does not exist.
+      const r = await sb.storage.from('uploads').remove([path]);
+      if (r.error) throw new Error('storage_error');
     },
     async createSignedUploadUrl(path) {
       const r = await sb.storage.from('uploads').createSignedUploadUrl(path);
@@ -451,6 +464,19 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve();
     },
     createSignedUploadUrl: (path) => Promise.resolve(`https://signed.test/${path}`),
+    // Mirrors SQL remove_upload (pgTAP tests the real one).
+    removeUpload(draftId, path) {
+      const d = drafts.find((x) => x.id === draftId);
+      if (!d || !Array.isArray(d.uploads) || !path.startsWith(`drafts/${draftId}/`)) return Promise.resolve(false);
+      const ex = d.uploads as { path?: string }[];
+      const kept = ex.filter((u) => u.path !== path);
+      d.uploads = kept;
+      return Promise.resolve(kept.length !== ex.length);
+    },
+    deleteUploadObject(path) {
+      objects.delete(path);
+      return Promise.resolve();
+    },
     getPricing: () => Promise.resolve({
       prices: structuredClone(settings.prices), paidOrdersCount: settings.paid_orders_count, foundingLimit: settings.founding_limit,
     }),

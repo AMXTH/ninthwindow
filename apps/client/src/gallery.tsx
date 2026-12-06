@@ -9,6 +9,7 @@ import { Key } from './ui/Key.tsx';
 import { Pill } from './ui/Pill.tsx';
 import { Progress } from './ui/Progress.tsx';
 import { HoldButton } from './ui/HoldButton.tsx';
+import { Slogan } from './ui/Slogan.tsx';
 
 /** Every primitive on one phone screen, for screenshots and visual review (dev server only: /gallery.html). */
 function Gallery() {
@@ -22,7 +23,7 @@ function Gallery() {
       </header>
       <div className="nw-row" style={{ gap: 14 }}>
         <Cube size={92} title="Pearl cube" />
-        <h1 className="nw-grow">Your app. Your way.</h1>
+        <Slogan className="nw-grow nw-slogan--sm" />
       </div>
       <div className="nw-row">
         <Key label="Back" style={{ width: 44 }}>‹</Key>

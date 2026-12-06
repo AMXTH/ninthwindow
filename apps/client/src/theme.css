@@ -164,6 +164,126 @@ textarea.nw-field { resize: none; min-height: 62px; }
 /* Turnstile only shows itself if Cloudflare needs the person to interact */
 .nw-turnstile { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; }
 
+/* headings that receive focus on a new screen (tabindex -1) show no ring: they are not controls */
+h1[tabindex='-1']:focus { outline: none; }
+
+/* ---------- the slogan: always two lines ---------- */
+.nw-slogan { font-size: clamp(40px, 12.5vw, 54px); line-height: 1; letter-spacing: -.025em; text-wrap: initial; }
+.nw-slogan > span { display: block; }
+.nw-slogan--sm { font-size: 27px; line-height: 1.1; letter-spacing: -.01em; }
+
+/* ---------- Home ---------- */
+.nw-home { gap: 18px; }
+.nw-home__stage { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 30px; padding-bottom: 8vh; }
+.nw-home__art { margin: 0 -10px; }
+.nw-factory { display: block; width: 100%; height: auto; overflow: visible; }
+.nw-factory .ink { stroke: var(--ink); stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.nw-factory .paper { fill: #fff; }
+.nw-factory .lit { fill: var(--acc); }
+.nw-factory__rider { animation: nw-ride 14s cubic-bezier(.45, .05, .55, .95) infinite; }
+.nw-factory__puff { transform-box: fill-box; transform-origin: center; animation: nw-puff 7s ease-out infinite; }
+.nw-factory__puff--2 { animation-delay: 3.5s; }
+@keyframes nw-ride {
+  0% { transform: translateX(-24px); opacity: 0; }
+  8% { opacity: 1; }
+  80% { opacity: 1; }
+  90%, 100% { transform: translateX(118px); opacity: 0; }
+}
+@keyframes nw-puff {
+  0% { transform: translate(0, 4px) scale(.6); opacity: 0; }
+  25% { opacity: .9; }
+  100% { transform: translate(10px, -14px) scale(1.3); opacity: 0; }
+}
+
+/* ---------- questionnaire ---------- */
+.nw-stepbar { gap: 12px; }
+.nw-stepbar__count { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.nw-question { gap: 16px; }
+.nw-question__head { display: grid; gap: 8px; padding-top: 6px; }
+.nw-question__help { max-width: 34ch; }
+.nw-answer { padding: 10px; }
+.nw-answer__text { min-height: 150px; }
+textarea.nw-answer__text { resize: vertical; }
+
+.nw-options { display: grid; gap: 10px; }
+.nw-option {
+  width: 100%; height: 56px; justify-content: flex-start; text-align: left; padding: 0 18px;
+  border-radius: 18px; font-weight: 600; font-size: 15px;
+}
+.nw-option[data-on] {
+  box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), 0 0 0 2px var(--acc), 0 10px 18px -12px rgba(20, 120, 80, .45);
+}
+.nw-option[data-on]:focus-visible { box-shadow: inset 0 1.5px 0 #fff, 0 0 0 2px var(--acc), var(--focus); }
+
+.nw-flowfoot { grid-template-columns: 1fr 1.5fr; align-items: center; }
+.nw-flowfoot__save { padding: 0 14px; }
+
+.nw-label { font: 600 13px var(--font); color: var(--ink-2); }
+.nw-error { font-size: 13px; color: #a3321b; }
+
+/* the "saved on this phone" note under the header; the empty slot stays in the page so it is announced */
+.nw-syncslot:empty { margin-bottom: -14px; }
+.nw-banner {
+  display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-radius: 14px;
+  background: #fff8e4; color: #5f4500; font-size: 13px; font-weight: 600; box-shadow: var(--lift-card);
+}
+
+/* ---------- save-for-later sheet ---------- */
+.nw-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(20, 21, 24, .26); animation: nw-fade .2s ease-out;
+}
+.nw-sheet {
+  width: min(480px, 100%); display: grid; gap: 12px; background: var(--card);
+  border-radius: 28px 28px 0 0; padding: 10px 20px max(20px, env(safe-area-inset-bottom));
+  box-shadow: 0 -1px 1px rgba(20, 21, 24, .04), 0 -18px 40px -24px rgba(20, 21, 24, .4);
+  animation: nw-rise .28s cubic-bezier(.2, .8, .3, 1);
+}
+.nw-sheet__grip { justify-self: center; width: 40px; height: 5px; border-radius: 5px; background: #d6d9de; }
+.nw-sheet__form { display: grid; gap: 10px; }
+.nw-sheet__keys { gap: 10px; padding-top: 4px; }
+.nw-sheet__keys .nw-pill:first-child { padding: 0 18px; }
+@keyframes nw-fade { from { opacity: 0; } }
+@keyframes nw-rise { from { transform: translateY(40px); opacity: 0; } }
+
+/* ---------- references ---------- */
+.nw-refcard { display: grid; gap: 12px; }
+.nw-thumbs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.nw-thumb { position: relative; aspect-ratio: 1; border-radius: 16px; }
+.nw-thumb img, .nw-thumb__blank {
+  display: block; width: 100%; height: 100%; border-radius: 16px; object-fit: cover;
+  box-shadow: 0 1px 1px rgba(20, 21, 24, .12), 0 10px 16px -12px rgba(20, 21, 24, .45);
+}
+.nw-thumb__blank { display: grid; place-items: center; background: #f3f4f6; color: var(--mute); box-shadow: inset 0 2px 4px rgba(0, 0, 0, .08); }
+.nw-thumb--busy { display: grid; place-items: center; background: #f3f4f6; box-shadow: inset 0 2px 4px rgba(0, 0, 0, .08); }
+.nw-thumb--busy .nw-led { animation: nw-glow 1.2s ease-in-out infinite; }
+.nw-addphoto {
+  width: 100%; height: 100%; border-radius: 16px; flex-direction: column; gap: 4px; padding: 0 6px;
+  font-size: 12px; font-weight: 600; text-align: center; white-space: normal;
+}
+.nw-addphoto:focus-within { box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--focus); }
+.nw-thumb .nw-hold--icon { position: absolute; right: -6px; bottom: -6px; }
+
+/* a hold key that shows only its ring (the name is still read out) */
+.nw-hold--icon { width: 44px; height: 44px; min-width: 44px; padding: 0; border-radius: 50%; flex: none; }
+.nw-hold--icon > span:not(.nw-sr) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.nw-hold--icon .nw-hold__ring { left: 50%; margin-left: -13px; }
+.nw-hold--icon::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 10px; height: 2px; margin: -1px 0 0 -5px; border-radius: 2px;
+  background: #fff; transform: rotate(45deg); box-shadow: none;
+}
+.nw-hold--icon::before {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 10px; height: 2px; margin: -1px 0 0 -5px; border-radius: 2px;
+  background: #fff; transform: rotate(-45deg);
+}
+
+.nw-links { list-style: none; margin: 0; padding: 0; display: grid; }
+.nw-link { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.nw-link__text { display: grid; gap: 2px; }
+.nw-link__text b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-linkform { display: grid; gap: 8px; }
+.nw-linkform__add { justify-self: start; margin-top: 4px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; }
   /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */

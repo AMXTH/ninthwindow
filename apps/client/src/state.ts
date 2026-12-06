@@ -26,7 +26,7 @@ type FlowData = {
 
 type FlowActions = {
   setResumeToken(t: string | null): void;
-  setAnswer(id: string, value: string | string[]): void;
+  setAnswer(id: string, value: Answers[string]): void;
   setAnswers(a: Answers): void;
   setUploads(u: Upload[]): void;
   setSummary(s: Summary | null): void;

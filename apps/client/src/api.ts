@@ -21,6 +21,8 @@ const anonKey = () => apiConfig.anonKey;
 /** How long to wait for a function. Summarize waits on Claude (20 s server-side), so it gets longer. */
 const TIMEOUT_MS = 20_000;
 const SUMMARIZE_TIMEOUT_MS = 30_000;
+/** A photo is at most a few hundred KB after prepareImage, but phones on a weak signal are slow. */
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 /** Cloudflare's documented always-pass test site key. Used only in dev when no key is configured. */
 export const TURNSTILE_TEST_SITE_KEY = '1x00000000000000000000AA';
@@ -207,6 +209,31 @@ export const api = {
   },
   uploadUrls: (resumeToken: string, count: number) =>
     guarded<{ urls: { path: string; signedUrl: string }[] }>('upload-url', { resumeToken, count }),
+  /** Takes a reference photo off the draft and deletes it from storage. The resume token is the credential: no Turnstile. */
+  removeUpload: (resumeToken: string, path: string) => call<{ removed: boolean }>('upload-remove', { resumeToken, path }),
+  /**
+   * Sends a prepared JPEG to a signed upload URL from `uploadUrls`: a PUT of the raw bytes with content-type image/jpeg,
+   * which Supabase Storage accepts the same as supabase-js `uploadToSignedUrl` (no overwrite: x-upsert false).
+   */
+  async putUpload(signedUrl: string, blob: Blob): Promise<void> {
+    const anon = anonKey();
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), UPLOAD_TIMEOUT_MS);
+    let res: Response;
+    try {
+      res = await fetch(signedUrl, {
+        method: 'PUT',
+        headers: { 'content-type': 'image/jpeg', 'x-upsert': 'false', apikey: anon, authorization: `Bearer ${anon}` },
+        body: blob,
+        signal: abort.signal,
+      });
+    } catch {
+      throw new ApiError(0, abort.signal.aborted ? 'timeout' : 'network');
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) throw new ApiError(res.status, 'upload_failed');
+  },
   summarize: (resumeToken: string, mode: 'initial' | 'rewrite') =>
     guarded<SummaryResult>('summarize', { resumeToken, mode }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string }) => guarded<{ url: string }>('checkout', c),

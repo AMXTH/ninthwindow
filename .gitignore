@@ -8,3 +8,4 @@ supabase/.temp/
 playwright-report/
 test-results/
 __screenshots__/
+dist-e2e/

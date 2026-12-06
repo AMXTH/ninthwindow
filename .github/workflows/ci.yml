@@ -17,6 +17,8 @@ jobs:
         working-directory: apps/client
       - run: npm run typecheck
       - run: npm test --workspaces --if-present
+      # builds the site with a fake functions host and runs Playwright against vite preview (all functions mocked)
+      - run: npm run e2e -w apps/client
   functions:
     runs-on: ubuntu-latest
     steps:

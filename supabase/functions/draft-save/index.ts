@@ -5,6 +5,7 @@ import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { resumeLink } from '../_shared/orders.ts';
+import { validRefLinks } from '../_shared/refs.ts';
 
 const DAY = 86_400_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -22,6 +23,8 @@ export function makeHandler(deps: Deps) {
       return json({ error: 'turnstile_failed' }, 403, origin);
     }
     if (!isObj(b.answers)) return json({ error: 'bad_request' }, 400, origin);
+    // Link references: https only, at most 10, url up to 500 chars, note up to 300 (packages/shared refs.ts).
+    if ('ref_links' in b.answers && !validRefLinks(b.answers.ref_links)) return json({ error: 'bad_ref_links' }, 400, origin);
     const email = typeof b.email === 'string' && b.email ? b.email.trim() : null;
     if (email && !EMAIL_RE.test(email)) return json({ error: 'bad_email' }, 400, origin);
     if (b.plan != null && !PLANS.includes(b.plan as string)) return json({ error: 'bad_plan' }, 400, origin);
