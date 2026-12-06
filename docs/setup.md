@@ -245,6 +245,15 @@ are simply deployed again. Until it is green, the database may be new while the 
 
 Both deploys only ever publish from the `main` branch, even when started by hand.
 
+**The first merge into `main`.** It starts CI and both deploys at once. If step 8d is not finished yet, the two deploys
+do not fail: they finish with a notice, "deploy skipped: not set: …", naming what is missing, and publish nothing.
+Once step 8d is done, run them by hand as above (Supabase first). A deploy started by hand with something still
+missing fails with an error that names it.
+
+**Protect `main` (once).** The deploys type-check but do not run the client tests themselves, so ask GitHub to refuse
+a merge whose CI is red: GitHub → **Settings → Branches → Add branch ruleset** (or *Add rule*) for `main` → turn on
+**Require status checks to pass** and pick the CI checks **test**, **functions** and **db** → Save.
+
 ## 10. Owner test session (Stripe still in test mode)
 
 Do this together with your developer (or Claude), on the real site, before you switch Stripe to live. Open the site in
@@ -284,6 +293,21 @@ desktop Chrome with **DevTools → Console** open for the CSP checks, and also t
      `select public.invoke_daily();`. → "Your NinthWindow draft expires soon".
 8. **Decline.** On a third test order at the brief stage, **Decline → Decline**. Stripe shows the hold *Canceled*; the
    SQL shows `declined` and `released`.
+9. **The hold's real end date (`capture_before`).** After step 1, in the SQL Editor:
+   `select number, hold_expires_at from orders order by created_at desc limit 1;`. Then Stripe (test mode) →
+   **Payments** → the *Uncaptured* hold → its charge: the date shown as "capture before" / "uncaptured payment expires"
+   must be the same moment. In Supabase → **Edge Functions → stripe-webhook → Logs**, there must be **no**
+   `hold_expiry_fallback` line: that line means Stripe sent no `capture_before` and the page fell back to 7 days.
+   Tell your developer if you see one.
+10. **Rate limits can't be dodged with a made-up address.** From a terminal, send the same request with a different
+    forged address each time, e.g. 35 times:
+    `curl -s -o /dev/null -w '%{http_code}\n' -H 'x-forwarded-for: 10.0.0.<n>' -H 'cf-connecting-ip: 10.0.0.<n>' -H 'content-type: application/json' -d '{"sessionId":"cs_test_x"}' https://<ref>.supabase.co/functions/v1/order-link`
+    (change `<n>` each time). After about 30 the answer must turn to `429`. If it never does, the functions trust a
+    header the caller can set: tell your developer (final review M-7).
+11. **The owner alert.** Make a test order whose hold cannot be placed, or simply run in the SQL Editor
+    `update orders set payment_state = 'fee_paid', created_at = now() - interval '2 hours' where number = <a test order>;`
+    then `select public.invoke_daily();`. Within a minute an email "NinthWindow: 1 order needs you" reaches
+    `OWNER_EMAIL`. Put the order back afterwards (or clear all test orders in step 11.4).
 
 Write down anything odd and send it as a Dev tools note from `/dev/`.
 

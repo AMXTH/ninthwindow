@@ -9,6 +9,8 @@
 # VITE_* values come from repository *variables* (Settings → Secrets and variables → Actions → Variables). They are
 # public by design: they end up in the browser bundle. Never put a secret in a VITE_* value, and never read one from
 # `secrets.` here. The build fails when VITE_FUNCTIONS_URL or VITE_SUPABASE_URL is missing (src/lib/csp.ts).
+# Until every VITE_* variable below is set (setup.md step 8d), a push to main skips the build and the publish with a
+# notice instead of failing; a run started by hand fails with an error naming what is missing.
 name: Deploy client
 
 on:
@@ -33,35 +35,52 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.settings.outputs.ready }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - name: Check the public build settings
+        id: settings
+        # the production build needs every one of these; an empty key would ship a site that cannot take a brief
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          missing=''
+          for name in VITE_SUPABASE_URL VITE_FUNCTIONS_URL VITE_SUPABASE_ANON_KEY VITE_STRIPE_PUBLISHABLE_KEY VITE_TURNSTILE_SITE_KEY; do
+            [ -n "${!name}" ] || missing="$missing $name,"
+          done
+          if [ -z "$missing" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "::error::Repository variables not set:${missing%,} (docs/setup.md step 8d)"; exit 1
+          fi
+          echo "::notice::Site deploy skipped: repository variables not set:${missing%,}. Set them (docs/setup.md step 8d), then Run workflow."
+      - if: steps.settings.outputs.ready == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - if: steps.settings.outputs.ready == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - name: Check the public build settings
-        # the production build needs every one of these; an empty key would ship a site that cannot take a brief
-        run: |
-          missing=0
-          for name in VITE_SUPABASE_URL VITE_FUNCTIONS_URL VITE_SUPABASE_ANON_KEY VITE_STRIPE_PUBLISHABLE_KEY VITE_TURNSTILE_SITE_KEY; do
-            if [ -z "${!name}" ]; then echo "::error::Repository variable $name is not set (see docs/setup.md)"; missing=1; fi
-          done
-          exit $missing
+      - if: steps.settings.outputs.ready == 'true'
+        run: npm ci
+      - if: steps.settings.outputs.ready == 'true'
+        run: npm run typecheck
       - name: Build the public site (/)
+        if: steps.settings.outputs.ready == 'true'
         working-directory: apps/client
         env:
           VITE_DEVTOOLS: ''
           NW_BASE: /
         run: npx vite build --outDir dist-pages --emptyOutDir
       - name: Build the Dev tools preview (/dev/)
+        if: steps.settings.outputs.ready == 'true'
         working-directory: apps/client
         env:
           VITE_DEVTOOLS: '1'
           NW_BASE: /dev/
         run: npx vite build --outDir dist-dev --emptyOutDir
       - name: Combine both builds into one site
+        if: steps.settings.outputs.ready == 'true'
         working-directory: apps/client
         run: |
           # the public build must not carry the Dev tools panel or the GitHub API in its policy
@@ -70,14 +89,15 @@ jobs:
           cp -R dist-dev dist-pages/dev
           test -f dist-pages/CNAME
           test -f dist-pages/dev/index.html
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+      - if: steps.settings.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: apps/client/dist-pages
 
   deploy:
     needs: build
-    # the public site is published only from main, also when run by hand
-    if: github.ref == 'refs/heads/main'
+    # the public site is published only from main, also when run by hand, and only when the build ran
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.ready == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write
