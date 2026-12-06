@@ -3,14 +3,15 @@ import type { Stage } from '../api.ts';
 /** The five lights under the belt, in order. */
 export const BELT_STAGES = ['Submitted', 'Brief', 'Building', 'Testing', 'Delivered'] as const;
 
-/** Which light an order stage reaches. A declined order stops at Brief. */
-export function beltIndex(stage: Stage): number {
+/** Which light an order stage reaches. A declined order stops at Brief; a stage this build does not know shows Submitted. */
+export function beltIndex(stage: Stage | (string & {})): number {
   switch (stage) {
     case 'submitted': return 0;
     case 'brief': case 'declined': return 1;
     case 'approved': case 'building': return 2;
     case 'testing': return 3;
     case 'delivered': case 'complete': return 4;
+    default: return 0;
   }
 }
 
@@ -18,7 +19,7 @@ export function beltIndex(stage: Stage): number {
  * The factory line from the approved order-page mockup (docs/spec/mockups/mock.html, screen 2), drawn in ink,
  * with five stage lights. Lights up to the current stage glow mint; the wire up to it is ink.
  */
-export function Belt({ stage }: { stage: Stage }) {
+export function Belt({ stage }: { stage: Stage | (string & {}) }) {
   const now = beltIndex(stage);
   return (
     <div className="nw-card nw-belt" role="img" aria-label={`Order progress: ${BELT_STAGES[now]}, step ${now + 1} of 5`}>

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { QUESTIONS } from '@ninthwindow/shared';
-import { useRoute, go, type Route } from './router.ts';
+import { useRoute, go, canonicalHash, type Route } from './router.ts';
 import { useFlow } from './state.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
 import { Cube } from './ui/Cube.tsx';
@@ -31,6 +31,12 @@ function Screen({ route }: { route: Route }) {
 export function App() {
   const route = useRoute();
   const setSource = useFlow((s) => s.setSource);
+
+  // Unknown or invalid links become #home in the URL bar too (replace: Back does not return to them).
+  useEffect(() => {
+    const fix = canonicalHash(location.hash);
+    if (fix) location.replace(fix);
+  }, [route]);
 
   // A widget app's link skips Home: remember where the client came from and open the first question.
   useEffect(() => {

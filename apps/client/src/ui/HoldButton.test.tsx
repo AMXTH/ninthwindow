@@ -8,12 +8,19 @@ import { HoldButton } from './HoldButton.tsx';
 let host: HTMLDivElement;
 let root: Root;
 
-function mount(onHold: () => void, ms?: number): HTMLButtonElement {
-  act(() => root.render(<HoldButton label="Hold to approve" onHold={onHold} ms={ms} />));
+function mount(onHold: () => void, ms?: number, disabled?: boolean): HTMLButtonElement {
+  act(() => root.render(<HoldButton label="Hold to approve" onHold={onHold} ms={ms} disabled={disabled} />));
   return host.querySelector('button')!;
 }
-const pointer = (el: Element, type: string) =>
-  act(() => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0 })); });
+/** Pointer event at an offset from the button's centre (default: the centre). */
+const pointer = (el: Element, type: string, dx = 0, dy = 0) =>
+  act(() => {
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerId: 1, isPrimary: true, button: 0,
+      clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2 + dy,
+    }));
+  });
 const key = (el: Element, type: 'keydown' | 'keyup', k: string, repeat = false) =>
   act(() => { el.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: k, repeat })); });
 const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
@@ -86,10 +93,58 @@ describe('HoldButton', () => {
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
-  it('honours a custom duration and exposes progress to assistive tech', () => {
+  it('cancels when the finger slides off the button', () => {
+    const onHold = vi.fn();
+    const b = mount(onHold);
+    const r = b.getBoundingClientRect();
+    pointer(b, 'pointerdown');
+    wait(300);
+    pointer(b, 'pointermove', 0, r.height); // well below the button
+    wait(2000);
+    pointer(b, 'pointerup', 0, r.height);
+    expect(onHold).not.toHaveBeenCalled();
+  });
+
+  it('cancels when the finger travels more than about 10 px, even on the button', () => {
+    const onHold = vi.fn();
+    const b = mount(onHold);
+    pointer(b, 'pointerdown');
+    wait(300);
+    pointer(b, 'pointermove', 14, 0);
+    wait(2000);
+    expect(onHold).not.toHaveBeenCalled();
+  });
+
+  it('tolerates a small wobble', () => {
+    const onHold = vi.fn();
+    const b = mount(onHold);
+    pointer(b, 'pointerdown');
+    wait(300);
+    pointer(b, 'pointermove', 4, -3);
+    wait(600);
+    expect(onHold).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a hold in progress when it becomes disabled, and does not start while disabled', () => {
+    const onHold = vi.fn();
+    const b = mount(onHold);
+    pointer(b, 'pointerdown');
+    wait(500);
+    mount(onHold, undefined, true);
+    wait(2000);
+    expect(onHold).not.toHaveBeenCalled();
+    pointer(b, 'pointerup');
+    pointer(b, 'pointerdown');
+    wait(2000);
+    expect(onHold).not.toHaveBeenCalled();
+  });
+
+  it('tells assistive tech to press and hold, and honours a custom duration', () => {
     const onHold = vi.fn();
     const b = mount(onHold, 300);
     expect(b.getAttribute('aria-label')).toMatch(/hold to approve/i);
+    const hint = document.getElementById(b.getAttribute('aria-describedby') ?? '');
+    expect(hint?.textContent).toMatch(/press and hold/i);
     pointer(b, 'pointerdown');
     expect(b.getAttribute('data-holding')).toBe('true');
     wait(300);

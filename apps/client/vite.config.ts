@@ -12,7 +12,6 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/favicon.svg', 'icons/apple-touch-icon.png', 'CNAME'],
       manifest: {
         name: 'NinthWindow',
         short_name: 'NinthWindow',
@@ -30,6 +29,7 @@ export default defineConfig({
       },
       workbox: {
         // The shell (HTML, JS, CSS, self-hosted fonts, icons) works offline. API calls always go to the network.
+        // public/ icons are matched here; CNAME (no extension) stays out of the precache.
         globPatterns: ['**/*.{html,js,css,woff2,svg,png}'],
         // Latin fonts only offline; other scripts still load from the site when online (unicode-range).
         globIgnores: ['**/*-{cyrillic,cyrillic-ext,greek,greek-ext,vietnamese}-*.woff2'],

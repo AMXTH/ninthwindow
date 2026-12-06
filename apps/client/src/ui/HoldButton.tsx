@@ -1,40 +1,51 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { swallowGhostClick } from './press.ts';
 
 type Props = {
   label: string;
   /** How long the press must last. */
   ms?: number;
-  /** Fires once per press, when the ring closes. */
+  /** Fires once per press, when the ring closes. Callers should then disable the button while the action runs. */
   onHold: () => void;
+  /** Turning this on cancels a hold in progress. */
   disabled?: boolean;
   className?: string;
 };
 
 const R = 10;
 const C = 2 * Math.PI * R;
+/** How far a press may wander before it counts as a drag (px), and how far outside the button it may stray. */
+const MAX_TRAVEL = 10;
+const SLOP = 4;
 
 /**
  * For things that cannot be undone (approve and pay, delete): a ring fills while the key is held down and the action
- * fires once when it closes. Letting go early, a cancelled touch or losing focus resets it. Works with a finger,
- * a mouse, and with Space or Enter held down.
+ * fires once when it closes. Letting go early, sliding off the button (or moving more than ~10 px), a cancelled
+ * touch (a scroll starting), becoming disabled or losing focus resets it. Works with a finger, a mouse, and with
+ * Space or Enter held down.
  */
 export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }: Props) {
   const [phase, setPhase] = useState<'idle' | 'holding' | 'done'>('idle');
   const active = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const viaPointer = useRef(false);
+  const fired = useRef(false);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const hintId = useId();
   const cb = useRef(onHold);
   cb.current = onHold;
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => { if (disabled) stop(); }, [disabled]);
 
   const start = (pointer: boolean) => {
     if (disabled || active.current) return;
     active.current = true;
+    fired.current = false;
     viaPointer.current = pointer;
     setPhase('holding');
     timer.current = window.setTimeout(() => {
+      fired.current = true;
       setPhase('done');
       navigator.vibrate?.(12);
       if (viaPointer.current) swallowGhostClick();
@@ -44,14 +55,27 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
   const stop = () => {
     if (!active.current) return;
     active.current = false;
+    origin.current = null;
     window.clearTimeout(timer.current);
+    // the click that follows the finger lifting can come long after the ring closed: swallow it too
+    if (fired.current && viaPointer.current) swallowGhostClick();
+    fired.current = false;
     setPhase('idle');
   };
 
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic or already gone */ }
+    origin.current = { x: e.clientX, y: e.clientY };
     start(true);
+  };
+  // With pointer capture the button keeps getting events after the finger leaves it, so check where it is.
+  const onPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    const o = origin.current;
+    if (!active.current || !o || fired.current) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const off = e.clientX < r.left - SLOP || e.clientX > r.right + SLOP || e.clientY < r.top - SLOP || e.clientY > r.bottom + SLOP;
+    if (off || Math.hypot(e.clientX - o.x, e.clientY - o.y) > MAX_TRAVEL) stop();
   };
   const isHoldKey = (e: KeyboardEvent) => e.key === ' ' || e.key === 'Enter';
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
@@ -71,10 +95,12 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
       className={`nw-key nw-key--dark nw-pill nw-hold ${className}`}
       style={{ '--hold-ms': `${ms}ms` } as CSSProperties}
       aria-label={label}
+      aria-describedby={hintId}
       aria-disabled={disabled || undefined}
       data-holding={phase === 'holding'}
       data-done={phase === 'done'}
       onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
       onPointerUp={stop}
       onPointerCancel={stop}
       onLostPointerCapture={stop}
@@ -89,6 +115,7 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
         <circle className="nw-hold__fill" cx="13" cy="13" r={R} strokeDasharray={C} transform="rotate(-90 13 13)" />
       </svg>
       <span>{label}</span>
+      <span id={hintId} className="nw-sr">Press and hold to confirm</span>
     </button>
   );
 }

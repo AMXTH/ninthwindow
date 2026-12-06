@@ -119,7 +119,7 @@ p { margin: 0; }
 .nw-pill--wide { width: 100%; }
 
 /* ---------- hold-to-act ring ---------- */
-.nw-hold { position: relative; padding-left: 52px; touch-action: none; }
+.nw-hold { position: relative; padding-left: 52px; touch-action: pan-y; } /* a vertical scroll may start; it arrives as pointercancel */
 .nw-hold--wide { flex: 2; min-width: 0; }
 .nw-hold__ring { position: absolute; left: 16px; top: 50%; margin-top: -13px; }
 .nw-hold__track, .nw-hold__fill { fill: none; stroke-width: 3; }

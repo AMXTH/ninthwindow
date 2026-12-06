@@ -1,4 +1,5 @@
-export const ALLOWED_ORIGINS = ['https://ninthwindow.app', 'http://localhost:5173'];
+// 5173: vite dev server, 4173: vite preview (the built site, locally)
+export const ALLOWED_ORIGINS = ['https://ninthwindow.app', 'http://localhost:5173', 'http://localhost:4173'];
 
 export function corsHeaders(origin?: string | null): Record<string, string> {
   const h: Record<string, string> = { Vary: 'Origin' };

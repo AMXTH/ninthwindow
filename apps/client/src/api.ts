@@ -1,16 +1,26 @@
 import type { Answers, PlanId, SummaryCard } from '@ninthwindow/shared';
+import type { Upload } from './state.ts';
 
 /**
  * Thin wrappers over the Supabase edge functions (supabase/functions/<name>/index.ts). Every call is a POST with
  * the publishable anon key; calls the server guards with Turnstile get a fresh token from `turnstileToken()`.
  * Errors come back as `ApiError` with the HTTP status and the server's `error` code, e.g. 404 not_found,
  * 410 expired, 409 hold_not_active / in_progress, 402 capture_failed, 429 rate_limited / no_rounds,
- * 503 capture_pending. A network failure is status 0, code `network`.
+ * 503 capture_pending. A network failure is status 0, code `network`; no answer in time is `(0, 'timeout')`.
  */
 
 const env = import.meta.env;
-const FUNCTIONS_URL = (env.VITE_FUNCTIONS_URL ?? '').replace(/\/$/, '');
-const ANON_KEY = env.VITE_SUPABASE_ANON_KEY ?? '';
+/** Where the functions live, from the build's env. Mutable so tests can point it elsewhere. */
+export const apiConfig = {
+  functionsUrl: env.VITE_FUNCTIONS_URL ?? '',
+  anonKey: env.VITE_SUPABASE_ANON_KEY ?? '',
+};
+const functionsUrl = () => apiConfig.functionsUrl.replace(/\/$/, '');
+const anonKey = () => apiConfig.anonKey;
+
+/** How long to wait for a function. Summarize waits on Claude (20 s server-side), so it gets longer. */
+const TIMEOUT_MS = 20_000;
+const SUMMARIZE_TIMEOUT_MS = 30_000;
 
 /** Cloudflare's documented always-pass test site key. Used only in dev when no key is configured. */
 export const TURNSTILE_TEST_SITE_KEY = '1x00000000000000000000AA';
@@ -52,7 +62,12 @@ function loadScript(): Promise<TurnstileApi> {
     const s = document.createElement('script');
     s.src = SCRIPT;
     s.async = true;
-    s.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new ApiError(0, 'turnstile_unavailable')));
+    s.onload = () => {
+      if (window.turnstile) return resolve(window.turnstile);
+      scriptLoad = null; // loaded but broken (blocked or replaced): try again next time
+      s.remove();
+      reject(new ApiError(0, 'turnstile_unavailable'));
+    };
     s.onerror = () => {
       scriptLoad = null; // offline: try again next time
       s.remove();
@@ -105,24 +120,43 @@ export function turnstileToken(): Promise<string> {
 
 // ---------- transport ----------
 
-async function call<T>(name: string, body: Record<string, unknown>): Promise<T> {
-  if (!FUNCTIONS_URL) throw new ApiError(0, 'unconfigured');
+type CallOpts = { timeoutMs?: number; keepalive?: boolean };
+
+function baseUrl(): string {
+  const u = functionsUrl();
+  if (!u) throw new ApiError(0, 'unconfigured');
+  return u;
+}
+
+async function call<T>(name: string, body: Record<string, unknown>, opts: CallOpts = {}): Promise<T> {
+  const url = `${baseUrl()}/${name}`;
+  const anon = anonKey();
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), opts.timeoutMs ?? TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${FUNCTIONS_URL}/${name}`, {
+    res = await fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', apikey: ANON_KEY, authorization: `Bearer ${ANON_KEY}` },
+      headers: { 'content-type': 'application/json', apikey: anon, authorization: `Bearer ${anon}` },
       body: JSON.stringify(body),
+      signal: abort.signal,
+      keepalive: opts.keepalive,
     });
   } catch {
-    throw new ApiError(0, 'network');
+    throw new ApiError(0, abort.signal.aborted ? 'timeout' : 'network');
+  } finally {
+    clearTimeout(timer);
   }
   const data = (await res.json().catch(() => null)) as (T & { error?: unknown }) | null;
   if (!res.ok) throw new ApiError(res.status, typeof data?.error === 'string' ? data.error : 'http_error');
   return data as T;
 }
 
-const guarded = async <T>(name: string, body: Record<string, unknown>) => call<T>(name, { ...body, turnstile: await turnstileToken() });
+/** A call the server guards with Turnstile. Checks the configuration first, so no challenge runs for nothing. */
+const guarded = async <T>(name: string, body: Record<string, unknown>, opts?: CallOpts) => {
+  baseUrl();
+  return call<T>(name, { ...body, turnstile: await turnstileToken() }, opts);
+};
 
 // ---------- shapes ----------
 
@@ -136,7 +170,11 @@ export type DraftInput = {
   email?: string;
   source?: string | null;
 };
-export type Draft = { answers: Answers; uploads: string[]; summary: SavedSummary | null; plan: PlanId | null; expiresAt: string };
+/** A resumed draft. `uploads` is adapted from the server's list of paths to the same shape as `useFlow.uploads`. */
+export type Draft = { answers: Answers; uploads: Upload[]; summary: SavedSummary | null; plan: PlanId | null; expiresAt: string };
+type RawDraft = Omit<Draft, 'uploads'> & { uploads?: unknown };
+/** The visit kinds the client may record (track/index.ts CLIENT_KINDS; 'paid' is the webhook's alone). */
+export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
@@ -162,14 +200,25 @@ export const api = {
     const { resumeToken, ...rest } = d;
     return guarded('draft-save', resumeToken ? { resumeToken, ...rest } : rest);
   },
-  resumeDraft: (resumeToken: string) => call<Draft>('draft-resume', { resumeToken }),
+  async resumeDraft(resumeToken: string): Promise<Draft> {
+    const d = await call<RawDraft>('draft-resume', { resumeToken });
+    const paths = Array.isArray(d.uploads) ? d.uploads.filter((p): p is string => typeof p === 'string') : [];
+    return { ...d, uploads: paths.map((path) => ({ path })) };
+  },
   uploadUrls: (resumeToken: string, count: number) =>
     guarded<{ urls: { path: string; signedUrl: string }[] }>('upload-url', { resumeToken, count }),
-  summarize: (resumeToken: string, mode: 'initial' | 'rewrite') => guarded<SummaryResult>('summarize', { resumeToken, mode }),
+  summarize: (resumeToken: string, mode: 'initial' | 'rewrite') =>
+    guarded<SummaryResult>('summarize', { resumeToken, mode }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string }) => guarded<{ url: string }>('checkout', c),
   // The order token is the credential for these: no Turnstile.
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),
   declineOrder: (orderToken: string) => call<OrderAction>('order-decline', { orderToken }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
+  /** Funnel counter for the owner. Fire-and-forget: returns at once, never throws, never needs awaiting. */
+  track(kind: TrackKind, source?: string | null): void {
+    try {
+      call('track', source ? { kind, source } : { kind }, { keepalive: true }).catch(() => {});
+    } catch { /* never let a counter break the page */ }
+  },
 };

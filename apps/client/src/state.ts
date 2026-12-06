@@ -2,8 +2,11 @@ import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import type { Answers, PlanId, SummaryCard } from '@ninthwindow/shared';
 
-/** A reference photo the server issued a slot for (`drafts/<id>/<n>.jpg`). The server owns the real list. */
-export type Upload = { path: string; name: string };
+/**
+ * A reference photo the server issued a slot for (`drafts/<id>/<n>.jpg`). The server owns the real list;
+ * `api.resumeDraft` adapts its paths to this shape. Thumbnails stay in memory, not here.
+ */
+export type Upload = { path: string };
 export type Summary = { cards: SummaryCard[]; fallback: boolean };
 
 export const MAX_ROUNDS = 3;

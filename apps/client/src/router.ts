@@ -55,6 +55,14 @@ export function hrefOf(r: Route): string {
   }
 }
 
+/** The hash to `location.replace` with when the current one is not canonical (unknown or invalid → `#home`), else null. */
+export function canonicalHash(hash: string): string | null {
+  const r = parseRoute(hash);
+  if (r.name === 'start') return null; // the app records the source, then opens the first question
+  const href = hrefOf(r);
+  return href === hash ? null : href;
+}
+
 /** The route with any token blanked out: safe for dev notes, logs and analytics. Tokens never leave the URL bar. */
 export function redactedHref(r: Route): string {
   if (r.name === 'order' || r.name === 'resume') return `#${r.name}-…`;

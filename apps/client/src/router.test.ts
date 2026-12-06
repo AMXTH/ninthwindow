@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hrefOf, parseRoute, redactedHref } from './router.ts';
+import { canonicalHash, hrefOf, parseRoute, redactedHref } from './router.ts';
 
 describe('parseRoute', () => {
   it('reads an order link', () => {
@@ -53,5 +53,14 @@ describe('parseRoute', () => {
     expect(redactedHref(parseRoute('#order-secretToken'))).toBe('#order-…');
     expect(redactedHref(parseRoute('#resume-secretToken'))).toBe('#resume-…');
     expect(redactedHref(parseRoute('#q-purpose'))).toBe('#q-purpose');
+  });
+
+  it('says which hashes to rewrite to their canonical form (unknown and invalid ones become #home)', () => {
+    expect(canonicalHash('#nonsense')).toBe('#home');
+    expect(canonicalHash('')).toBe('#home');
+    expect(canonicalHash('#order-a b')).toBe('#home');
+    expect(canonicalHash('#home')).toBeNull();
+    expect(canonicalHash('#order-abc')).toBeNull();
+    expect(canonicalHash('#start-eight-windows')).toBeNull(); // the app handles start links itself
   });
 });
