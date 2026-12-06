@@ -1,0 +1,16 @@
+begin;
+select plan(9);
+insert into drafts(resume_hash, answers, expires_at) values ('rr1', '{}', now() + interval '1 day');
+select is(claim_rewrite_round('rr1'), 1, 'first claim -> 1');
+select is(claim_rewrite_round('rr1'), 2, 'second claim -> 2');
+select is(claim_rewrite_round('rr1'), 3, 'third claim -> 3');
+select is(claim_rewrite_round('rr1'), null, 'fourth claim refused (cap 3)');
+select is((select rewrite_rounds from drafts where resume_hash='rr1'), 3, 'counter stays at 3');
+select is(release_rewrite_round('rr1'), 2, 'release gives a round back');
+select is(claim_rewrite_round('rr1'), 3, 'claim works again after release');
+select is(claim_rewrite_round('nope'), null, 'unknown draft -> null');
+set local role anon;
+select throws_ok($$select claim_rewrite_round('rr1')$$, '42501', null, 'anon cannot claim');
+reset role;
+select * from finish();
+rollback;

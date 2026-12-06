@@ -26,6 +26,10 @@ export interface Db {
   insertVisit(kind: VisitKind, source: string | null): Promise<void>;
   /** Atomically claims upload paths for a draft (server-owned `uploads`). Null when the 10-file cap would be exceeded. */
   claimUploadSlots(draftId: string, count: number): Promise<string[] | null>;
+  /** Atomically claims one rewrite round (cap 3). Returns the new rewrite_rounds, or null at the cap / unknown draft. */
+  claimRewriteRound(hash: string): Promise<number | null>;
+  /** Gives a claimed round back (a failed rewrite never consumes one). */
+  releaseRewriteRound(hash: string): Promise<void>;
   /** Signed upload URL for a path in the private `uploads` bucket (single use, cannot overwrite). */
   createSignedUploadUrl(path: string): Promise<string>;
 }
@@ -64,6 +68,12 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async claimUploadSlots(draftId, count) {
       return must(await sb.rpc('claim_upload_slots', { p_draft: draftId, p_count: count })) as string[] | null;
+    },
+    async claimRewriteRound(hash) {
+      return must(await sb.rpc('claim_rewrite_round', { p_hash: hash })) as number | null;
+    },
+    async releaseRewriteRound(hash) {
+      must(await sb.rpc('release_rewrite_round', { p_hash: hash }));
     },
     async createSignedUploadUrl(path) {
       const r = await sb.storage.from('uploads').createSignedUploadUrl(path);
@@ -117,6 +127,16 @@ export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: Visit
       const paths = Array.from({ length: count }, (_, i) => `drafts/${draftId}/${next + i}.jpg`);
       d.uploads = [...ex, ...paths.map((path) => ({ path }))];
       return Promise.resolve(paths);
+    },
+    claimRewriteRound(hash) {
+      const d = drafts.find((x) => x.resume_hash === hash);
+      if (!d || d.rewrite_rounds >= 3) return Promise.resolve(null);
+      return Promise.resolve(++d.rewrite_rounds);
+    },
+    releaseRewriteRound(hash) {
+      const d = drafts.find((x) => x.resume_hash === hash);
+      if (d && d.rewrite_rounds > 0) d.rewrite_rounds--;
+      return Promise.resolve();
     },
     createSignedUploadUrl: (path) => Promise.resolve(`https://signed.test/${path}`),
   };

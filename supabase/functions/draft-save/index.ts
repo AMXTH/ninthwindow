@@ -25,7 +25,14 @@ export function makeHandler(deps: Deps) {
     if (b.plan != null && !PLANS.includes(b.plan as string)) return json({ error: 'bad_plan' }, 400, origin);
     const plan = typeof b.plan === 'string' ? b.plan : null;
     const source = typeof b.source === 'string' ? b.source.slice(0, 64) : null;
-    const summary = isObj(b.summary) ? b.summary : null;
+    const clientSummary = isObj(b.summary) ? b.summary : null;
+    // answersHash is server-owned (set by summarize): ignore the client's value, keep the stored one
+    const withHash = (prev: unknown): Record<string, unknown> | null => {
+      if (!clientSummary) return null;
+      const { answersHash: _drop, ...rest } = clientSummary;
+      const h = isObj(prev) ? prev.answersHash : undefined;
+      return typeof h === 'string' ? { ...rest, answersHash: h } : rest;
+    };
 
     let token = typeof b.resumeToken === 'string' ? b.resumeToken : '';
     let expiresAt: string;
@@ -39,7 +46,7 @@ export function makeHandler(deps: Deps) {
       emailIsNew = !!email && d.email !== email;
       await deps.db.updateDraft(hash, {
         answers: b.answers,
-        ...('summary' in b ? { summary } : {}),
+        ...('summary' in b ? { summary: withHash(d.summary) } : {}),
         ...('plan' in b ? { plan } : {}),
         ...(source ? { source } : {}),
         ...(email ? { email } : {}),
@@ -51,7 +58,7 @@ export function makeHandler(deps: Deps) {
       emailIsNew = !!email;
       await deps.db.insertDraft({
         resume_hash: await hashToken(token), email, answers: b.answers, uploads: [], // uploads are server-owned (upload-url)
-        summary, plan, source, expires_at: expiresAt,
+        summary: withHash(null), plan, source, expires_at: expiresAt,
       });
     }
 

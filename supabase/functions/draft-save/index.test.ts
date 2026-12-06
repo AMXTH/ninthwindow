@@ -125,3 +125,12 @@ Deno.test('uploads are server-owned: create stores [], update ignores client upl
   await save(s.deps)(post({ ...base, resumeToken, uploads: [] }));
   assertEquals(s.db.drafts[0].uploads, [{ path: `drafts/${s.db.drafts[0].id}/0.jpg` }]);
 });
+
+Deno.test('summary answersHash is server-owned: client cannot set it and a client save keeps the stored one', async () => {
+  const s = setup();
+  const { resumeToken } = await (await save(s.deps)(post({ ...base, summary: { cards: [], answersHash: 'forged' } }))).json();
+  assertEquals(s.db.drafts[0].summary, { cards: [] });
+  (s.db.drafts[0].summary as Record<string, unknown>).answersHash = 'server-hash';
+  await save(s.deps)(post({ ...base, resumeToken, summary: { cards: [{ key: 'purpose' }], answersHash: 'forged' } }));
+  assertEquals(s.db.drafts[0].summary, { cards: [{ key: 'purpose' }], answersHash: 'server-hash' });
+});

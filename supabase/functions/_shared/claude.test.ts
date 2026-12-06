@@ -34,3 +34,14 @@ Deno.test('aborts after the timeout', async () => {
     new Promise((_, rej) => init.signal!.addEventListener('abort', () => rej(new Error('aborted'))))) as unknown as typeof fetch;
   await assertRejects(() => callClaude('s', 'u', schema, hang, 'k', 30));
 });
+
+Deno.test('failures carry content-free codes', async () => {
+  const code = async (f: typeof fetch, key = 'k') => {
+    try { await callClaude('s', 'u', schema, f, key, 30); } catch (e) { return (e as Error).message; }
+  };
+  assertEquals(await code((() => Promise.resolve(new Response('', { status: 500 }))) as unknown as typeof fetch), 'claude_http');
+  assertEquals(await code((() => Promise.resolve(new Response('not json'))) as unknown as typeof fetch), 'claude_invalid');
+  assertEquals(await code((() => Promise.reject(new TypeError('secret detail'))) as unknown as typeof fetch), 'claude_network');
+  assertEquals(await code((() => Promise.reject(new DOMException('x', 'TimeoutError'))) as unknown as typeof fetch), 'claude_timeout');
+  assertEquals(await code((() => Promise.reject(new Error('x'))) as unknown as typeof fetch, ''), 'claude_no_key');
+});
