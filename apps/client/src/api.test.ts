@@ -55,8 +55,17 @@ describe('api', () => {
     await done;
   });
 
-  it('resumeDraft gives uploads in the same shape as useFlow', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => json({ answers: {}, uploads: ['drafts/d/1.jpg'], summary: null, plan: null, expiresAt: 'x' })));
+  it('resumeDraft maps the server\'s stored [{path}] uploads to the useFlow shape', async () => {
+    // draft-resume sends drafts.uploads as claim_upload_slots stored it: [{ path }]
+    vi.stubGlobal('fetch', vi.fn(async () => json({ answers: {}, uploads: [{ path: 'drafts/d/0.jpg' }, { path: 'drafts/d/1.jpg' }],
+      summary: null, plan: null, expiresAt: 'x' })));
+    const d = await api.resumeDraft('tok');
+    expect(d.uploads).toEqual([{ path: 'drafts/d/0.jpg' }, { path: 'drafts/d/1.jpg' }]);
+  });
+
+  it('resumeDraft also accepts plain path strings and drops anything else', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ answers: {}, uploads: ['drafts/d/1.jpg', { path: 3 }, null, { nope: 'x' }],
+      summary: null, plan: null, expiresAt: 'x' })));
     const d = await api.resumeDraft('tok');
     expect(d.uploads).toEqual([{ path: 'drafts/d/1.jpg' }]);
   });

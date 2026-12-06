@@ -211,7 +211,11 @@ export const api = {
   },
   async resumeDraft(resumeToken: string): Promise<Draft> {
     const d = await call<RawDraft>('draft-resume', { resumeToken });
-    const paths = Array.isArray(d.uploads) ? d.uploads.filter((p): p is string => typeof p === 'string') : [];
+    // draft-resume sends the stored list, [{ path }] (claim_upload_slots); a bare path string is accepted too.
+    const paths = Array.isArray(d.uploads)
+      ? d.uploads.map((u) => (typeof u === 'string' ? u : (u as { path?: unknown } | null)?.path))
+        .filter((p): p is string => typeof p === 'string')
+      : [];
     return { ...d, uploads: paths.map((path) => ({ path })) };
   },
   uploadUrls: (resumeToken: string, count: number) =>
@@ -249,7 +253,7 @@ export const api = {
   /** Public and rate-limited: no Turnstile. */
   prices: () => call<Prices>('prices', {}),
   /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:
-   * 404 not_yet before that, 410 expired a day after. The session id is the credential: no Turnstile. */
+   * 404 not_yet before that, 410 expired 2 hours after the order was made. The session id is the credential: no Turnstile. */
   orderLink: (sessionId: string) => call<{ orderToken: string }>('order-link', { sessionId }),
   // The order token is the credential for these: no Turnstile.
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),

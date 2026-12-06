@@ -80,6 +80,27 @@ test('#resume-<token> restores the answers from the server and takes the token o
   expect(page.url()).not.toContain('emailed-token-123');
 });
 
+test('#resume-<token> restores the draft\'s photos ([{path}] from the server), and a hold really removes one', async ({ page }) => {
+  const mock = await mockBackend(page);
+  const dir = 'drafts/00000000-0000-0000-0000-0000000000e2';
+  mock.on('draft-resume', () => ({ json: { answers: { purpose: 'Resumed plants' },
+    uploads: [{ path: `${dir}/0.jpg` }, { path: `${dir}/1.jpg` }], summary: null, plan: null, expiresAt: '2026-12-13T10:00:00.000Z' } }));
+  await page.goto('/#resume-emailed-token-123');
+  await expect(page).toHaveURL(/#q-users$/);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nw-flow')!).state.uploads))
+    .toEqual([{ path: `${dir}/0.jpg` }, { path: `${dir}/1.jpg` }]);
+  await page.evaluate(() => { location.hash = '#refs'; });
+  await expect(h1(page)).toHaveText('Show us what you like');
+  const thumbs = page.getByRole('img', { name: /^Photo \d+$/ });
+  await expect(thumbs).toHaveCount(2);
+  await page.getByRole('button', { name: 'Remove photo 1' }).hover();
+  await page.mouse.down();
+  await expect.poll(() => mock.named('upload-remove').length).toBe(1);
+  await page.mouse.up();
+  await expect(thumbs).toHaveCount(1);
+  expect(mock.named('upload-remove')[0]!.body).toEqual({ resumeToken: 'emailed-token-123', path: `${dir}/0.jpg` });
+});
+
 test('an expired resume link says so and offers a fresh start', async ({ page }) => {
   const mock = await mockBackend(page);
   mock.on('draft-resume', () => ({ status: 410, json: { error: 'expired' } }));
