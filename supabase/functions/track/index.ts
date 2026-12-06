@@ -1,13 +1,13 @@
 import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { dbFromEnv, type VisitKind } from '../_shared/db.ts';
-import type { Deps } from '../draft-save/index.ts';
+import type { Deps } from '../_shared/db.ts';
 
 // 'paid' is recorded only by the webhook, never by the client.
 const CLIENT_KINDS: VisitKind[] = ['open', 'start', 'save', 'summary', 'checkout'];
 
 export function makeHandler(deps: Deps) {
-  return endpoint(async (req, origin) => {
+  return endpoint('track', async (req, origin) => {
     if (!(await rateLimit(deps.db, `track:${clientIp(req)}`, 60, 60, deps.now))) {
       return json({ error: 'rate_limited' }, 429, origin);
     }

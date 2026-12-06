@@ -1,6 +1,6 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { createFakeDb } from '../_shared/db.ts';
-import { hashToken } from '../../../packages/shared/src/tokens.ts';
+import { hashToken } from '../_shared/tokens.ts';
 import { makeHandler as save } from './index.ts';
 import { makeHandler as resume } from '../draft-resume/index.ts';
 import { makeHandler as track } from '../track/index.ts';
@@ -90,4 +90,28 @@ Deno.test('track inserts a visit, 204, rejects unknown/paid kinds, 60/min', asyn
   assertEquals(s.calls.length, 0);
   for (let i = 0; i < 57; i++) await track(s.deps)(post({ kind: 'open' }));
   assertEquals((await track(s.deps)(post({ kind: 'open' }))).status, 429);
+});
+
+Deno.test('partial save keeps stored plan and summary', async () => {
+  const s = setup();
+  const { resumeToken } = await (await save(s.deps)(post({ ...base, plan: 'starter', summary: { k: 1 }, source: 'qr' }))).json();
+  await save(s.deps)(post({ ...base, resumeToken, answers: { a: 9 } }));
+  const d = s.db.drafts[0];
+  assertEquals(d.plan, 'starter');
+  assertEquals(d.summary, { k: 1 });
+  assertEquals(d.source, 'qr');
+  assertEquals(d.answers, { a: 9 });
+});
+
+Deno.test('invalid plan is 400', async () => {
+  const s = setup();
+  assertEquals((await save(s.deps)(post({ ...base, plan: 'gold' }))).status, 400);
+  assertEquals(s.db.drafts.length, 0);
+});
+
+Deno.test('per-recipient email limit: 4th new draft still saves, email skipped', async () => {
+  const s = setup();
+  for (let i = 0; i < 4; i++) assertEquals((await save(s.deps)(post({ ...base, email: 'Same@B.co' }, `9.9.9.${i}`))).status, 200);
+  assertEquals(s.db.drafts.length, 4);
+  assertEquals(s.calls.filter((c) => c.url.includes('resend')).length, 3);
 });

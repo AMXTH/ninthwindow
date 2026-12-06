@@ -1,5 +1,4 @@
-// Variable specifier: resolved at runtime only, so root-level `deno test` needs no npm install.
-const SUPABASE_SPEC = 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2';
 
 export interface DraftRow {
   id: string;
@@ -31,28 +30,32 @@ function must<T>(r: { data: T; error: unknown }): T {
   return r.data;
 }
 
+export interface Deps {
+  db: Db;
+  fetch: typeof fetch;
+  now: () => Date;
+  env: (k: string) => string | undefined;
+}
+
 export function createDb(url: string, serviceRoleKey: string): Db {
-  // Lazy import keeps tests (which use fakes) free of the npm dependency.
-  let client: Promise<any> | undefined;
-  const get = () => client ??= import(SUPABASE_SPEC).then((m) =>
-    m.createClient(url, serviceRoleKey, { auth: { persistSession: false } }));
+  const sb = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
   return {
     async hitRate(key, windowStart) {
-      return must(await (await get()).rpc('hit_rate', { p_key: key, p_window: windowStart.toISOString() })) as number;
+      return must(await sb.rpc('hit_rate', { p_key: key, p_window: windowStart.toISOString() })) as number;
     },
     async findDraftByHash(hash) {
-      const r = await (await get()).from('drafts').select('id,resume_hash,email,answers,uploads,summary,plan,source,expires_at')
+      const r = await sb.from('drafts').select('id,resume_hash,email,answers,uploads,summary,plan,source,expires_at')
         .eq('resume_hash', hash).maybeSingle();
       return must(r) as DraftRow | null;
     },
     async insertDraft(row) {
-      must(await (await get()).from('drafts').insert(row));
+      must(await sb.from('drafts').insert(row));
     },
     async updateDraft(hash, patch) {
-      must(await (await get()).from('drafts').update({ ...patch, updated_at: new Date().toISOString() }).eq('resume_hash', hash));
+      must(await sb.from('drafts').update({ ...patch, updated_at: new Date().toISOString() }).eq('resume_hash', hash));
     },
     async insertVisit(kind, source) {
-      must(await (await get()).from('visits').insert({ kind, source }));
+      must(await sb.from('visits').insert({ kind, source }));
     },
   };
 }

@@ -1,11 +1,11 @@
-import { hashToken } from '../../../packages/shared/src/tokens.ts';
+import { hashToken } from '../_shared/tokens.ts';
 import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { dbFromEnv } from '../_shared/db.ts';
-import type { Deps } from '../draft-save/index.ts';
+import type { Deps } from '../_shared/db.ts';
 
 export function makeHandler(deps: Deps) {
-  return endpoint(async (req, origin) => {
+  return endpoint('draft-resume', async (req, origin) => {
     if (!(await rateLimit(deps.db, `resume:${clientIp(req)}`, 30, 60, deps.now))) {
       return json({ error: 'rate_limited' }, 429, origin);
     }

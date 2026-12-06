@@ -1,1 +1,1 @@
-{ "tasks": { "test": "deno test ." } }
+{ "lock": false, "tasks": { "test": "deno test ." } }

@@ -1,22 +1,16 @@
-import { hashToken, newToken } from '../../../packages/shared/src/tokens.ts';
+import { hashToken, newToken } from '../_shared/tokens.ts';
 import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
-import { dbFromEnv, type Db } from '../_shared/db.ts';
+import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
-
-export interface Deps {
-  db: Db;
-  fetch: typeof fetch;
-  now: () => Date;
-  env: (k: string) => string | undefined;
-}
 
 const DAY = 86_400_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PLANS = ['starter', 'two_weeks', 'thirty_days'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 export function makeHandler(deps: Deps) {
-  return endpoint(async (req, origin) => {
+  return endpoint('draft-save', async (req, origin) => {
     const ip = clientIp(req);
     if (!(await rateLimit(deps.db, `save:${ip}`, 20, 60, deps.now))) return json({ error: 'rate_limited' }, 429, origin);
 
@@ -28,6 +22,7 @@ export function makeHandler(deps: Deps) {
     if (!isObj(b.answers) || !Array.isArray(b.uploads)) return json({ error: 'bad_request' }, 400, origin);
     const email = typeof b.email === 'string' && b.email ? b.email.trim() : null;
     if (email && !EMAIL_RE.test(email)) return json({ error: 'bad_email' }, 400, origin);
+    if (b.plan != null && !PLANS.includes(b.plan as string)) return json({ error: 'bad_plan' }, 400, origin);
     const plan = typeof b.plan === 'string' ? b.plan : null;
     const source = typeof b.source === 'string' ? b.source.slice(0, 64) : null;
     const summary = isObj(b.summary) ? b.summary : null;
@@ -43,7 +38,10 @@ export function makeHandler(deps: Deps) {
       if (new Date(d.expires_at) <= deps.now()) return json({ error: 'expired' }, 410, origin);
       emailIsNew = !!email && d.email !== email;
       await deps.db.updateDraft(hash, {
-        answers: b.answers, uploads: b.uploads, summary, plan, source: source ?? d.source,
+        answers: b.answers, uploads: b.uploads,
+        ...('summary' in b ? { summary } : {}),
+        ...('plan' in b ? { plan } : {}),
+        ...(source ? { source } : {}),
         ...(email ? { email } : {}),
       });
       expiresAt = d.expires_at;
@@ -58,10 +56,13 @@ export function makeHandler(deps: Deps) {
     }
 
     if (email && emailIsNew) {
-      try {
+      const emailKey = 'email:' + await hashToken(email.toLowerCase());
+      if (!(await rateLimit(deps.db, emailKey, 3, 3600, deps.now))) {
+        console.warn('draft_email_skipped_rate_limit');
+      } else try {
         await sendEmail(email, 'draft_saved', { link: `https://ninthwindow.app/#resume-${token}` },
           { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
-      } catch { /* the draft is saved; a failed email must not lose it */ }
+      } catch { console.warn('draft_email_failed'); } // draft is saved; never log the address
     }
     return json({ resumeToken: token, expiresAt }, 200, origin);
   });

@@ -39,7 +39,7 @@ export async function readJson(req: Request): Promise<Record<string, unknown> | 
 }
 
 /** Wraps a POST handler with preflight, method check and a no-detail 500 on unexpected errors. */
-export function endpoint(fn: (req: Request, origin: string | null) => Promise<Response>) {
+export function endpoint(name: string, fn: (req: Request, origin: string | null) => Promise<Response>) {
   return async (req: Request): Promise<Response> => {
     const origin = req.headers.get('origin');
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin) });
@@ -47,6 +47,7 @@ export function endpoint(fn: (req: Request, origin: string | null) => Promise<Re
     try {
       return await fn(req, origin);
     } catch {
+      console.error('fn_error', name); // never the error message, body, token or email
       return json({ error: 'server_error' }, 500, origin);
     }
   };
