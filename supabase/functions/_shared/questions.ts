@@ -101,3 +101,11 @@ export const QUESTIONS: Question[] = [
 export function visibleQuestions(a: Answers): Question[] {
   return QUESTIONS.filter(q => !q.showIf || q.showIf(a));
 }
+
+/** The answers with those to hidden questions removed (a branch the client later turned off). Keys that are not
+ * questions, such as ref_links, are kept. Only these are ever synced or summarised. */
+export function visibleAnswers(a: Answers): Answers {
+  const shown = new Set(visibleQuestions(a).map(q => q.id));
+  const known = new Set(QUESTIONS.map(q => q.id));
+  return Object.fromEntries(Object.entries(a).filter(([k]) => shown.has(k) || !known.has(k)));
+}

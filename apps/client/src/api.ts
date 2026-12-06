@@ -157,6 +157,8 @@ async function call<T>(name: string, body: Record<string, unknown>, opts: CallOp
 /** A call the server guards with Turnstile. Checks the configuration first, so no challenge runs for nothing. */
 const guarded = async <T>(name: string, body: Record<string, unknown>, opts?: CallOpts) => {
   baseUrl();
+  // With no connection, Turnstile would fail (or wait 60 s) before the request is even tried: say so at once.
+  if (navigator.onLine === false) throw new ApiError(0, 'network');
   return call<T>(name, { ...body, turnstile: await turnstileToken() }, opts);
 };
 

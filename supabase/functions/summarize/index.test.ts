@@ -295,3 +295,13 @@ Deno.test('failed Claude call releases the claimed round', async () => {
   assertEquals(j.roundsLeft, 3);
   assertEquals(s.db.drafts[0].rewrite_rounds, 0);
 });
+
+Deno.test('answers to questions the client branched away from never reach Claude or the cards', async () => {
+  const s = setup(echo);
+  await seed(s.db, { answers: { purpose: 'Track my plants', remembers: 'no', remembers_what: 'stale-hidden-answer',
+    devices: 'More than one device', data_sync_detail: 'also-stale' } });
+  const j = await (await summarize(s.deps)(post(req('initial')))).json();
+  assertEquals(j.cards.map((c: { key: string }) => c.key), ['purpose', 'remembers']);
+  const all = s.sent.join('\n');
+  assert(!all.includes('stale-hidden-answer') && !all.includes('also-stale'));
+});

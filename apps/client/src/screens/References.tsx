@@ -1,9 +1,9 @@
-import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
-import { validRefLink, validRefLinks, MAX_REF_LINKS, MAX_REF_NOTE, MAX_REF_URL, type RefLink } from '@ninthwindow/shared';
+import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from 'react';
+import { normaliseRefUrl, validRefLinks, MAX_REF_LINKS, MAX_REF_NOTE, MAX_REF_URL, type RefLink } from '@ninthwindow/shared';
 import { api, ApiError } from '../api.ts';
 import { go } from '../router.ts';
 import { useFlow, type Upload } from '../state.ts';
-import { ensureDraft, syncDraft } from '../sync.ts';
+import { ensureDraft, isOffline, syncDraft } from '../sync.ts';
 import { lastQuestionId, stepOf } from '../flow.ts';
 import { prepareImage } from '../lib/images.ts';
 import { Card } from '../ui/Card.tsx';
@@ -25,13 +25,10 @@ const sortUploads = (u: Upload[]) => [...u].sort((a, b) => slot(a.path) - slot(b
 function uploadError(e: unknown): string {
   const err = e instanceof ApiError ? e : new ApiError(0, 'network');
   if (err.code === 'too_many_files') return 'You can add up to 10 photos.';
-  if (err.status === 0 && (err.code === 'network' || err.code === 'timeout')) return "You're offline. Add photos when you're back.";
+  if (isOffline(err)) return "You're offline. Add photos when you're back.";
   if (err.status === 429) return 'Too many tries just now. Wait a minute, then try again.';
-  return "That didn't upload. Please try again.";
+  return "That didn't upload. Please try again in a moment.";
 }
-
-/** "example.com/look" → "https://example.com/look"; anything with a scheme is left for validation to judge. */
-const withScheme = (u: string) => (/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : `https://${u}`);
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
@@ -49,6 +46,13 @@ export function References() {
   const [note, setNote] = useState('');
   const [linkErr, setLinkErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [hint, setHint] = useState(0); // > 0 while the "hold to remove" hint shows
+  useEffect(() => {
+    if (!hint) return;
+    const t = window.setTimeout(() => setHint(0), 2200);
+    return () => window.clearTimeout(t);
+  }, [hint]);
+  const showHint = () => setHint((n) => n + 1);
   const ids = { url: useId(), note: useId(), err: useId(), photos: useId(), links: useId() };
 
   const links: RefLink[] = validRefLinks(answers.ref_links) ? answers.ref_links : [];
@@ -75,8 +79,9 @@ export function References() {
         } else ready.push(r.blob);
       }
       if (!ready.length) return;
-      const token = await ensureDraft();
-      if (!token) return void notes.push("You're offline. Add photos when you're back.");
+      const draft = await ensureDraft();
+      if ('error' in draft) return void notes.push(uploadError(draft.error));
+      const token = draft.token;
       let urls: { path: string; signedUrl: string }[];
       try {
         urls = (await api.uploadUrls(token, ready.length)).urls;
@@ -119,7 +124,7 @@ export function References() {
     } catch (e) {
       // the draft is gone on the server (it went with its photos): just forget it here
       if (e instanceof ApiError && (e.status === 404 || e.status === 410)) drop();
-      else setPhotoMsg(e instanceof ApiError && e.status === 0
+      else setPhotoMsg(e instanceof ApiError && isOffline(e)
         ? "You're offline, so that photo is still there. Hold again when you're back."
         : "That photo couldn't be removed. Hold again to retry.");
     } finally {
@@ -129,11 +134,12 @@ export function References() {
 
   const addLink = (e?: FormEvent) => {
     e?.preventDefault();
-    const link = { url: withScheme(url.trim()), note: note.trim() };
     if (!url.trim()) return setLinkErr('Paste or type a link first.');
-    if (link.url.length > MAX_REF_URL) return setLinkErr('That link is too long. Try a shorter one.');
-    if (!validRefLink(link)) return setLinkErr('Use a full link that starts with https://');
-    setAnswer('ref_links', [...links, link]);
+    // kept exactly as a browser reads it (normaliseRefUrl), the same form the server accepts
+    const href = normaliseRefUrl(url);
+    if (!href) return setLinkErr('Use a full link that starts with https://');
+    if (href.length > MAX_REF_URL) return setLinkErr('That link is too long. Try a shorter one.');
+    setAnswer('ref_links', [...links, { url: href, note: note.trim() }]);
     setUrl('');
     setNote('');
     setLinkErr(null);
@@ -148,7 +154,7 @@ export function References() {
   return (
     <section className="nw-screen nw-refs">
       <StepBar step={step} total={total} onBack={() => go({ name: 'q', id: lastQuestionId(useFlow.getState().answers) })}
-        text={`Last step, ${step} of ${total}: references`} />
+        text={`Step ${step} of ${total}, the last: references`} />
       <div className="nw-question__head">
         <h1 tabIndex={-1}>Show us what you like</h1>
         <p className="nw-body nw-question__help">Photos, screenshots or links to apps you like the look of. All optional.</p>
@@ -168,7 +174,7 @@ export function References() {
                   ? <img src={src} alt={`Photo ${i + 1}`} />
                   : <span className="nw-thumb__blank" role="img" aria-label={`Photo ${i + 1}`}><PhotoGlyph /></span>}
                 <HoldButton className="nw-hold--icon" label={`Remove photo ${i + 1}`} ms={700}
-                  disabled={removing.has(p.path)} onHold={() => void removePhoto(p.path)} />
+                  disabled={removing.has(p.path)} onHold={() => void removePhoto(p.path)} onShortPress={showHint} />
               </li>
             );
           })}
@@ -203,7 +209,7 @@ export function References() {
                   <b>{hostOf(l.url)}</b>
                   {l.note && <span className="nw-sm">{l.note}</span>}
                 </span>
-                <HoldButton className="nw-hold--icon" label={`Remove link ${i + 1}`} ms={700} onHold={() => removeLink(i)} />
+                <HoldButton className="nw-hold--icon" label={`Remove link ${i + 1}`} ms={700} onHold={() => removeLink(i)} onShortPress={showHint} />
               </li>
             ))}
           </ul>
@@ -225,6 +231,10 @@ export function References() {
           <p className="nw-sm">That's 10 links, the most we can take.</p>
         )}
       </Card>
+
+      <div className="nw-toastslot" role="status">
+        {hint > 0 && <p className="nw-toast">Hold to remove</p>}
+      </div>
 
       <FlowFoot onSave={() => setSaving(true)}>
         <Pill tone="dark" className="nw-flowfoot__next" disabled={busy > 0} onPress={onNext}>Next <Chevron dir="right" /></Pill>

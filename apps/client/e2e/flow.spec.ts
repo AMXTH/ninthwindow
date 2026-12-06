@@ -55,7 +55,7 @@ test('answer 3 questions, reload, land on question 4 with answers 1-3 intact', a
 
   await page.reload();
   await expect(h1(page)).toHaveText('When you open it, what should you see first?');
-  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuetext', /^Question 4 of \d+$/);
+  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuetext', /^Step 4 of \d+$/);
   await back(page).click();
   await expect(page.getByRole('radio', { name: 'Once a day' })).toHaveAttribute('aria-checked', 'true');
   await back(page).click();
@@ -106,8 +106,7 @@ test('offline on Next keeps the answer here, says so, lets the client go on, and
   await next(page).click();
   await expect(h1(page)).toHaveText('How often do you picture opening it?');
   await expect(banner).toBeVisible();
-  const tries = mock.named('draft-save').length;
-  expect(tries).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => mock.named('draft-save').length).toBeGreaterThanOrEqual(2); // the next Next retried
 
   // back online: the browser's online event syncs everything
   offline = false;
@@ -158,15 +157,21 @@ test('References: photos upload through signed URLs and a hold really removes on
   const remove = page.getByRole('button', { name: 'Remove photo 1' });
   await remove.hover();
   await page.mouse.down();
-  await page.waitForTimeout(1100);
+  await expect.poll(() => mock.named('upload-remove').length).toBe(1); // fires when the ring closes
   await page.mouse.up();
   await expect(thumbs).toHaveCount(1);
-  await page.waitForTimeout(700); // a hold swallows the next click for 600 ms (ghost-click guard, ui/press.ts)
   expect(mock.named('upload-remove')[0]!.body).toEqual({ resumeToken: TOKEN, path: 'drafts/00000000-0000-0000-0000-0000000000e2/0.jpg' });
 
   await page.getByLabel('Link', { exact: true }).fill('http://example.com/look');
   await page.getByRole('button', { name: 'Add link' }).click();
   await expect(page.getByText('Use a full link that starts with https://')).toBeVisible();
+  await page.getByLabel('Link', { exact: true }).fill('https:////evil.example');
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await expect(page.getByText('evil.example', { exact: true })).toBeVisible(); // kept as the browser reads it
+  await page.getByRole('button', { name: 'Remove link 1' }).hover();
+  await page.mouse.down();
+  await expect(page.getByText('evil.example', { exact: true })).toHaveCount(0);
+  await page.mouse.up();
   await page.getByLabel('Link', { exact: true }).fill('example.com/look');
   await page.getByLabel('Note (optional)').fill('This calm green');
   await page.getByRole('button', { name: 'Add link' }).click();
@@ -205,3 +210,138 @@ for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
   });
 }
+
+test('a real loss of signal after a good save shows the offline note at once and syncs when back', async ({ page, context }) => {
+  const mock = await mockBackend(page);
+  await page.goto('/#q-purpose');
+  await page.getByRole('textbox').fill('First answer');
+  await next(page).click();
+  await expect.poll(() => mock.named('draft-save').length).toBe(1); // Turnstile is loaded now
+  await context.setOffline(true);
+  await page.getByRole('radio', { name: 'Just me' }).click();
+  await next(page).click();
+  await expect(h1(page)).toHaveText('How often do you picture opening it?');
+  const banner = page.getByRole('status').filter({ hasText: 'Saved on this phone' });
+  await expect(banner).toHaveText("Saved on this phone — we'll sync when you're back", { timeout: 2000 });
+  await context.setOffline(false); // the browser fires online
+  await expect(banner).toHaveCount(0);
+  expect(mock.named('draft-save').at(-1)!.body.answers).toMatchObject({ purpose: 'First answer', users: 'Just me' });
+});
+
+test('Save for later waits for a save in flight, so there is only ever one draft', async ({ page }) => {
+  const mock = await mockBackend(page);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let n = 0;
+  mock.on('draft-save', async () => {
+    if (n++ === 0) await gate; // the first (Next) save is slow
+    return { json: { resumeToken: TOKEN, expiresAt: '2026-12-13T10:00:00.000Z' } };
+  });
+  await page.goto('/#q-purpose');
+  await page.getByRole('textbox').fill('Bees');
+  await next(page).click();
+  await page.getByRole('button', { name: 'Save for later' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Save for later' });
+  await sheet.getByLabel('Email').fill('bee@example.com');
+  await sheet.getByRole('button', { name: 'Send me the link' }).click();
+  await page.waitForTimeout(150);
+  expect(mock.named('draft-save')).toHaveLength(1); // the email save is queued behind it
+  release();
+  await expect(sheet).toContainText('bee@example.com');
+  const saves = mock.named('draft-save');
+  expect(saves).toHaveLength(2);
+  expect(saves[0]!.body.resumeToken).toBeUndefined();
+  expect(saves[1]!.body).toMatchObject({ resumeToken: TOKEN, email: 'bee@example.com' });
+});
+
+test('Save for later recovers a draft the server no longer has', async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.on('draft-save', (b) => b.resumeToken === 'stale-token'
+    ? { status: 410, json: { error: 'expired' } }
+    : { json: { resumeToken: TOKEN, expiresAt: '2026-12-13T10:00:00.000Z' } });
+  await page.goto('/#home');
+  await page.evaluate(() => localStorage.setItem('nw-flow', JSON.stringify({ version: 1,
+    state: { resumeToken: 'stale-token', answers: { purpose: 'Old' }, uploads: [{ path: 'drafts/x/0.jpg' }], summary: null,
+      roundsLeft: 3, plan: null, email: '', firstName: '', source: null } })));
+  await page.goto('/#q-users');
+  await page.reload();
+  await page.getByRole('button', { name: 'Save for later' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Save for later' });
+  await sheet.getByLabel('Email').fill('old@example.com');
+  await sheet.getByRole('button', { name: 'Send me the link' }).click();
+  await expect(sheet).toContainText('old@example.com');
+  const saves = mock.named('draft-save');
+  expect(saves.map((c) => c.body.resumeToken ?? null)).toEqual(['stale-token', null]);
+  expect(saves[1]!.body).toMatchObject({ email: 'old@example.com', answers: { purpose: 'Old' } });
+});
+
+test('the sheet keeps focus inside, closes on Escape, and a tap outside changes nothing underneath', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#q-users');
+  await page.getByRole('button', { name: 'Save for later' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Save for later' });
+  await expect(sheet.getByLabel('Email')).toBeFocused();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('Tab');
+    expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press('Shift+Tab');
+  expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save for later' })).toBeFocused();
+
+  await page.getByRole('button', { name: 'Save for later' }).click();
+  await expect(sheet).toBeVisible();
+  const box = (await page.getByRole('radio', { name: 'Just me' }).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // on the backdrop, over an option
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole('radio', { name: 'Just me' })).toHaveAttribute('aria-checked', 'false');
+});
+
+test('a hidden question opened directly goes to where the client should pick up', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#q-remembers_what');
+  await expect(page).toHaveURL(/#q-purpose$/);
+});
+
+test('answers to a branch the client turned off are not sent', async ({ page }) => {
+  const mock = await mockBackend(page);
+  await page.goto('/#q-remembers');
+  await page.getByRole('radio', { name: 'Yes' }).click();
+  await next(page).click();
+  await page.getByRole('textbox').fill('My plant list');
+  await next(page).click();
+  await expect(h1(page)).toHaveText('Will you use it on more than one phone or device?');
+  await back(page).click();
+  await back(page).click();
+  await page.getByRole('radio', { name: 'No' }).click();
+  await next(page).click();
+  await expect(h1(page)).toHaveText('Should it send you reminders or notifications?');
+  await expect.poll(() => mock.named('draft-save').length).toBe(3);
+  const last = mock.named('draft-save').at(-1)!.body.answers as Record<string, unknown>;
+  expect(last.remembers).toBe('no');
+  expect(last).not.toHaveProperty('remembers_what');
+});
+
+test('start is counted only for a fresh questionnaire', async ({ page }) => {
+  const mock = await mockBackend(page);
+  await page.goto('/#q-purpose');
+  await page.getByRole('textbox').fill('Something');
+  await next(page).click();
+  await page.goto('/#home');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(page).toHaveURL(/#q-users$/);
+  await page.waitForTimeout(100);
+  expect(mock.named('track').map((c) => c.body.kind)).not.toContain('start');
+});
+
+test('the remove key explains itself on a tap', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#refs');
+  await page.getByLabel('Link', { exact: true }).fill('example.com');
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await page.getByRole('button', { name: 'Remove link 1' }).click();
+  await expect(page.getByText('Hold to remove')).toBeVisible();
+  await expect(page.getByText('example.com', { exact: true })).toBeVisible();
+});

@@ -4,6 +4,7 @@ import { useRoute, go, canonicalHash, hrefOf, type Route } from './router.ts';
 import { useFlow } from './state.ts';
 import { api } from './api.ts';
 import { syncWhenOnline } from './sync.ts';
+import { isFresh } from './flow.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
 import { Placeholder } from './screens/Placeholder.tsx';
 import { Home } from './screens/Home.tsx';
@@ -40,11 +41,12 @@ export function App() {
     if (fix) location.replace(fix);
   }, [route]);
 
-  // A widget app's link skips Home: remember where the client came from, count a start, open the first question.
+  // A widget app's link skips Home: remember where the client came from, count a start (a fresh questionnaire only),
+  // open the first question.
   useEffect(() => {
     if (route.name !== 'start') return;
     setSource(route.app);
-    api.track('start', route.app);
+    if (isFresh(useFlow.getState().answers)) api.track('start', route.app);
     go({ name: 'q', id: FIRST_QUESTION }, { replace: true });
   }, [route, setSource]);
 

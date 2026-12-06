@@ -7,6 +7,8 @@ type Props = {
   ms?: number;
   /** Fires once per press, when the ring closes. Callers should then disable the button while the action runs. */
   onHold: () => void;
+  /** A press let go before the ring closed (a tap): the place to say "hold to …". */
+  onShortPress?: () => void;
   /** Turning this on cancels a hold in progress. */
   disabled?: boolean;
   className?: string;
@@ -24,16 +26,20 @@ const SLOP = 4;
  * touch (a scroll starting), becoming disabled or losing focus resets it. Works with a finger, a mouse, and with
  * Space or Enter held down.
  */
-export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }: Props) {
+export function HoldButton({ label, ms = 900, onHold, onShortPress, disabled, className = '' }: Props) {
   const [phase, setPhase] = useState<'idle' | 'holding' | 'done'>('idle');
   const active = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const viaPointer = useRef(false);
   const fired = useRef(false);
   const origin = useRef<{ x: number; y: number } | null>(null);
+  /** Where the finger is now (the release point when it lifts): the ghost click lands there. */
+  const lastPoint = useRef<{ x: number; y: number } | null>(null);
   const hintId = useId();
   const cb = useRef(onHold);
   cb.current = onHold;
+  const shortCb = useRef(onShortPress);
+  shortCb.current = onShortPress;
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => { if (disabled) stop(); }, [disabled]);
@@ -48,17 +54,22 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
       fired.current = true;
       setPhase('done');
       navigator.vibrate?.(12);
-      if (viaPointer.current) swallowGhostClick();
+      if (viaPointer.current) swallowGhostClick(600, lastPoint.current ?? undefined);
       cb.current();
     }, ms);
   };
-  const stop = () => {
+  const stop = (e?: unknown) => {
     if (!active.current) return;
+    const p = e as { type?: string; clientX?: unknown; clientY?: unknown } | undefined;
+    if (p?.type === 'pointerup' && typeof p.clientX === 'number' && typeof p.clientY === 'number') {
+      lastPoint.current = { x: p.clientX, y: p.clientY };
+    }
     active.current = false;
     origin.current = null;
     window.clearTimeout(timer.current);
     // the click that follows the finger lifting can come long after the ring closed: swallow it too
-    if (fired.current && viaPointer.current) swallowGhostClick();
+    if (fired.current && viaPointer.current) swallowGhostClick(600, lastPoint.current ?? undefined);
+    if (!fired.current && (p?.type === 'pointerup' || p?.type === 'keyup')) shortCb.current?.();
     fired.current = false;
     setPhase('idle');
   };
@@ -67,11 +78,13 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
     if (e.button !== 0) return;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic or already gone */ }
     origin.current = { x: e.clientX, y: e.clientY };
+    lastPoint.current = origin.current;
     start(true);
   };
   // With pointer capture the button keeps getting events after the finger leaves it, so check where it is.
   const onPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
     const o = origin.current;
+    if (active.current) lastPoint.current = { x: e.clientX, y: e.clientY };
     if (!active.current || !o || fired.current) return;
     const r = e.currentTarget.getBoundingClientRect();
     const off = e.clientX < r.left - SLOP || e.clientX > r.right + SLOP || e.clientY < r.top - SLOP || e.clientY > r.bottom + SLOP;
@@ -86,7 +99,7 @@ export function HoldButton({ label, ms = 900, onHold, disabled, className = '' }
   const onKeyUp = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!isHoldKey(e)) return;
     e.preventDefault();
-    stop();
+    stop(e);
   };
 
   return (

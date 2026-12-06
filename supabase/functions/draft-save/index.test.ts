@@ -169,14 +169,17 @@ Deno.test('answers.ref_links: valid links are saved; anything else is 400 and wr
   const links = [{ url: 'https://example.com/look', note: 'this colour' }];
   const { resumeToken } = await (await save(s.deps)(post({ ...base, answers: { a: 1, ref_links: links } }))).json();
   assertEquals((s.db.drafts[0].answers as Record<string, unknown>).ref_links, links);
-  const ok = { url: 'https://example.com', note: '' };
+  const ok = { url: 'https://example.com/', note: '' };
   for (const bad of [
-    'https://example.com',
+    'https://example.com/',
+    [{ url: 'https:////evil.com', note: '' }],
+    [{ url: 'https:evil.com', note: '' }],
+    [{ url: 'https://example.com', note: '' }], // not the normalised form (https://example.com/)
     [{ url: 'http://example.com', note: '' }],
     [{ url: 'javascript:alert(1)', note: '' }],
     [{ url: 'https://example.com/' + 'x'.repeat(481), note: '' }],
-    [{ url: 'https://example.com', note: 'n'.repeat(301) }],
-    [{ url: 'https://example.com' }],
+    [{ url: 'https://example.com/', note: 'n'.repeat(301) }],
+    [{ url: 'https://example.com/' }],
     Array(11).fill(ok),
   ]) {
     const res = await save(s.deps)(post({ ...base, resumeToken, answers: { a: 2, ref_links: bad } }));

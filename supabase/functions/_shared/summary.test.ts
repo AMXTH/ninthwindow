@@ -18,4 +18,5 @@ Deno.test('copy matches packages/shared questions.ts', () => {
     sharedQ.QUESTIONS.map((q) => ({ ...q, showIf: q.showIf?.toString() })),
   );
   assertEquals(copyQ.visibleQuestions.toString(), sharedQ.visibleQuestions.toString());
+  assertEquals(copyQ.visibleAnswers.toString(), sharedQ.visibleAnswers.toString());
 });

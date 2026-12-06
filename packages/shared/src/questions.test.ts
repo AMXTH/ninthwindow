@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { QUESTIONS, visibleQuestions } from './questions.ts';
+import { QUESTIONS, visibleAnswers, visibleQuestions } from './questions.ts';
 
 test('branching hides follow-ups until their trigger', () => {
   expect(visibleQuestions({}).map(q => q.id)).not.toContain('data_sync_detail');
@@ -12,4 +12,11 @@ test('ids are unique and choice kinds have options', () => {
   for (const q of QUESTIONS) {
     if (q.kind === 'choice' || q.kind === 'multi') expect(q.options?.length).toBeGreaterThan(1);
   }
+});
+test('visibleAnswers drops answers to questions the other answers hide, and keeps non-question keys', () => {
+  const a = { purpose: 'Plants', remembers: 'no', remembers_what: 'old', devices: 'More than one device',
+    data_sync_detail: 'old too', ref_links: [{ url: 'https://example.com/', note: '' }] };
+  expect(visibleAnswers(a)).toEqual({ purpose: 'Plants', remembers: 'no', ref_links: a.ref_links });
+  const yes = { ...a, remembers: 'yes' };
+  expect(visibleAnswers(yes)).toEqual(yes);
 });

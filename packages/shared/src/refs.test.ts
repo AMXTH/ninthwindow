@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { validRefLink, validRefLinks } from './refs.ts';
+import { normaliseRefUrl, validRefLink, validRefLinks } from './refs.ts';
 
 const ok = { url: 'https://example.com/look', note: 'this colour' };
 
@@ -27,4 +27,20 @@ test('refuses anything else', () => {
   expect(validRefLinks(Array(11).fill(ok))).toBe(false);
   expect(validRefLinks(ok)).toBe(false);
   expect(validRefLinks([ok, { url: 'ftp://x.co', note: '' }])).toBe(false);
+});
+
+test('only the normalised https://host/... form is valid; normaliseRefUrl produces it', () => {
+  expect(validRefLink({ url: 'https://example.com', note: '' })).toBe(false); // href is https://example.com/
+  expect(validRefLink({ url: 'https://example.com/', note: '' })).toBe(true);
+  expect(validRefLink({ url: 'https:////evil.com', note: '' })).toBe(false);
+  expect(validRefLink({ url: 'https:evil.com', note: '' })).toBe(false);
+  expect(validRefLink({ url: 'HTTPS://Example.com/A', note: '' })).toBe(false);
+  expect(normaliseRefUrl('example.com/look')).toBe('https://example.com/look');
+  expect(normaliseRefUrl('  https://Example.com ')).toBe('https://example.com/');
+  expect(normaliseRefUrl('https:////evil.com')).toBe('https://evil.com/');
+  expect(normaliseRefUrl('https:evil.com')).toBe('https://evil.com/');
+  expect(normaliseRefUrl('http://example.com')).toBeNull();
+  expect(normaliseRefUrl('javascript:alert(1)')).toBeNull();
+  expect(normaliseRefUrl('https://localhost/')).toBeNull();
+  expect(normaliseRefUrl('')).toBeNull();
 });

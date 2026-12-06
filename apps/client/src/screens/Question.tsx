@@ -3,7 +3,7 @@ import { QUESTIONS } from '@ninthwindow/shared';
 import { go } from '../router.ts';
 import { useFlow } from '../state.ts';
 import { syncDraft } from '../sync.ts';
-import { nextQuestionId, prevQuestionId, stepOf } from '../flow.ts';
+import { isShown, nextQuestionId, pickUpRoute, prevQuestionId, stepOf } from '../flow.ts';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Card } from '../ui/Card.tsx';
@@ -47,6 +47,12 @@ export function Question({ id }: { id: string }) {
     return () => { removeEventListener('pagehide', flush); flush(); };
   }, [id]);
 
+  // a question these answers hide (an old link, or a branch turned off) is not the place to be
+  useEffect(() => {
+    const a = useFlow.getState().answers;
+    if (!isShown(id, a)) go(pickUpRoute(a), { replace: true });
+  }, [id]);
+
   const onType = (v: string) => {
     setText(v);
     pending.current = v;
@@ -79,7 +85,7 @@ export function Question({ id }: { id: string }) {
 
   return (
     <section className="nw-screen nw-question">
-      <StepBar step={step} total={total} onBack={onBack} text={`Question ${step} of ${total}`} />
+      <StepBar step={step} total={total} onBack={onBack} text={`Step ${step} of ${total}`} />
       <div className="nw-question__head">
         <h1 id={h1Id} tabIndex={-1}>{q.prompt}</h1>
         {q.help && <p id={helpId} className="nw-body nw-question__help">{q.help}</p>}

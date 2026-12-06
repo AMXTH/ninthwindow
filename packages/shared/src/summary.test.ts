@@ -11,3 +11,7 @@ test('skips blank answers, joins multi answers, follows question order', () => {
   expect(cards.map(c => c.key)).toEqual(['look', 'must_haves']);
   expect(cards[1]!.text).toBe('a, b');
 });
+test('answers to hidden questions never become cards', () => {
+  const cards = cardsFromAnswers({ purpose: 'Plants', remembers: 'no', remembers_what: 'stale', devices: 'Just this phone' });
+  expect(cards.map(c => c.key)).toEqual(['purpose', 'remembers']);
+});

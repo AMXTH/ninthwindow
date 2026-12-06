@@ -23,7 +23,7 @@ export function Key({ tone = 'light', onPress, act = 'down', label, down, classN
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     rest.onPointerDown?.(e);
     if (act !== 'down' || !onPress || disabled || e.button !== 0) return;
-    swallowGhostClick();
+    swallowGhostClick(600, { x: e.clientX, y: e.clientY });
     onPress();
   };
   const onClick = (e: MouseEvent<HTMLButtonElement>) => {

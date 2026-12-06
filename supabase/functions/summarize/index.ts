@@ -3,7 +3,8 @@ import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { callClaude } from '../_shared/claude.ts';
-import { QUESTIONS } from '../_shared/questions.ts';
+import { QUESTIONS, visibleQuestions } from '../_shared/questions.ts';
+import type { Answers } from '../_shared/types.ts';
 import { cardsFromAnswers, type SummaryCard } from '../_shared/summary.ts';
 
 const MAX_ROUNDS = 3;
@@ -65,12 +66,13 @@ export function scrub(s: string, max = MAX_ANSWER): string {
     .slice(0, max);
 }
 
-/** Known question ids only, string / string[] values only (anything else is skipped), each passed through `clean`. */
+/** Questions these answers show only (an answer to a hidden branch is dropped), string / string[] values only
+ * (anything else is skipped), each passed through `clean`. */
 function normAnswers(raw: unknown, clean: (s: string) => string = (s) => s): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const a = raw as Record<string, unknown>;
-  for (const q of QUESTIONS) {
+  for (const q of visibleQuestions(a as Answers)) {
     const v = a[q.id];
     if (typeof v === 'string') out[q.id] = clean(v);
     else if (Array.isArray(v)) {
