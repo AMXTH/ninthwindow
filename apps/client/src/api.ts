@@ -195,6 +195,8 @@ export type OrderView = {
   feeCents: number;
   holdCents: number;
   holdExpiresAt: string | null;
+  /** When the order was made (ISO): the brief is due 72 hours later. */
+  createdAt: string | null;
   summary: SummaryCard[];
   briefUrl?: string;
 };

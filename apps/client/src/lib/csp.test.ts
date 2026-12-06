@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { contentSecurityPolicy } from './csp.ts';
+
+const directives = (p: string) => Object.fromEntries(p.split('; ').map((d) => { const [k, ...v] = d.split(' '); return [k, v]; }));
+
+describe('contentSecurityPolicy', () => {
+  const prod = directives(contentSecurityPolicy({
+    VITE_FUNCTIONS_URL: 'https://abc.supabase.co/functions/v1', VITE_SUPABASE_URL: 'https://abc.supabase.co',
+  }, { dev: false }));
+
+  it('allows self, the functions and storage origins, Turnstile and Stripe, and nothing inline for scripts', () => {
+    expect(prod['default-src']).toEqual(["'self'"]);
+    expect(prod['script-src']).toEqual(["'self'", 'https://challenges.cloudflare.com', 'https://js.stripe.com']);
+    expect(prod['frame-src']).toEqual(['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://hooks.stripe.com']);
+    expect(prod['connect-src']).toEqual(["'self'", 'https://abc.supabase.co', 'https://api.stripe.com']);
+    expect(prod['img-src']).toEqual(["'self'", 'data:', 'blob:', 'https://abc.supabase.co']);
+    expect(prod['font-src']).toEqual(["'self'"]);
+    expect(prod['object-src']).toEqual(["'none'"]);
+    expect(prod['base-uri']).toEqual(["'self'"]);
+    expect(JSON.stringify(prod)).not.toContain('unsafe-eval');
+    expect(prod['script-src']).not.toContain("'unsafe-inline'");
+    expect(JSON.stringify(prod)).not.toContain('api.github.com');
+    expect(JSON.stringify(prod)).not.toContain('fonts.googleapis.com');
+  });
+
+  it('lists a functions host on another origin separately', () => {
+    const p = directives(contentSecurityPolicy({ VITE_FUNCTIONS_URL: 'https://fn.test/functions/v1', VITE_SUPABASE_URL: 'https://storage.test' }, { dev: false }));
+    expect(p['connect-src']).toEqual(["'self'", 'https://fn.test', 'https://storage.test', 'https://api.stripe.com']);
+  });
+
+  it('adds api.github.com only for the dev tools build', () => {
+    const p = directives(contentSecurityPolicy({ VITE_SUPABASE_URL: 'https://abc.supabase.co', VITE_DEVTOOLS: '1' }, { dev: false }));
+    expect(p['connect-src']).toContain('https://api.github.com');
+  });
+
+  it("the dev server gets the inline scripts and styles Vite's client needs", () => {
+    const p = directives(contentSecurityPolicy({}, { dev: true }));
+    expect(p['script-src']).toContain("'unsafe-inline'");
+    expect(p['style-src']).toContain("'unsafe-inline'");
+    expect(p['connect-src']).toContain('ws:');
+  });
+
+  it('refuses a value that is not a plain https origin rather than writing it into the policy', () => {
+    expect(() => contentSecurityPolicy({ VITE_SUPABASE_URL: "https://x.test; script-src 'unsafe-inline'" }, { dev: false })).toThrow();
+    expect(() => contentSecurityPolicy({ VITE_FUNCTIONS_URL: 'javascript:alert(1)' }, { dev: false })).toThrow();
+  });
+});

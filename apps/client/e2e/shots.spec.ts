@@ -6,7 +6,7 @@ import { mockBackend, seedFlow, TOKEN } from './mock.ts';
  * `SHOTS=1 npm run e2e -w apps/client -- shots`.
  */
 test.skip(!process.env.SHOTS, 'screenshots only on request (SHOTS=1)');
-test.use({ reducedMotion: 'reduce' });
+test.use({ reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
 
 const out = (name: string) => `../../docs/spec/shots/task11-${name}.png`;
 
@@ -102,3 +102,27 @@ test('Paid with the order link ready', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Open my order page' })).toBeVisible();
   await page.screenshot({ path: out12('paid') });
 });
+
+// ---------- Task 13: order page ----------
+const out13 = (name: string) => `../../docs/spec/shots/task13-${name}.png`;
+const ORDER = {
+  number: 1001, firstName: 'Maria', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
+  holdExpiresAt: '2026-12-11T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z',
+  summary: [{ key: 'purpose', title: "What it's for", text: 'Six screens: a shelf of plants, water reminders, a photo diary, and it works offline.', flagged: false, note: '' }],
+  briefUrl: 'https://storage.test/storage/v1/object/sign/briefs/orders/o1/brief.pdf?token=t',
+};
+for (const [name, over] of [
+  ['brief', {}],
+  ['building', { stage: 'building', paymentState: 'captured' }],
+  ['declined', { stage: 'declined', paymentState: 'released' }],
+  ['hold-failed', { paymentState: 'hold_failed' }],
+] as const) {
+  test(`Order: ${name}`, async ({ page }) => {
+    const mock = await mockBackend(page);
+    mock.on('order-view', () => ({ json: { ...ORDER, ...over } }));
+    await page.goto('/#order-order-token-abcdefghijklmnopqrstuvwxyz0123456');
+    await expect(page.locator('main h1')).not.toHaveText('Your order');
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: out13(name) });
+  });
+}

@@ -14,7 +14,7 @@ function cards(summary: unknown) {
 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
- * other orders. briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * other orders. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -22,7 +22,8 @@ export function makeHandler(deps: Deps) {
     if (o instanceof Response) return o;
     const body: Record<string, unknown> = {
       number: o.number, firstName: o.first_name ?? '', stage: o.stage, paymentState: o.payment_state, plan: o.plan,
-      feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, summary: cards(o.summary),
+      feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, createdAt: o.created_at ?? null,
+      summary: cards(o.summary),
     };
     if (o.brief_path) {
       // a storage hiccup must not hide the order: the page shows it without the download link

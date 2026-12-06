@@ -3,7 +3,7 @@ import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
 
-const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'summary'];
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -15,7 +15,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(Object.keys(body).sort(), [...KEYS].sort());
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
-    holdExpiresAt: '2026-12-10T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
+    holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;

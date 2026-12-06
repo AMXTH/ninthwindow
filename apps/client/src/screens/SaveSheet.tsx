@@ -4,6 +4,7 @@ import { useFlow } from '../state.ts';
 import { isOffline, syncDraft } from '../sync.ts';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
+import { Sheet } from '../ui/Sheet.tsx';
 
 /** Same rule as draft-save (EMAIL_RE): something@something.something, no spaces. */
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -19,7 +20,7 @@ function errorText(e: unknown): string {
 }
 
 /**
- * "Save for later": a sheet that rises from the bottom, asks for an email and saves the draft with it. The server
+ * "Save for later": a sheet (ui/Sheet.tsx) that asks for an email and saves the draft with it. The server
  * emails the resume link (at most 3 an hour per address). The resume token is never shown here.
  */
 export function SaveSheet({ onClose }: { onClose: () => void }) {
@@ -28,35 +29,11 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const sheet = useRef<HTMLDivElement>(null);
-  const titleId = useId();
+  const body = useRef<HTMLDivElement>(null);
+  const fieldId = useId();
   const errId = useId();
 
-  // focus moves into the sheet, Escape closes it, and focus returns to where it was
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    let before = document.activeElement as HTMLElement | null;
-    // after the press that opened the sheet has finished focusing its own key (which gets focus back on close)
-    const raf = requestAnimationFrame(() => {
-      if (document.activeElement && document.activeElement !== document.body) before = document.activeElement as HTMLElement;
-      input.current?.focus();
-    });
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return close.current();
-      if (e.key !== 'Tab' || !sheet.current) return;
-      // keep Tab inside the sheet
-      const items = [...sheet.current.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]')];
-      if (!items.length) return;
-      const first = items[0]!, last = items[items.length - 1]!;
-      const inside = sheet.current.contains(document.activeElement);
-      if (e.shiftKey && (document.activeElement === first || !inside)) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
-    };
-    addEventListener('keydown', onKey);
-    return () => { cancelAnimationFrame(raf); removeEventListener('keydown', onKey); before?.focus?.(); };
-  }, []);
-  useEffect(() => { if (sentTo) sheet.current?.querySelector<HTMLButtonElement>('[data-done]')?.focus(); }, [sentTo]);
+  useEffect(() => { if (sentTo) body.current?.querySelector<HTMLButtonElement>('[data-done]')?.focus(); }, [sentTo]);
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -79,11 +56,8 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    // closes on click, not pointerdown, so the tap's own click cannot land on the answer underneath
-    <div className="nw-sheet-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={sheet} className="nw-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <span className="nw-sheet__grip" aria-hidden="true" />
-        <h2 id={titleId}>Save for later</h2>
+    <Sheet title="Save for later" onClose={onClose}>
+      <div ref={body} style={{ display: 'contents' }}>
         {sentTo ? (
           <>
             <p className="nw-body" aria-live="polite">
@@ -95,10 +69,11 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
         ) : (
           <form className="nw-sheet__form" onSubmit={submit} noValidate>
             <p className="nw-body">We'll email you a link back to your answers.</p>
-            <label className="nw-label" htmlFor={`${titleId}-email`}>Email</label>
+            <label className="nw-label" htmlFor={fieldId}>Email</label>
             <input
               ref={input}
-              id={`${titleId}-email`}
+              id={fieldId}
+              data-autofocus
               className="nw-field"
               type="email"
               inputMode="email"
@@ -122,6 +97,6 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
           </form>
         )}
       </div>
-    </div>
+    </Sheet>
   );
 }

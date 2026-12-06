@@ -1,14 +1,27 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import { contentSecurityPolicy } from './src/lib/csp.ts';
 
-export default defineConfig({
+// VITE_* values live in the repo root's .env (see .env.example).
+const envDir = fileURLToPath(new URL('../..', import.meta.url));
+
+/** Writes the Content-Security-Policy meta (src/lib/csp.ts) into every page, from this build's env. */
+function csp(command: 'build' | 'serve', mode: string): Plugin {
+  const policy = contentSecurityPolicy(loadEnv(mode, envDir, 'VITE_'), { dev: command === 'serve' });
+  return {
+    name: 'nw-csp',
+    transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: policy }, injectTo: 'head-prepend' }],
+  };
+}
+
+export default defineConfig(({ command, mode }) => ({
   // GitHub Pages on the custom domain ninthwindow.app serves from the root.
   base: '/',
-  // VITE_* values live in the repo root's .env (see .env.example).
-  envDir: fileURLToPath(new URL('../..', import.meta.url)),
+  envDir,
   plugins: [
+    csp(command, mode),
     react(),
     VitePWA({
       registerType: 'autoUpdate',
@@ -38,4 +51,4 @@ export default defineConfig({
       },
     }),
   ],
-});
+}));

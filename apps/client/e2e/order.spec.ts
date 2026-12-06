@@ -1,0 +1,286 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mockBackend } from './mock.ts';
+
+test.use({ timezoneId: 'UTC', locale: 'en-US' });
+
+const ORDER_TOKEN = 'order-token-abcdefghijklmnopqrstuvwxyz0123456';
+const BRIEF_URL = 'https://storage.test/storage/v1/object/sign/briefs/orders/o1/brief.pdf?token=first';
+const VIEW = {
+  number: 1001, firstName: 'Maria', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
+  // Friday
+  holdExpiresAt: '2026-12-11T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z',
+  summary: [{ key: 'purpose', title: "What it's for", text: 'A plant-care tracker that reminds me when each houseplant needs water.', flagged: false, note: '' }],
+  briefUrl: BRIEF_URL,
+};
+type View = typeof VIEW | Record<string, unknown>;
+
+const h1 = (page: Page) => page.locator('main h1');
+const belt = (page: Page) => page.getByRole('img', { name: /^Order progress/ });
+const approveKey = (page: Page) => page.getByRole('button', { name: 'Hold to approve' });
+
+/** The order page with order-view answering `view()` (re-read on every call). */
+async function openOrder(page: Page, view: () => View | { status: number; json: unknown } | 'abort') {
+  const mock = await mockBackend(page);
+  mock.on('order-view', () => {
+    const v = view();
+    if (v === 'abort') return 'abort';
+    return 'status' in v && typeof v.status === 'number' && 'json' in v ? v as { status: number; json: unknown } : { json: v };
+  });
+  await page.goto(`/#order-${ORDER_TOKEN}`);
+  return mock;
+}
+
+/** The signed brief URL, opened in a new tab (page.route does not reach other tabs). */
+async function serveBrief(page: Page) {
+  await page.context().route('https://storage.test/storage/v1/object/sign/briefs/**', (r) =>
+    r.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 brief' }));
+}
+
+async function hold(page: Page, name = 'Hold to approve') {
+  await page.getByRole('button', { name }).hover();
+  await page.mouse.down();
+  await page.waitForTimeout(1100);
+  await page.mouse.up();
+}
+
+test('submitted: the brief is being written, due 72 hours after the order', async ({ page }) => {
+  const mock = await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'held', briefUrl: undefined }));
+  await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
+  await expect(page.getByText('Your brief is being written — by Wednesday, Dec 9')).toBeVisible();
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Submitted, step 1 of 5');
+  await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+  expect(mock.named('order-view')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+  // never the email or the token on the page, and the token is never stored
+  const text = await page.locator('body').innerText();
+  expect(text).not.toContain(ORDER_TOKEN);
+  expect(text).not.toContain('@');
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+  expect(stored).not.toContain(ORDER_TOKEN);
+});
+
+test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js is not loaded', async ({ page }) => {
+  await serveBrief(page);
+  const mock = await openOrder(page, () => VIEW);
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Brief, step 2 of 5');
+  const read = page.getByRole('link', { name: 'Read the brief' });
+  await expect(read).toHaveAttribute('href', BRIEF_URL);
+  await expect(read).toHaveAttribute('target', '_blank');
+  await expect(read).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(page.getByTestId('money')).toContainText('Paid today$15');
+  await expect(page.getByTestId('money')).toContainText('Held on card$84');
+  await expect(page.getByTestId('money')).toContainText('Hold endsFri');
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
+  await expect(approveKey(page)).toBeVisible();
+  await expect(page.getByText('Approving charges the $84 hold and starts the build.')).toBeVisible();
+  const popup = page.waitForEvent('popup');
+  await read.click();
+  expect((await popup).url()).toBe(BRIEF_URL);
+  expect(mock.stripeLoads()).toBe(0);
+});
+
+test('Hold to approve calls order-approve once and the belt moves to Building', async ({ page }) => {
+  let view: View = VIEW;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-approve', () => {
+    view = { ...VIEW, stage: 'approved', paymentState: 'captured' };
+    return { json: { stage: 'approved', paymentState: 'captured' } };
+  });
+  await expect(approveKey(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Hold to approve' }).click(); // a tap is not a hold
+  expect(mock.named('order-approve')).toHaveLength(0);
+  await hold(page);
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Building, step 3 of 5');
+  await expect(page.getByText("We're building your app.")).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  expect(mock.named('order-approve')).toHaveLength(1);
+  expect(mock.named('order-approve')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+});
+
+test('402: the card could not be charged; the stage stays at Brief', async ({ page }) => {
+  const mock = await openOrder(page, () => VIEW);
+  mock.on('order-approve', () => ({ status: 402, json: { error: 'capture_failed' } }));
+  await hold(page);
+  await expect(page.getByText("Your card couldn't be charged — confirm your card")).toBeVisible();
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Brief, step 2 of 5');
+  await expect(approveKey(page)).toBeEnabled();
+  expect(mock.named('order-approve')).toHaveLength(1);
+});
+
+test('503 capture_pending: "confirming your payment", then a 5 s poll settles it', async ({ page }) => {
+  await page.clock.install();
+  let view: View = VIEW;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-approve', () => {
+    view = { ...VIEW, paymentState: 'capturing' };
+    return { status: 503, json: { error: 'capture_pending' } };
+  });
+  await expect(approveKey(page)).toBeVisible();
+  await approveKey(page).hover();
+  await page.mouse.down();
+  await page.clock.runFor(1000);
+  await page.mouse.up();
+  await expect(page.getByText("We're confirming your payment — check back in a minute")).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  const before = mock.named('order-view').length;
+  view = { ...VIEW, stage: 'approved', paymentState: 'captured' };
+  await page.clock.runFor(5_000);
+  await expect.poll(() => mock.named('order-view').length).toBeGreaterThan(before);
+  await expect(page.getByText("We're building your app.")).toBeVisible();
+});
+
+test('Decline asks first; Escape keeps it; Decline releases the hold and the brief is kept', async ({ page }) => {
+  let view: View = VIEW;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-decline', () => {
+    view = { ...VIEW, stage: 'declined', paymentState: 'released' };
+    return { json: { stage: 'declined', paymentState: 'released' } };
+  });
+  await page.getByRole('button', { name: 'Decline' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Decline this brief?' });
+  await expect(sheet).toContainText('Your card hold is released and you keep the brief.');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole('button', { name: 'Decline' }).click();
+  await sheet.getByRole('button', { name: 'Keep it' }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(mock.named('order-decline')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Decline' }).click();
+  await sheet.getByRole('button', { name: 'Decline' }).click();
+  await expect(page.getByText('You keep your brief. Thanks for trying NinthWindow.')).toBeVisible();
+  expect(mock.named('order-decline')).toHaveLength(1);
+  expect(mock.named('order-decline')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+  await expect(approveKey(page)).toHaveCount(0);
+});
+
+test('declined: the brief is kept, a quiet belt, no approve', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'declined', paymentState: 'released' }));
+  await expect(page.getByText('You keep your brief. Thanks for trying NinthWindow.')).toBeVisible();
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: declined after the brief');
+  await expect(belt(page)).toHaveAttribute('data-quiet', 'true');
+  await expect(page.getByRole('link', { name: 'Read the brief' })).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+});
+
+test('approved and later: we are building your app', async ({ page }) => {
+  for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4'], ['delivered', 'Delivered, step 5']]) {
+    await openOrder(page, () => ({ ...VIEW, stage, paymentState: 'captured' }));
+    await page.reload(); // the same link: a hash change alone would not load it again
+    await expect(page.getByText("We're building your app.")).toBeVisible();
+    await expect(belt(page)).toHaveAttribute('aria-label', `Order progress: ${light} of 5`);
+    await expect(approveKey(page)).toHaveCount(0);
+  }
+});
+
+test('hold_failed: Confirm your card runs hold-confirm, Stripe.js confirmCardPayment, then polls straight away', async ({ page }) => {
+  let view: View = { ...VIEW, paymentState: 'hold_failed' };
+  const mock = await openOrder(page, () => view);
+  mock.on('hold-confirm', () => {
+    view = { ...VIEW, paymentState: 'held' };
+    return { json: { clientSecret: 'pi_hold_1_secret_abc', paymentMethod: 'pm_1' } };
+  });
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  expect(mock.stripeLoads()).toBe(0);
+  const views = mock.named('order-view').length;
+  await page.getByRole('button', { name: 'Confirm your card' }).click();
+  await expect(approveKey(page)).toBeVisible();
+  expect(mock.named('hold-confirm')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+  expect(mock.stripeLoads()).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { __stripeCalls: unknown[] }).__stripeCalls)).toEqual([
+    { key: 'pk_test_e2e', clientSecret: 'pi_hold_1_secret_abc', data: { payment_method: 'pm_1' } },
+  ]);
+  expect(mock.named('order-view').length).toBe(views + 1);
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toHaveCount(0);
+  expect(await mock.cspViolations()).toEqual([]); // Stripe.js and the functions host are allowed
+});
+
+test('hold_failed: a card Stripe refuses says so and keeps Confirm your card', async ({ page }) => {
+  const mock = await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_failed' }));
+  mock.on('hold-confirm', () => ({ json: { clientSecret: 'pi_hold_1_secret_abc', paymentMethod: null } }));
+  await page.addInitScript(() => { (window as unknown as { __stripeResult: unknown }).__stripeResult = { error: { message: 'Your card was declined.' } }; });
+  await page.reload();
+  await page.getByRole('button', { name: 'Confirm your card' }).click();
+  await expect(page.getByText('Your card was declined.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toBeEnabled();
+  expect(await page.evaluate(() => (window as unknown as { __stripeCalls: { data: unknown }[] }).__stripeCalls[0]!.data)).toBeUndefined();
+});
+
+test('hold_expired: an honest card and no approve', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_expired' }));
+  await expect(page.getByText("Your card hold expired — we'll be in touch to set it up again.")).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+});
+
+test("a 404 token: This link isn't valid.", async ({ page }) => {
+  await openOrder(page, () => ({ status: 404, json: { error: 'not_found' } }));
+  await expect(page.getByText("This link isn't valid.")).toBeVisible();
+  await expect(belt(page)).toHaveCount(0);
+});
+
+test('429: a gentle retry', async ({ page }) => {
+  let limited = true;
+  await openOrder(page, () => (limited ? { status: 429, json: { error: 'rate_limited' } } : VIEW));
+  await expect(page.getByText('Lots of checks on this order just now. Wait a minute, then try again.')).toBeVisible();
+  limited = false;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(h1(page)).toHaveText('Your brief is ready');
+});
+
+test('offline: the last view stays, with a note', async ({ page }) => {
+  let offline = false;
+  await openOrder(page, () => (offline ? 'abort' : VIEW));
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  offline = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText(/You're offline/)).toBeVisible();
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  await expect(approveKey(page)).toBeVisible();
+});
+
+test('polls every 60 s while visible, not while hidden, and at once when visible again', async ({ page }) => {
+  await page.clock.install();
+  const mock = await openOrder(page, () => VIEW);
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  const n = () => mock.named('order-view').length;
+  expect(n()).toBe(1);
+  await page.clock.runFor(60_000);
+  await expect.poll(n).toBe(2);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(180_000);
+  expect(n()).toBe(2);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(n).toBe(3);
+});
+
+test('Read the brief fetches a fresh link when the one on the page is over 8 minutes old', async ({ page }) => {
+  await page.clock.install();
+  await serveBrief(page);
+  let view: View | 'abort' = VIEW;
+  await openOrder(page, () => view);
+  await expect(page.getByRole('link', { name: 'Read the brief' })).toHaveAttribute('href', BRIEF_URL);
+  view = 'abort'; // polls fail, so the link on the page grows old
+  await page.clock.runFor(9 * 60_000);
+  const fresh = BRIEF_URL.replace('first', 'fresh');
+  view = { ...VIEW, briefUrl: fresh };
+  const popup = page.waitForEvent('popup');
+  await page.getByRole('link', { name: 'Read the brief' }).click();
+  expect((await popup).url()).toBe(fresh);
+});
+
+for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
+  test(`no sideways scroll at ${size.width}×${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await openOrder(page, () => VIEW);
+    await expect(approveKey(page)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}

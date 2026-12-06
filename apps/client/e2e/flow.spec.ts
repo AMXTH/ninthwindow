@@ -150,6 +150,7 @@ test('References: photos upload through signed URLs and a hold really removes on
   await expect(thumbs).toHaveCount(2);
   expect(mock.puts).toHaveLength(2);
   expect(mock.puts.every((p) => p.contentType === 'image/jpeg' && p.size > 0)).toBe(true);
+  expect(await mock.cspViolations()).toEqual([]); // Turnstile, the functions host, the upload PUT and blob thumbnails
   // no draft yet: it was created first so the upload had a token
   expect(mock.calls.map((c) => c.name).filter((n) => n !== 'track').slice(0, 2)).toEqual(['draft-save', 'upload-url']);
   expect(mock.named('upload-url')[0]!.body).toMatchObject({ resumeToken: TOKEN, count: 2 });

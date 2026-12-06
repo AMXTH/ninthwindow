@@ -6,7 +6,6 @@ import { api } from './api.ts';
 import { syncWhenOnline } from './sync.ts';
 import { isFresh } from './flow.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
-import { Placeholder } from './screens/Placeholder.tsx';
 import { Home } from './screens/Home.tsx';
 import { Question } from './screens/Question.tsx';
 import { References } from './screens/References.tsx';
@@ -15,6 +14,7 @@ import { SyncBanner } from './screens/SyncBanner.tsx';
 import { Summary } from './screens/Summary.tsx';
 import { Plan } from './screens/Plan.tsx';
 import { Paid } from './screens/Paid.tsx';
+import { Order } from './screens/Order.tsx';
 
 const FIRST_QUESTION = QUESTIONS[0]!.id;
 
@@ -27,7 +27,7 @@ function Screen({ route }: { route: Route }) {
     case 'plan': return <Plan />;
     // one instance across #paid-<id> → #paid (the id leaves the address once the link arrives)
     case 'paid': return <Paid sessionId={route.sessionId} />;
-    case 'order': return <Placeholder title="Your order" />;
+    case 'order': return <Order key={route.token} token={route.token} />;
     case 'resume': return <Resume key={route.token} token={route.token} />;
     case 'start': return null; // redirected below
   }

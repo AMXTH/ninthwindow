@@ -43,6 +43,21 @@ window.turnstile = {
 };`;
 
 /**
+ * Replaces Stripe.js (js.stripe.com/v3) with a stub. `confirmCardPayment` records its arguments in
+ * `window.__stripeCalls` and answers with `window.__stripeResult` (a held PaymentIntent unless a test sets an error).
+ */
+const STRIPE_STUB = `
+window.__stripeCalls = [];
+window.Stripe = function (key) {
+  return {
+    confirmCardPayment(clientSecret, data) {
+      window.__stripeCalls.push({ key, clientSecret, data });
+      return Promise.resolve(window.__stripeResult || { paymentIntent: { id: 'pi_hold_1', status: 'requires_capture' } });
+    },
+  };
+};`;
+
+/**
  * Mocks every edge function and the storage upload host. Defaults behave like a healthy backend; override one
  * function with `mock.on(name, handler)`. `mock.calls` records each call in order (Turnstile tokens included).
  */
@@ -66,6 +81,19 @@ export async function mockBackend(page: Page) {
 
   await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', (r) =>
     r.fulfill({ contentType: 'text/javascript', body: TURNSTILE_STUB }));
+
+  // the built site carries a Content-Security-Policy meta: record anything it blocks
+  await page.addInitScript(() => {
+    const w = window as unknown as { __csp: string[] };
+    w.__csp = [];
+    document.addEventListener('securitypolicyviolation', (e) => w.__csp.push(`${e.effectiveDirective} ${e.blockedURI}`));
+  });
+
+  let stripeLoads = 0;
+  await page.route('https://js.stripe.com/v3*', (r) => {
+    stripeLoads++;
+    return r.fulfill({ contentType: 'text/javascript', body: STRIPE_STUB });
+  });
 
   await page.route(`${FUNCTIONS}/**`, async (route: Route) => {
     const req = route.request();
@@ -93,6 +121,10 @@ export async function mockBackend(page: Page) {
   return {
     calls,
     puts,
+    /** What the page's Content-Security-Policy blocked so far (directive and URL). */
+    cspViolations: () => page.evaluate(() => (window as unknown as { __csp?: string[] }).__csp ?? []),
+    /** How many times the page fetched Stripe.js. */
+    stripeLoads: () => stripeLoads,
     on(name: string, h: Handler) { handlers[name] = h; },
     named: (name: string) => calls.filter((c) => c.name === name),
   };

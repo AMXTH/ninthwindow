@@ -18,11 +18,15 @@ export function beltIndex(stage: Stage | (string & {})): number {
 /**
  * The factory line from the approved order-page mockup (docs/spec/mockups/mock.html, screen 2), drawn in ink,
  * with five stage lights. Lights up to the current stage glow mint; the wire up to it is ink.
+ * A declined order is a quiet belt: the line stops at Brief, its lights go out to a dark ink (no glow, no pulse),
+ * the rest of the line is dashed and faded, and the label reads Declined.
  */
 export function Belt({ stage }: { stage: Stage | (string & {}) }) {
   const now = beltIndex(stage);
+  const quiet = stage === 'declined';
+  const label = quiet ? 'Order progress: declined after the brief' : `Order progress: ${BELT_STAGES[now]}, step ${now + 1} of 5`;
   return (
-    <div className="nw-card nw-belt" role="img" aria-label={`Order progress: ${BELT_STAGES[now]}, step ${now + 1} of 5`}>
+    <div className="nw-card nw-belt" role="img" aria-label={label} data-quiet={quiet || undefined}>
       <svg className="nw-belt__art" viewBox="0 0 320 170" aria-hidden="true">
         {/* factory */}
         <path className="ink" d="M18 118V62l34 20V62l34 20V48h40v70" />
@@ -59,7 +63,7 @@ export function Belt({ stage }: { stage: Stage | (string & {}) }) {
         ))}
       </div>
       <div className="nw-belt__labels" aria-hidden="true">
-        {BELT_STAGES.map((s, i) => (i === now ? <b key={s}>{s}</b> : <span key={s}>{s}</span>))}
+        {BELT_STAGES.map((s, i) => (i === now ? <b key={s}>{quiet ? 'Declined' : s}</b> : <span key={s}>{s}</span>))}
       </div>
     </div>
   );

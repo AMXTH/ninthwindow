@@ -33,6 +33,8 @@ export default defineConfig({
       VITE_FUNCTIONS_URL: 'https://fn.test/functions/v1',
       VITE_SUPABASE_ANON_KEY: 'e2e-anon-key',
       VITE_TURNSTILE_SITE_KEY: 'e2e-site-key',
+      VITE_STRIPE_PUBLISHABLE_KEY: 'pk_test_e2e',
+      VITE_SUPABASE_URL: 'https://storage.test',
       VITE_DEVTOOLS: '',
     },
   },

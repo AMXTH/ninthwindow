@@ -50,7 +50,7 @@ export async function seedOrder(db: ReturnType<typeof createFakeDb>, over: Parti
     payment_state: 'held', stripe_customer: 'cus_1', stripe_payment_method: 'pm_1', fee_intent: 'pi_fee_1',
     hold_intent: 'pi_hold_1', hold_expires_at: '2026-12-10T10:00:00.000Z', stripe_session_id: 'cs_1', draft_id: null,
     source: null, summary: { cards: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }], answersHash: 'h' },
-    uploads: [], brief_path: null, ...over,
+    uploads: [], brief_path: null, created_at: T0.toISOString(), ...over,
   };
   db.orders.push(o);
   return o;
