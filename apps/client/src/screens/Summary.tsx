@@ -51,6 +51,11 @@ export function Summary() {
   const [phase, setPhase] = useState<Phase>(current ? 'ready' : 'loading');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  /** True while a rewrite runs: summary saves wait (one save follows the merge), so none can land between the
+   * rewrite's save and its answer, or after it with stale cards. */
+  const rewriting = useRef(false);
+  /** A save was skipped while the rewrite ran. */
+  const skipped = useRef(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
@@ -132,16 +137,19 @@ export function Summary() {
   const fallback = !!summary?.fallback;
 
   const rewrite = async () => {
-    if (busy || !flagged || roundsLeft <= 0) return;
+    if (busy || rewriting.current || !flagged || roundsLeft <= 0) return;
+    rewriting.current = true;
     setBusy(true);
     setMsg(null);
+    // only the cards flagged now are rewritten; anything the client changes meanwhile is kept
+    const sent = new Set((useFlow.getState().summary?.cards ?? []).filter((c) => c.flagged).map((c) => c.key));
+    let merged = false;
     try {
       // summarize rewrites the STORED summary's flagged cards with their notes: store this phone's first
       const saved = await syncDraft({ summary: true });
       if (!saved.ok) return setMsg(rewriteError(saved.error));
       const token = useFlow.getState().resumeToken;
       if (!token) return setMsg(rewriteError(new ApiError(0, 'network')));
-      const before = useFlow.getState().summary?.cards ?? [];
       let r;
       try {
         r = await api.summarize(token, 'rewrite');
@@ -154,13 +162,24 @@ export function Summary() {
       useFlow.getState().setRoundsLeft(r.roundsLeft);
       // a fallback answer means nothing was rewritten (and no round was used): keep the cards, flags and notes
       if (r.fallback) return setMsg(rewriteError(new ApiError(500, 'not_rewritten')));
-      const was = new Map(before.map((c) => [c.key, c]));
-      const changed = r.cards.filter((c) => was.get(c.key)?.flagged && !c.flagged).map((c) => c.key);
-      update((s) => ({ ...s, cards: r.cards }));
+      const back = new Map(r.cards.map((c) => [c.key, c]));
+      const changed = [...sent].filter((k) => back.has(k) && !back.get(k)!.flagged);
+      // the server's card for each key that was sent flagged; this phone's card for every other key
+      update((s) => ({ ...s, cards: s.cards.map((c) => (sent.has(c.key) && back.has(c.key) ? back.get(c.key)! : c)) }));
       setFresh(new Set(changed));
+      merged = true;
     } finally {
+      rewriting.current = false;
       setBusy(false);
+      // one save of the merged cards (flags or notes added during the rewrite go with it), or of a skipped save
+      if (merged || skipped.current) void syncDraft({ summary: true });
+      skipped.current = false;
     }
+  };
+  /** Saves this phone's cards, unless a rewrite is running (its merge saves once when it ends). */
+  const saveCards = () => {
+    if (rewriting.current) skipped.current = true;
+    else void syncDraft({ summary: true });
   };
 
   const onContinue = () => {
@@ -169,7 +188,7 @@ export function Summary() {
     go({ name: 'plan' });
   };
   const openSave = () => {
-    void syncDraft({ summary: true }); // queued ahead of the sheet's save, so the resumed draft has these cards
+    saveCards(); // queued ahead of the sheet's save, so the resumed draft has these cards
     setSaving(true);
   };
 
@@ -222,7 +241,7 @@ export function Summary() {
         {cards.map((c) => (
           <SummaryCardView key={c.key} card={c} ticked={ticked.has(c.key)} fresh={fresh.has(c.key)} editable={fallback}
             onTick={() => tick(c.key)} onFlag={() => flag(c.key)} onText={(text) => patchCard(c.key, { text })}
-            onNote={(note) => patchCard(c.key, { note })} onBlurEdit={() => void syncDraft({ summary: true })}
+            onNote={(note) => patchCard(c.key, { note })} onBlurEdit={saveCards}
             noteRef={(el) => { if (el) noteRefs.current.set(c.key, el); else noteRefs.current.delete(c.key); }} />
         ))}
       </ul>

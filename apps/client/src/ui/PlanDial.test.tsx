@@ -15,18 +15,19 @@ function Harness({ start }: { start: PlanId }) {
   const [plan, setPlan] = useState<PlanId>(start);
   return <PlanDial value={plan} onChange={(p) => { changes.push(p); setPlan(p); }} />;
 }
+let mounts = 0;
 function mount(start: PlanId = 'starter'): HTMLElement {
-  act(() => root.render(<Harness start={start} />));
+  act(() => root.render(<Harness key={++mounts} start={start} />));
   return host.querySelector<HTMLElement>('[role="slider"]')!;
 }
 const now = (el: HTMLElement) => el.getAttribute('aria-valuenow');
 const key = (el: HTMLElement, k: string) => act(() => { el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: k })); });
 /** A pointer event at an angle around the knob's centre (0° = straight up, clockwise), `r` px out. */
-const at = (el: HTMLElement, type: string, deg: number, r = 60) => act(() => {
+const at = (el: HTMLElement, type: string, deg: number, r = 60, pointerId = 1) => act(() => {
   const b = el.getBoundingClientRect();
   const a = (deg * Math.PI) / 180;
   el.dispatchEvent(new PointerEvent(type, {
-    bubbles: true, pointerId: 1, isPrimary: true, button: 0,
+    bubbles: true, pointerId, isPrimary: pointerId === 1, button: 0,
     clientX: b.left + b.width / 2 + r * Math.sin(a), clientY: b.top + b.height / 2 - r * Math.cos(a),
   }));
 });
@@ -90,6 +91,55 @@ describe('PlanDial', () => {
     at(knob, 'pointermove', -60); // let go: moving no longer turns it
     expect(now(d)).toBe('2');
     expect(changes).toEqual(['two_weeks', 'thirty_days']);
+  });
+
+  it('PageUp and PageDown step one detent', () => {
+    const d = mount();
+    key(d, 'PageUp');
+    expect(now(d)).toBe('1');
+    key(d, 'PageUp');
+    key(d, 'PageUp');
+    expect(now(d)).toBe('2');
+    key(d, 'PageDown');
+    expect(now(d)).toBe('1');
+  });
+
+  it('pointing well below the knob (past ~120°) keeps the current plan instead of jumping across', () => {
+    const d = mount('two_weeks');
+    const knob = host.querySelector<HTMLElement>('.nw-dial__knob')!;
+    at(knob, 'pointerdown', 0);
+    for (const deg of [150, -150, 180, 125, -125]) {
+      at(knob, 'pointermove', deg);
+      expect(now(d), `${deg}°`).toBe('1');
+    }
+    at(knob, 'pointermove', 100); // just past the end stop still holds the nearer end
+    expect(now(d)).toBe('2');
+    at(knob, 'pointermove', -170); // the far side of the bottom: no jump to the other end
+    expect(now(d)).toBe('2');
+    at(knob, 'pointerup', 0);
+  });
+
+  it('halfway between two detents (±30°) keeps the plan it is on, the same on both sides', () => {
+    for (const [start, deg, want] of [['two_weeks', 30, '1'], ['two_weeks', -30, '1'], ['starter', -30, '0'], ['thirty_days', 30, '2']] as const) {
+      const d = mount(start);
+      const knob = host.querySelector<HTMLElement>('.nw-dial__knob')!;
+      at(knob, 'pointerdown', 0, 0);
+      at(knob, 'pointermove', deg);
+      expect(now(d), `${start} at ${deg}°`).toBe(want);
+      at(knob, 'pointerup', deg);
+    }
+  });
+
+  it('ignores a second finger while one is turning the knob', () => {
+    const d = mount();
+    const knob = host.querySelector<HTMLElement>('.nw-dial__knob')!;
+    at(knob, 'pointerdown', -60, 60, 1);
+    at(knob, 'pointerdown', 60, 60, 2);
+    at(knob, 'pointermove', 60, 60, 2);
+    expect(now(d)).toBe('0');
+    at(knob, 'pointerup', 60, 60, 2); // the second finger lifting does not end the first one's drag
+    at(knob, 'pointermove', 0, 60, 1);
+    expect(now(d)).toBe('1');
   });
 
   it('jumps to a plan when its label is pressed (44 px targets)', () => {

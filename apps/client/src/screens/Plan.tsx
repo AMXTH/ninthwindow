@@ -30,6 +30,7 @@ function checkoutProblem(e: ApiError, hasPhotos: boolean): Problem {
     return { text: `Your saved answers expire in a few minutes, too soon to pay for them safely. Make a fresh copy to carry on.${photos}`, fix: 'fresh' };
   }
   if (e.status === 410 || e.status === 404) return { text: `Your saved answers have run out. Make a fresh copy to carry on.${photos}`, fix: 'fresh' };
+  if (e.code === 'price_changed') return { text: 'Prices just changed — please check the new amounts.' };
   if (e.code === 'no_summary') return { text: 'Your summary needs one more look before you pay.', fix: 'summary' };
   if (isOffline(e)) return { text: "You're offline. Connect, then continue to payment." };
   if (e.status === 429) return { text: 'Too many tries just now. Wait a minute, then try again.' };
@@ -90,12 +91,16 @@ export function Plan() {
       if (!saved.ok && isOffline(saved.error)) return setProblem(checkoutProblem(saved.error, false));
       const token = useFlow.getState().resumeToken;
       if (!token) return setProblem(checkoutProblem(saved.ok ? new ApiError(0, 'network') : saved.error, false));
-      const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first });
+      const shown = prices.plans[plan];
+      const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first,
+        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents } });
       location.assign(url);
     } catch (x) {
       const err = x instanceof ApiError ? x : new ApiError(0, 'network');
       if (err.code === 'bad_email') { setEmailErr('Check the email address.'); emailRef.current?.focus(); return; }
       if (err.code === 'bad_name') { setNameErr('Add your first name.'); nameRef.current?.focus(); return; }
+      // show today's prices; the client must look and press Continue again
+      if (err.code === 'price_changed') fetchPrices();
       setProblem(checkoutProblem(err, useFlow.getState().uploads.length > 0));
     } finally {
       setBusy(false);

@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { FOUNDING_PRICES, mockBackend, seedFlow, TOKEN } from './mock.ts';
+import { mockBackend, seedFlow, TOKEN } from './mock.ts';
+
+const STANDARD_PRICES = { tier: 'standard', feeCents: 1900, plans: { starter: { totalCents: 7900, holdCents: 6000 },
+  two_weeks: { totalCents: 14900, holdCents: 13000 }, thirty_days: { totalCents: 19900, holdCents: 18000 } } };
 
 const h1 = (page: Page) => page.locator('main h1');
 const ANSWERS = { purpose: 'A plant tracker that reminds me to water', users: 'Just me', remembers: 'Plant names' };
@@ -60,6 +63,37 @@ test('Summary: flag one card with a note, rewrite; only that card changes and th
   expect(saved.cards.filter((c) => c.flagged)).toHaveLength(1);
   expect(Object.keys(saved)).toEqual(['cards']);
   expect(mock.named('summarize').map((c) => c.body.mode)).toEqual(['initial', 'rewrite']);
+});
+
+test('Summary: a card flagged while a rewrite is in flight keeps its flag and note, and is saved after', async ({ page }) => {
+  let release!: () => void;
+  const answered = new Promise<void>((r) => { release = r; });
+  const mock = await atSummary(page, async (b) => {
+    if (b.mode === 'initial') return { json: { cards: CARDS, roundsLeft: 3, fallback: false } };
+    await answered;
+    // the server's copy: the rewritten card, the others as they were stored when the rewrite began
+    return { json: { cards: CARDS.map((c) => c.key === 'remembers' ? { ...c, text: 'Plant names, watering dates and photos.' } : c),
+      roundsLeft: 2, fallback: false } };
+  });
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Add photos');
+  await page.getByRole('button', { name: /^Rewrite flagged/ }).click();
+  await expect(page.getByRole('button', { name: 'Rewriting…' })).toBeVisible();
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('It is for my whole family');
+  await page.getByLabel('Note for What it remembers').focus().catch(() => {}); // blur the note: no save mid-rewrite
+  const savesBefore = mock.named('draft-save').length;
+  release();
+  await expect(page.getByText('Plant names, watering dates and photos.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Flag Who uses it' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Note for Who uses it')).toHaveValue('It is for my whole family');
+  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: /^Rewrite flagged/ })).toHaveText('Rewrite flagged · 1');
+  // the merged cards were saved once, after the rewrite answered
+  await expect.poll(() => mock.named('draft-save').length).toBe(savesBefore + 1);
+  const saved = mock.named('draft-save').at(-1)!.body.summary as { cards: typeof CARDS };
+  expect(saved.cards.find((c) => c.key === 'users')).toMatchObject({ flagged: true, note: 'It is for my whole family' });
+  expect(saved.cards.find((c) => c.key === 'remembers')).toMatchObject({ flagged: false, text: 'Plant names, watering dates and photos.' });
 });
 
 test('Summary: no rounds left (429) disables Rewrite and says so; too_large gets a friendly message', async ({ page }) => {
@@ -128,15 +162,14 @@ test('Plan: the dial shows live prices; Continue sends checkout with the plan, e
   await expect(page).toHaveURL(STRIPE_URL);
   const c = mock.named('checkout');
   expect(c).toHaveLength(1);
-  expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token' });
+  expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token',
+    quote: { tier: 'founding', feeCents: 1500, totalCents: 9900 } });
 });
 
 test('Plan: standard prices show no founding badge; failed prices offer a retry and never guess', async ({ page }) => {
   let fail = true;
   const mock = await atPlan(page);
-  mock.on('prices', () => fail ? { status: 500, json: { error: 'server_error' } }
-    : { json: { tier: 'standard', feeCents: 1900, plans: { starter: { totalCents: 7900, holdCents: 6000 },
-      two_weeks: { totalCents: 14900, holdCents: 13000 }, thirty_days: { totalCents: 19900, holdCents: 18000 } } } });
+  mock.on('prices', () => fail ? { status: 500, json: { error: 'server_error' } } : { json: STANDARD_PRICES });
   await page.reload();
   await expect(page.getByText("We couldn't load the prices.")).toBeVisible();
   await expect(page.locator('main')).not.toContainText('$');
@@ -149,7 +182,29 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await expect(page.getByTestId('plan-total')).toHaveText('$199');
   await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $180 · Brief within 72 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
-  expect(FOUNDING_PRICES.tier).toBe('founding');
+});
+
+test('Plan: prices changed since the client looked (409 price_changed): new amounts shown, Continue needed again', async ({ page }) => {
+  const mock = await atPlan(page);
+  let changed = false;
+  mock.on('checkout', (b) => {
+    const q = b.quote as { tier: string; totalCents: number };
+    if (!changed) { changed = true; return { status: 409, json: { error: 'price_changed' } }; }
+    return q.tier === 'standard' && q.totalCents === 14900 ? { json: { url: STRIPE_URL } } : { status: 409, json: { error: 'price_changed' } };
+  });
+  await page.getByLabel('First name').fill('Ann');
+  await page.getByLabel('Email').fill('ann@example.com');
+  mock.on('prices', () => ({ json: STANDARD_PRICES })); // the 20th order went through meanwhile
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page.getByRole('alert')).toHaveText('Prices just changed — please check the new amounts.');
+  await expect(page.getByTestId('plan-total')).toHaveText('$149');
+  await expect(page.getByText('Held, not charged: $130')).toBeVisible();
+  await expect(page.getByText('Founding price')).toHaveCount(0);
+  await expect(page).toHaveURL(/#plan$/);
+  expect(mock.named('checkout')).toHaveLength(1);
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page).toHaveURL(STRIPE_URL);
+  expect(mock.named('checkout')[1]!.body.quote).toEqual({ tier: 'standard', feeCents: 1900, totalCents: 14900 });
 });
 
 test('Plan: a draft about to expire (410 draft_expiring) says so on Continue', async ({ page }) => {
@@ -172,11 +227,19 @@ test('Paid: thanks by name, polls for the order link, then Open my order page; t
   await expect(h1(page)).toHaveText('Thank you, Ann.');
   await expect(page.getByText('Your order link is in your inbox.')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Getting your order page' })).toBeVisible();
+  await expect(page.getByRole('img', { name: /Order progress: Submitted/ })).toBeVisible();
+  // not confirmed yet: the draft is still on this phone
+  expect(await page.evaluate(() => localStorage.getItem('nw-flow') ?? '')).toContain('ann@example.com');
   const open = page.getByRole('button', { name: 'Open my order page' });
   await expect(open).toBeVisible({ timeout: 10_000 });
   expect(polls).toBe(3);
   const stored = await page.evaluate(() => localStorage.getItem('nw-flow') ?? '');
   for (const gone of ['ann@example.com', 'Ann', TOKEN, 'plant tracker']) expect(stored).not.toContain(gone);
+  // the session id leaves the address bar; this tab still knows it, so a reload works
+  await expect(page).toHaveURL(/#paid$/);
+  await page.reload();
+  await expect(h1(page)).toHaveText('Thank you, Ann.');
+  await expect(open).toBeVisible();
   await open.click();
   await expect(page).toHaveURL(new RegExp(`#order-${ORDER_TOKEN}$`));
 });
@@ -202,12 +265,30 @@ test('Paid: after 60 s without the order, "Check your inbox" and Check again', a
   await expect(page.getByRole('status').filter({ hasText: 'Getting your order page' })).toBeVisible();
 });
 
-test('Paid: plain #paid (no session id) thanks and points at the inbox', async ({ page }) => {
+test('Paid: plain #paid (no session id) thanks and points at the inbox, and never wipes a draft', async ({ page }) => {
   const mock = await mockBackend(page);
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, email: 'ann@example.com' });
   await page.goto('/#paid');
   await expect(h1(page)).toHaveText('Thank you.');
   await expect(page.getByText('Check your inbox — it can take a minute')).toBeVisible();
   expect(mock.named('order-link')).toHaveLength(0);
+  expect(await page.evaluate(() => localStorage.getItem('nw-flow') ?? '')).toContain('ann@example.com');
+});
+
+test('Paid: a made-up session id (never 200 or 410) does not wipe the draft; 410 does', async ({ page }) => {
+  await page.clock.install();
+  const mock = await mockBackend(page);
+  let reply: { status: number; json: unknown } = { status: 404, json: { error: 'not_yet' } };
+  mock.on('order-link', () => reply);
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, email: 'ann@example.com' });
+  await page.goto(`/#paid-${SESSION}`);
+  await expect.poll(() => mock.named('order-link').length).toBe(1);
+  await page.clock.runFor(61_000);
+  await expect(page.getByText('Check your inbox — it can take a minute')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('nw-flow') ?? '')).toContain('ann@example.com');
+  reply = { status: 410, json: { error: 'expired' } };
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('nw-flow') ?? '')).not.toContain('ann@example.com');
 });
 
 test('Summary, Plan and Paid fit 360×640 and 640×360 with no sideways scroll', async ({ page }) => {

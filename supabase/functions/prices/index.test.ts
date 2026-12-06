@@ -26,7 +26,7 @@ const req = (method = 'POST', ip = '1.1.1.1') => new Request('https://x/fn', {
 });
 
 /** What checkout charges and holds for each plan, read back from the Stripe session it creates. */
-async function checkoutCharges(s: ReturnType<typeof setup>) {
+async function checkoutCharges(s: ReturnType<typeof setup>, shown: { tier: string; feeCents: number; plans: Record<string, { totalCents: number }> }) {
   const out: Record<string, { tier: string; fee: number; total: number; hold: number }> = {};
   for (const plan of PLANS) {
     await s.db.insertDraft({
@@ -35,7 +35,9 @@ async function checkoutCharges(s: ReturnType<typeof setup>) {
     });
     const res = await checkout(s.deps)(new Request('https://x/fn', {
       method: 'POST', headers: { 'cf-connecting-ip': `9.9.9.${PLANS.indexOf(plan)}` },
-      body: JSON.stringify({ turnstile: 't', resumeToken: `tok-${plan}`, plan, email: 'a@example.com', firstName: 'Ann' }),
+      // checkout accepts only the prices the client was shown, so a 200 here already proves they match
+      body: JSON.stringify({ turnstile: 't', resumeToken: `tok-${plan}`, plan, email: 'a@example.com', firstName: 'Ann',
+        quote: { tier: shown.tier, feeCents: shown.feeCents, totalCents: shown.plans[plan].totalCents } }),
     }));
     assertEquals(res.status, 200);
     const b = s.stripe.at(-1)!;
@@ -48,7 +50,7 @@ async function checkoutCharges(s: ReturnType<typeof setup>) {
 /** prices' answer must equal checkout's charges for the same settings. */
 async function assertSameAsCheckout(s: ReturnType<typeof setup>) {
   const body = await (await prices(s.deps)(req())).json();
-  const charged = await checkoutCharges(s);
+  const charged = await checkoutCharges(s, body);
   for (const plan of PLANS) {
     assertEquals(body.tier, charged[plan].tier, plan);
     assertEquals(body.feeCents, charged[plan].fee, plan);

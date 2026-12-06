@@ -181,6 +181,7 @@ type RawDraft = Omit<Draft, 'uploads'> & { uploads?: unknown };
 export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
 /** Today's prices from the `prices` function: exactly what checkout will charge (cents; hold = total − fee). */
+export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number };
 export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }> };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
@@ -240,7 +241,9 @@ export const api = {
   },
   summarize: (resumeToken: string, mode: 'initial' | 'rewrite') =>
     guarded<SummaryResult>('summarize', { resumeToken, mode }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
-  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string }) => guarded<{ url: string }>('checkout', c),
+  /** `quote` is what the client was shown for this plan (from `prices`): checkout answers 409 price_changed, and
+   * makes no payment page, when today's price differs. */
+  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote }) => guarded<{ url: string }>('checkout', c),
   /** Public and rate-limited: no Turnstile. */
   prices: () => call<Prices>('prices', {}),
   /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:

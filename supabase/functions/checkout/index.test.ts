@@ -23,7 +23,14 @@ function setup(turnstileOk = true) {
 }
 const post = (body: unknown, ip = '1.1.1.1') =>
   new Request('https://x/fn', { method: 'POST', headers: { 'cf-connecting-ip': ip, origin: 'https://ninthwindow.app' }, body: JSON.stringify(body) });
-const base = { turnstile: 't', resumeToken: 'tok', plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann' };
+/** What `prices` showed for each plan with the default settings (founding) and once 20 orders are paid (standard). */
+const SEEN = {
+  founding: { starter: 4900, two_weeks: 9900, thirty_days: 14900, fee: 1500 },
+  standard: { starter: 7900, two_weeks: 14900, thirty_days: 19900, fee: 1900 },
+};
+const seen = (tier: 'founding' | 'standard', plan: 'starter' | 'two_weeks' | 'thirty_days') =>
+  ({ tier, feeCents: SEEN[tier].fee, totalCents: SEEN[tier][plan] });
+const base = { turnstile: 't', resumeToken: 'tok', plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', quote: seen('founding', 'two_weeks') };
 
 async function seed(db: ReturnType<typeof createFakeDb>, over: Record<string, unknown> = {}) {
   await db.insertDraft({
@@ -70,7 +77,7 @@ Deno.test('uses the settings prices and the standard tier once 20 orders are pai
   const s = setup();
   await seed(s.db);
   s.db.settings.paid_orders_count = 20;
-  assertEquals((await checkout(s.deps)(post({ ...base, plan: 'thirty_days' }))).status, 200);
+  assertEquals((await checkout(s.deps)(post({ ...base, plan: 'thirty_days', quote: seen('standard', 'thirty_days') }))).status, 200);
   const b = s.stripe[0].body;
   assertEquals([b.get('metadata[tier]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['standard', '1900', '19900', '18000']);
   assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1900');
@@ -78,16 +85,18 @@ Deno.test('uses the settings prices and the standard tier once 20 orders are pai
   const t = setup();
   await seed(t.db);
   (t.db.settings.prices as { founding: { fee: number } }).founding.fee = 1000;
-  await checkout(t.deps)(post({ ...base, plan: 'starter' }));
+  assertEquals((await checkout(t.deps)(post({ ...base, plan: 'starter', quote: { tier: 'founding', feeCents: 1000, totalCents: 4900 } }))).status, 200);
   assertEquals([t.stripe[0].body.get('metadata[fee]'), t.stripe[0].body.get('metadata[hold]')], ['1000', '3900']);
 });
 
 Deno.test('validation: plan, email, firstName (trimmed, capped at 60) before Turnstile', async () => {
   const s = setup(false);
   await seed(s.db);
-  for (const bad of [{ plan: 'gold' }, { plan: undefined }, { email: 'nope' }, { email: '' }, { firstName: '' }, { firstName: '   ' },
-    { firstName: 7 }, { resumeToken: '' }]) {
-    assertEquals((await checkout(s.deps)(post({ ...base, ...bad }))).status, 400, JSON.stringify(bad));
+  for (const [i, bad] of [{ plan: 'gold' }, { plan: undefined }, { email: 'nope' }, { email: '' }, { firstName: '' }, { firstName: '   ' },
+    { firstName: 7 }, { resumeToken: '' }, { quote: undefined }, { quote: { tier: 'founding', feeCents: '1500', totalCents: 9900 } },
+    { quote: { tier: 'founding', feeCents: 1500 } }, { quote: 'cheap' }].entries()) {
+    // one IP each: more cases than the 10/min limit
+    assertEquals((await checkout(s.deps)(post({ ...base, ...bad }, `4.4.4.${i}`))).status, 400, JSON.stringify(bad));
   }
   const ok = setup();
   await seed(ok.db);
@@ -141,4 +150,26 @@ Deno.test('checkout refuses with 410 draft_expiring when under 31 minutes remain
   const ok = setup();
   await seed(ok.db, { expires_at: '2026-12-06T10:31:00.000Z' });
   assertEquals((await checkout(ok.deps)(post(base))).status, 200);
+});
+
+Deno.test('409 price_changed, and no Stripe session, when the client saw other prices than checkout would charge', async () => {
+  // the 20th paid order went through while the client was looking at founding prices
+  const s = setup();
+  await seed(s.db);
+  s.db.settings.paid_orders_count = 20;
+  const res = await checkout(s.deps)(post(base));
+  assertEquals(res.status, 409);
+  assertEquals(await res.json(), { error: 'price_changed' });
+  // the owner edited a price or the fee; or the client sent another plan's total
+  const t = setup();
+  await seed(t.db);
+  (t.db.settings.prices as { founding: { plans: { two_weeks: number } } }).founding.plans.two_weeks = 12900;
+  assertEquals((await checkout(t.deps)(post(base))).status, 409);
+  const u = setup();
+  await seed(u.db);
+  for (const quote of [{ ...base.quote, feeCents: 1900 }, seen('founding', 'starter'), { ...base.quote, tier: 'standard' }]) {
+    assertEquals((await checkout(u.deps)(post({ ...base, quote }, `3.3.3.${quote.totalCents % 7}`))).status, 409, JSON.stringify(quote));
+  }
+  assertEquals(s.stripe.length + t.stripe.length + u.stripe.length, 0);
+  assertEquals(s.db.visits.length + t.db.visits.length + u.db.visits.length, 0);
 });

@@ -5,15 +5,16 @@ import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 
 /** A Stripe Checkout Session id: `cs_` then letters, digits and underscores, at most 255 characters in all. */
 const SESSION_ID = /^cs_[A-Za-z0-9_]{1,252}$/;
-/** How long after the order is made the Paid screen may still fetch its link. */
-const WINDOW_MS = 24 * 3600_000;
+/** How long after the order is made the Paid screen may still fetch its link (the session id sits in the browser's
+ * history; the email carries the link for good). */
+const WINDOW_MS = 2 * 3600_000;
 
 /**
  * POST { sessionId } -> { orderToken } for the order that Checkout Session created, so the Paid screen (success_url
  * `#paid-{CHECKOUT_SESSION_ID}`) can open the order page without waiting for the email. The token is re-derived
  * (HMAC, orderToken.ts) exactly as the webhook derived the emailed one; nothing new is stored.
  *
- * 404 not_yet until the webhook has made the order; 410 expired 24 h after it was made (the email has the link).
+ * 404 not_yet until the webhook has made the order; 410 expired 2 h after it was made (the email has the link).
  * The session id works like a bearer secret here: it is never logged, and neither is the token.
  */
 export function makeHandler(deps: Deps) {

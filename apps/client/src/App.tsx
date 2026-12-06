@@ -25,7 +25,8 @@ function Screen({ route }: { route: Route }) {
     case 'refs': return <References />;
     case 'summary': return <Summary />;
     case 'plan': return <Plan />;
-    case 'paid': return <Paid key={route.sessionId ?? ''} sessionId={route.sessionId} />;
+    // one instance across #paid-<id> → #paid (the id leaves the address once the link arrives)
+    case 'paid': return <Paid sessionId={route.sessionId} />;
     case 'order': return <Placeholder title="Your order" />;
     case 'resume': return <Resume key={route.token} token={route.token} />;
     case 'start': return null; // redirected below

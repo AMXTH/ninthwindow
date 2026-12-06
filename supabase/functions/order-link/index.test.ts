@@ -44,9 +44,9 @@ Deno.test('order-link: 404 not_yet until the webhook has made the order', async 
   assertEquals(await res.json(), { error: 'not_yet' });
 });
 
-Deno.test('order-link: only within 24 h of the order being created, else 410', async () => {
+Deno.test('order-link: only within 2 h of the order being created, else 410', async () => {
   const s = setup();
-  await seed(s.db, '2026-12-05T10:00:01.000Z');
+  await seed(s.db, '2026-12-06T08:00:01.000Z');
   assertEquals((await orderLink(s.deps)(post({ sessionId: SID }))).status, 200);
   s.setClock(new Date('2026-12-06T10:00:02Z'));
   const res = await orderLink(s.deps)(post({ sessionId: SID }));

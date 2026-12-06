@@ -8,9 +8,18 @@ export const PLAN_NAME: Record<PlanId, string> = { starter: 'Starter', two_weeks
 /** The knob's angle at each detent (0° = indicator straight up, clockwise). */
 const STEP = 60;
 const angleOf = (i: number) => (i - 1) * STEP;
-/** Where each plan's name sits, around the knob (theme.css .nw-dial__label--0/1/2): left, above, right. */
 /** A drag this close to the centre has no clear direction, so it does not turn the knob. */
 const DEAD = 10;
+/** The end stops are at ±60°; pointing up to ±120° holds the nearer end, and further round (below the knob) is
+ * ambiguous, so it keeps the plan it is on rather than jumping across the range. */
+const REACH = 120;
+
+/** The detent nearest `deg`; a tie (exactly halfway, ±30°) keeps the current one, the same on both sides. */
+function nearest(deg: number, current: number): number {
+  const dist = [0, 1, 2].map((k) => Math.abs(deg - angleOf(k)));
+  const best = Math.min(...dist);
+  return dist[current] === best ? current : dist.indexOf(best);
+}
 
 type Props = { value: PlanId; onChange: (p: PlanId) => void; label?: string };
 
@@ -21,7 +30,8 @@ type Props = { value: PlanId; onChange: (p: PlanId) => void; label?: string };
  */
 export function PlanDial({ value, onChange, label = 'Plan' }: Props) {
   const i = Math.max(0, PLAN_ORDER.indexOf(value));
-  const drag = useRef(false);
+  /** The pointer turning the knob; any other finger is ignored until it lets go. */
+  const drag = useRef<number | null>(null);
   const cur = useRef(i);
   cur.current = i;
 
@@ -34,7 +44,7 @@ export function PlanDial({ value, onChange, label = 'Plan' }: Props) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    const step = { ArrowRight: 1, ArrowUp: 1, PageUp: 1, ArrowLeft: -1, ArrowDown: -1, PageDown: -1 }[e.key];
     if (step !== undefined) set(cur.current + step);
     else if (e.key === 'Home') set(0);
     else if (e.key === 'End') set(2);
@@ -47,18 +57,19 @@ export function PlanDial({ value, onChange, label = 'Plan' }: Props) {
     const dx = e.clientX - (r.left + r.width / 2);
     const dy = e.clientY - (r.top + r.height / 2);
     if (Math.hypot(dx, dy) < DEAD) return;
-    // pointing below the knob holds it at the nearer end stop
-    const deg = Math.max(-90, Math.min(90, (Math.atan2(dx, -dy) * 180) / Math.PI));
-    set(Math.round(deg / STEP) + 1);
+    // -180..180, 0 = straight up; to a tenth of a degree, so exactly halfway is a tie on both sides
+    const deg = Math.round((Math.atan2(dx, -dy) * 1800) / Math.PI) / 10;
+    if (Math.abs(deg) > REACH) return;
+    set(nearest(deg, cur.current));
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    drag.current = true;
+    if (e.button !== 0 || drag.current !== null) return;
+    drag.current = e.pointerId;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic or already gone */ }
     e.currentTarget.focus({ preventScroll: true });
   };
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => { if (drag.current) turnTo(e); };
-  const end = () => { drag.current = false; };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => { if (drag.current === e.pointerId) turnTo(e); };
+  const end = (e: PointerEvent<HTMLDivElement>) => { if (drag.current === e.pointerId) drag.current = null; };
 
   return (
     <div className="nw-dial" data-step={i}>

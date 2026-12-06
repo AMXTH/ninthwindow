@@ -14,6 +14,15 @@ const MIN_SESSION_SEC = 31 * 60;
 const MAX_SESSION_SEC = 24 * 3600 - 60;
 export const FEE_LINE = 'NinthWindow brief fee — credited to your plan';
 
+/** The prices the client was shown (from `prices`) for its plan: checkout charges only if they are still today's. */
+type Seen = { tier: string; feeCents: number; totalCents: number };
+const cents = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+function readSeen(v: unknown): Seen | null {
+  const q = v as Partial<Seen> | null;
+  if (!q || typeof q !== 'object' || typeof q.tier !== 'string' || !cents(q.feeCents) || !cents(q.totalCents)) return null;
+  return { tier: q.tier, feeCents: q.feeCents, totalCents: q.totalCents };
+}
+
 const hasCards = (summary: unknown) => {
   const c = (summary as { cards?: unknown } | null)?.cards;
   return Array.isArray(c) && c.length > 0;
@@ -32,6 +41,8 @@ export function makeHandler(deps: Deps) {
     // deno-lint-ignore no-control-regex
     const firstName = typeof b.firstName === 'string' ? b.firstName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, MAX_NAME).trim() : '';
     if (!firstName) return json({ error: 'bad_name' }, 400, origin);
+    const seen = readSeen(b.quote);
+    if (!seen) return json({ error: 'bad_quote' }, 400, origin);
 
     if (!(await verifyTurnstile(String(b.turnstile ?? ''), ip, deps.env('TURNSTILE_SECRET') ?? '', deps.fetch))) {
       return json({ error: 'turnstile_failed' }, 403, origin);
@@ -47,6 +58,11 @@ export function makeHandler(deps: Deps) {
 
     // Same rule as next_tier(), on one read of the settings row; `prices` shows the client exactly this (quoteNow).
     const q = (await quoteNow(deps.db))(b.plan);
+    // The founding limit was reached or the owner changed prices since the client looked: never charge or hold an
+    // amount the client was not shown (Stripe Checkout shows only the fee, not the hold).
+    if (seen.tier !== q.tier || seen.feeCents !== q.fee || seen.totalCents !== q.total) {
+      return json({ error: 'price_changed' }, 409, origin);
+    }
 
     const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
     const session = await stripe.createCheckoutSession({
