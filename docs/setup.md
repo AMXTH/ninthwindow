@@ -71,8 +71,10 @@ The site itself arrives with the first deploy (step 9).
    - `VITE_SUPABASE_URL` = `https://<ref>.supabase.co`
    - `VITE_FUNCTIONS_URL` = `https://<ref>.supabase.co/functions/v1`
 6. **Access token for GitHub:** go to **supabase.com/dashboard/account/tokens → Generate new token**, name it
-   `github-deploy`, and save it as `SUPABASE_ACCESS_TOKEN`. It lets GitHub deploy the database and functions. Treat it
-   like a password.
+   `github-deploy`, set an **expiry** (for example 90 days; put a reminder in your calendar to make a new one), and
+   save it as `SUPABASE_ACCESS_TOKEN`. It lets GitHub deploy the database and functions. Treat it like a password:
+   it can reach **every** project in your Supabase account, not just this one. If it ever leaks, delete it on the same
+   page.
 
 Do not add schemas to **Data API → Exposed schemas**. It must stay `public` and `graphql_public` only.
 
@@ -235,6 +237,12 @@ After that, whenever both the site and the functions change together (for exampl
 deploys finish before testing: an old page talking to new functions can refuse a payment with "bad quote" until the
 page reloads.
 
+If **Deploy Supabase** goes red, fix the cause (often a missing or mistyped GitHub secret) and click **Re-run all
+jobs** before testing anything. It is safe to re-run: migrations that already went in are skipped, and the functions
+are simply deployed again. Until it is green, the database may be new while the functions are old.
+
+Both deploys only ever publish from the `main` branch, even when started by hand.
+
 ## 10. Owner test session (Stripe still in test mode)
 
 Do this together with your developer (or Claude), on the real site, before you switch Stripe to live. Open the site in
@@ -303,5 +311,7 @@ Write down anything odd and send it as a Dev tools note from `/dev/`.
    Then Storage → **uploads** and **briefs**: delete the test folders.
 5. Optional: place one real order yourself, decline it (the hold is released), and refund the $15 fee in Stripe →
    Payments → Refund.
+6. From now on **`/dev/` takes real money too**: an order paid on the preview is a real charge and uses up one of the
+   20 founding-price slots. Use `/dev/` for notes, not for test payments.
 
 The site is live.

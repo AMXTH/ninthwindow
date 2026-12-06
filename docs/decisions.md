@@ -155,7 +155,7 @@ Calls already made. Add new ones at the bottom with a date.
     - runs the Deno tests (`--config supabase/functions/deno.json`);
     - installs Supabase CLI **3.5.0** (pinned);
     - runs `supabase link --project-ref ${{ vars.SUPABASE_PROJECT_REF }}`;
-    - runs `supabase db push --remote --skip-vault --yes`. CLI 3.x pushes to the *local* stack without `--remote`, and `--skip-vault` keeps the owner's hand-made Vault entries untouched;
+    - runs `supabase db push --remote --skip-vault --yes`. CLI 3.x pushes to the *local* stack without `--remote`, and `--skip-vault` only skips syncing Vault secrets declared in `config.jsonc` (there are none; `db push` never touches the owner's hand-made `daily_url`/`cron_secret` either way). Already-applied migrations are skipped through the history table, so a re-run after a failed function deploy is safe;
     - runs `supabase functions deploy <every function directory> --no-verify-jwt --use-api --yes`.
     - Its only credentials are `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD`, from repository secrets, passed as env. It never echoes them. Function secrets are set by the owner (`supabase secrets set`), never by the workflow.
     - No import map is needed: functions import only relative paths inside `supabase/functions` plus `npm:`/`jsr:` specifiers, and `deno.json` has no imports.
@@ -188,3 +188,12 @@ Calls already made. Add new ones at the bottom with a date.
     - Task 3 pgTAP gaps: fixed here (0009).
     - Task 7 `stripe_payment_method` left stale after hold-confirm with a different card: data quality, not security; Plan 2.
     - Task 9 grace day shorter than Stripe's 3-day retry window: a webhook that fails for more than a day before the order exists ends as `checkout_rejected` (manual refund). Not security. Referenced draft rows are deleted by `create_order_from_checkout` itself, so only a duplicate-payment draft can linger; Plan 2.
+  - *Review fix round 1 (Task 14).*
+    - Both deploy jobs carry `if: github.ref == 'refs/heads/main'`, so a manual Run workflow on another branch cannot publish.
+    - The two Supabase secrets are scoped to the steps that use them (check, link, push; the deploy step gets only the access token), not to the whole job.
+    - Every third-party action is pinned by commit SHA with the release tag in a comment, in all three workflows: checkout v4.4.0, setup-node v4.4.0, setup-deno v2.0.5, supabase/setup-cli v1.7.3, upload-pages-artifact v3.0.1, deploy-pages v4.0.5. The SHAs were resolved with `git ls-remote` (peeled tags).
+    - The public service worker's denylist is `/^\/dev(\/|$)/`, so a typed `/dev` reaches Pages' redirect to `/dev/` instead of the cached public page.
+    - The smoke routes are keyed by `Route['name']` with `satisfies Record<Route['name'], Smoke>`, so typecheck fails when a route is added or renamed.
+    - CI gains a `db` job: `supabase start` (without studio, imgproxy, mailpit, edge-runtime, logflare, vector, realtime and supavisor) then `supabase test db`, so the pgTAP suite, 0009_security included, runs on every PR. Not yet exercised on GitHub.
+    - setup.md: the access token gets an expiry and is described as account-wide; a red Supabase deploy is re-run before testing; after go-live, `/dev/` orders are real money and use founding slots.
+    - Deferred to the final review: deploys run only typecheck/Deno, not the full test gate; pins.test.ts scans one folder level.
