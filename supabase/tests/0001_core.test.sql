@@ -1,0 +1,12 @@
+begin;
+select plan(6);
+select ok((select relrowsecurity from pg_class where relname='orders'), 'RLS on orders');
+select ok((select relrowsecurity from pg_class where relname='drafts'), 'RLS on drafts');
+set local role anon;
+select throws_ok('select * from orders', '42501', null, 'anon cannot read orders');
+select throws_ok($$insert into drafts(answers) values ('{}')$$, '42501', null, 'anon cannot write drafts');
+reset role;
+select is((select public from storage.buckets where id='uploads'), false, 'uploads bucket private');
+select is((select claim_paid_order()), 1, 'first paid order claims 1');
+select * from finish();
+rollback;
