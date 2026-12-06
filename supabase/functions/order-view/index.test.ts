@@ -1,0 +1,60 @@
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { hashToken } from '../_shared/tokens.ts';
+import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
+import { makeHandler as view } from './index.ts';
+
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'summary'];
+
+Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const res = await view(s.deps)(post({ orderToken: TOKEN }));
+  assertEquals(res.status, 200);
+  assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
+  const body = await res.json();
+  assertEquals(Object.keys(body).sort(), [...KEYS].sort());
+  assertEquals(body, {
+    number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
+    holdExpiresAt: '2026-12-10T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
+  });
+
+  o.brief_path = `orders/${o.id}/brief.pdf`;
+  const withBrief = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals(Object.keys(withBrief).sort(), [...KEYS, 'briefUrl'].sort());
+  assertEquals(withBrief.briefUrl, `https://signed.test/briefs/orders/${o.id}/brief.pdf?expiresIn=600`);
+});
+
+Deno.test('order-view leaks no email, Stripe ids, token hash, answersHash or other orders', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db);
+  await seedOrder(s.db, { token_hash: await hashToken('other-token'), first_name: 'Bob', client_email: 'bob@example.com', number: 1002 });
+  const text = await (await view(s.deps)(post({ orderToken: TOKEN }))).text();
+  for (const secret of ['ann@example.com', 'bob@example.com', 'Bob', '1002', 'cus_1', 'pm_1', 'pi_fee_1', 'pi_hold_1', 'cs_1',
+    await hashToken(TOKEN), 'answersHash', 'token']) {
+    assert(!text.includes(secret), secret);
+  }
+});
+
+Deno.test('order-view: unknown token 404, bad body 400, summary without cards is an empty list', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, { summary: null });
+  assertEquals((await view(s.deps)(post({ orderToken: 'nope-nope-nope-nope-nope' }))).status, 404);
+  assertEquals((await view(s.deps)(post({ orderToken: '' }))).status, 400);
+  assertEquals((await view(s.deps)(post({ orderToken: 'x'.repeat(200) }))).status, 400);
+  assertEquals((await view(s.deps)(post({}))).status, 400);
+  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).summary, []);
+});
+
+Deno.test('order-view: rate limit 30/min per token, keyed on the token hash; the token is never logged', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db);
+  const logs = await captureLogs(async () => {
+    for (let i = 0; i < 30; i++) assertEquals((await view(s.deps)(post({ orderToken: TOKEN }))).status, 200);
+    assertEquals((await view(s.deps)(post({ orderToken: TOKEN }))).status, 429);
+    assertEquals((await view(s.deps)(post({ orderToken: 'another-token-another' }))).status, 404, 'other tokens unaffected');
+  });
+  const keys = [...s.db.hits.keys()].join('\n');
+  assert(keys.includes(await hashToken(TOKEN)));
+  assert(!keys.includes(TOKEN));
+  assert(!logs.includes(TOKEN));
+});

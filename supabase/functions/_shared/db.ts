@@ -37,7 +37,13 @@ export interface OrderRow {
   source: string | null;
   summary: unknown;
   uploads: unknown;
+  /** Object path in the private `briefs` bucket (set by the owner, Plan 2). */
+  brief_path?: string | null;
+  approved_at?: string | null; // ISO
 }
+
+/** order-approve's atomic claim (SQL claim_approve). */
+export type ApproveClaim = 'claimed' | 'wrong_stage' | 'hold_not_active' | 'in_progress' | 'not_found';
 
 /** The settings row: owner-editable prices plus the paid-order counter and founding limit. */
 export interface Pricing { prices: unknown; paidOrdersCount: number; foundingLimit: number }
@@ -100,6 +106,22 @@ export interface Db {
     orderId: string, from: string[], to: string, kind: string, detail: Record<string, unknown>,
     patch?: { holdIntent?: string | null; holdExpiresAt?: string | null },
   ): Promise<boolean>;
+  /**
+   * order-approve step 1 (SQL claim_approve, row lock): while stage='brief' and payment_state='held' with an unexpired
+   * hold, moves payment_state to 'capturing' and writes capture_started. A 'capturing' claim older than 5 minutes
+   * (crashed run) is taken over. Anything else claims nothing.
+   */
+  claimApprove(orderId: string): Promise<ApproveClaim>;
+  /** order-approve step 3 (SQL complete_approve): capturing -> captured, stage approved, approved_at, `approved` event. */
+  completeApprove(orderId: string, detail: Record<string, unknown>): Promise<boolean>;
+  /**
+   * order-decline step 1 (SQL claim_decline, row lock): stage brief -> declined, unless an approval is capturing.
+   * payment_state becomes 'releasing' when there is a hold to cancel, else 'released' (an expired hold stays
+   * 'hold_expired'). Writes order_declined. Returns the new payment_state, or null when nothing was claimed.
+   */
+  claimDecline(orderId: string): Promise<string | null>;
+  /** 10-minute signed download URL for a path in the private `briefs` bucket. */
+  createBriefUrl(path: string): Promise<string>;
   rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
   /** Claims an email_* send for an order: true only for the first caller (unique partial index), or for a
@@ -119,7 +141,8 @@ export interface Db {
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
-  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads';
+  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,'
+  + 'brief_path,approved_at';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -195,6 +218,19 @@ export function createDb(url: string, serviceRoleKey: string): Db {
         p_hold_intent: patch.holdIntent ?? null, p_hold_expires_at: patch.holdExpiresAt ?? null,
       })) as boolean;
     },
+    async claimApprove(orderId) {
+      return must(await sb.rpc('claim_approve', { p_order: orderId })) as ApproveClaim;
+    },
+    async completeApprove(orderId, detail) {
+      return must(await sb.rpc('complete_approve', { p_order: orderId, p_detail: detail })) as boolean;
+    },
+    async claimDecline(orderId) {
+      return must(await sb.rpc('claim_decline', { p_order: orderId })) as string | null;
+    },
+    async createBriefUrl(path) {
+      const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
+      return must(r)!.signedUrl;
+    },
     async rotateOrderToken(orderId, tokenHash) {
       must(await sb.from('orders').update({ token_hash: tokenHash }).eq('id', orderId));
     },
@@ -249,7 +285,8 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 
 /** In-memory Db for tests (also usable by later functions' tests). */
 export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown> }
-export function createFakeDb(): Db & {
+/** `now` stands in for the database clock (SQL now()) where a fake mirrors time-dependent SQL. */
+export function createFakeDb(now: () => Date = () => new Date()): Db & {
   drafts: DraftRow[];
   visits: { kind: VisitKind; source: string | null }[];
   hits: Map<string, number>;
@@ -364,6 +401,38 @@ export function createFakeDb(): Db & {
       if (patch.holdExpiresAt) o.hold_expires_at = patch.holdExpiresAt;
       return Promise.resolve(true);
     },
+    // Mirror claim_approve / complete_approve / claim_decline (pgTAP tests the real ones, incl. the 5-minute takeover
+    // of a stale 'capturing' claim, which the fake does not model: here a 'capturing' order is always in progress).
+    claimApprove(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve('not_found' as const);
+      if (o.stage !== 'brief') return Promise.resolve('wrong_stage' as const);
+      if (o.payment_state === 'capturing') return Promise.resolve('in_progress' as const);
+      if (o.payment_state !== 'held' || !o.hold_intent || (o.hold_expires_at && new Date(o.hold_expires_at) <= now())) {
+        return Promise.resolve('hold_not_active' as const);
+      }
+      o.payment_state = 'capturing';
+      ev(orderId, 'capture_started', { from: 'held', to: 'capturing' });
+      return Promise.resolve('claimed' as const);
+    },
+    completeApprove(orderId, detail) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || o.payment_state !== 'capturing') return Promise.resolve(false);
+      Object.assign(o, { stage: 'approved', payment_state: 'captured', approved_at: now().toISOString() });
+      ev(orderId, 'approved', { ...detail, from: 'capturing', to: 'captured' });
+      return Promise.resolve(true);
+    },
+    claimDecline(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) return Promise.resolve(null);
+      const from = o.payment_state;
+      const to = o.hold_intent && ['fee_paid', 'hold_pending', 'held', 'hold_failed'].includes(from ?? '') ? 'releasing'
+        : from === 'hold_expired' ? 'hold_expired' : 'released';
+      Object.assign(o, { stage: 'declined', payment_state: to });
+      ev(orderId, 'order_declined', { from, to });
+      return Promise.resolve(to);
+    },
+    createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
     rotateOrderToken(orderId, h) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.token_hash = h;

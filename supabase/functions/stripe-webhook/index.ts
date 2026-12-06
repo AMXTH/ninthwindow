@@ -180,8 +180,15 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
 async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
   const id = str(pi.id);
   const o = id ? await deps.db.findOrderByHoldIntent(id) : null;
-  if (!o || o.stage === 'declined') return; // not a hold, or the owner declined (release in progress)
-  // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone
+  if (!o) return; // not one of our holds
+  if (o.stage === 'declined') {
+    // order-decline claimed declined/releasing before cancelling: this is our own release (or Stripe's expiry of a hold
+    // whose cancel failed). Finish it; any other state is left alone.
+    await deps.db.setPaymentState(o.id, ['releasing'], 'released', 'hold_released', { intent: id, via: 'webhook' });
+    return;
+  }
+  // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing'
+  // (order-approve in flight) is not either: its capture then fails on the cancelled intent and records hold_expired.
   await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed'], 'hold_expired', 'hold_expired',
     { intent: id, reason: str(pi.cancellation_reason) });
 }
@@ -192,7 +199,7 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
   if (!id || pi.status !== 'requires_capture') return;
   const o = await deps.db.findOrderByHoldIntent(id);
   if (!o || o.stage === 'declined') return;
-  // released / captured / hold_expired / held are not in `from`: ignored, and a repeat is a no-op
+  // released / captured / hold_expired / held / capturing / releasing are not in `from`: ignored; a repeat is a no-op
   await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
     { holdExpiresAt: holdExpiry(deps) });
 }

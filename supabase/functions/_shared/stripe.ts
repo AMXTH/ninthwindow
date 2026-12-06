@@ -63,6 +63,11 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
     retrievePaymentIntent: async (id: string) => await call<PaymentIntent>('GET', `/payment_intents/${checkId(id)}`),
     createPaymentIntent: (p: Record<string, Param>, idempotencyKey: string) =>
       call<PaymentIntent>('POST', '/payment_intents', p, idempotencyKey),
+    /** Captures a manual-capture hold in full. */
+    capturePaymentIntent: (id: string, idempotencyKey: string) =>
+      call<PaymentIntent>('POST', `/payment_intents/${checkId(id)}/capture`, {}, idempotencyKey),
+    cancelPaymentIntent: (id: string, p: Record<string, Param>, idempotencyKey: string) =>
+      call<PaymentIntent>('POST', `/payment_intents/${checkId(id)}/cancel`, p, idempotencyKey),
   };
 }
 export type Stripe = ReturnType<typeof createStripe>;
