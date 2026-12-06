@@ -1,0 +1,302 @@
+# Setting up NinthWindow
+
+This guide takes you from nothing to a live site at **https://ninthwindow.app**, one step at a time. You do not need
+to be a developer. Every step says where to click and what to copy. Allow an afternoon. DNS and certificates can take a
+few hours to settle, so start with GoDaddy and GitHub.
+
+**Three rules for the whole guide**
+
+1. **Secret keys never go in GitHub, in a chat, or in an email.** They go in exactly one place: Supabase's function
+   secrets (step 8). A secret key usually starts with `sk_`, `whsec_`, `re_` or `sk-ant-`, or it is a long random string.
+2. **Public values** (they start with `pk_`, the Supabase URL, the Turnstile *site* key) go in GitHub *variables*. They
+   end up in the website anyway, so that is safe.
+3. Keep a private note (a password manager is best) where you paste each value as you go. You need several of them
+   twice.
+
+Wherever this guide says `<ref>`, use your Supabase project's reference id (step 3), for example `abcdefghijklmnopqrst`.
+
+---
+
+## 1. GoDaddy: point the domain at GitHub
+
+Log in to GoDaddy → **My Products** → next to `ninthwindow.app` click **DNS** (or **Manage DNS**).
+
+1. **Remove what GoDaddy added by default:** any `A` record with the name `@` (often called "Parked"), and the `CNAME`
+   record with the name `www` that points to `@`. Leave the `NS` and `SOA` records alone.
+2. **Add four `A` records.** For each one: Type `A`, Name `@`, TTL 1 hour, and one of these values:
+
+   | Type | Name | Value |
+   |---|---|---|
+   | A | @ | 185.199.108.153 |
+   | A | @ | 185.199.109.153 |
+   | A | @ | 185.199.110.153 |
+   | A | @ | 185.199.111.153 |
+
+3. **Add one `CNAME` record:** Type `CNAME`, Name `www`, Value `AMXTH.github.io`, TTL 1 hour.
+
+You will add the email records in step 5. GoDaddy adds `.ninthwindow.app` to every Name by itself, so type only the
+short part (`@`, `www`, `send`, `_dmarc`), never the full name.
+
+## 2. GitHub Pages: switch the site on
+
+In the GitHub repository **AMXTH/ninthwindow**:
+
+1. **Settings → Pages → Build and deployment → Source:** choose **GitHub Actions**. (Click 1.)
+2. **Settings → Pages → Custom domain:** type `ninthwindow.app` and click **Save**. GitHub checks the DNS from step 1.
+   That can take from a few minutes to a few hours. When the check passes, tick **Enforce HTTPS**. (Click 2.)
+   `.app` domains only work over HTTPS (every browser insists on it), so the site will not open at all until the
+   certificate is ready and HTTPS is enforced. If the box is greyed out, wait and come back later.
+3. Recommended, to stop anyone else from claiming the domain on GitHub: click your profile picture → **Settings →
+   Pages → Add a domain**, enter `ninthwindow.app`, and add the `TXT` record GitHub shows you at GoDaddy exactly as
+   shown. Then click **Verify**.
+
+The site itself arrives with the first deploy (step 9).
+
+## 3. Supabase: the database and the server functions
+
+1. Go to **supabase.com**, sign in, then **New project**. Name it `ninthwindow` and pick the region closest to your
+   clients. Choose a strong **database password** and save it in your note as `SUPABASE_DB_PASSWORD`. The free plan is
+   fine to start.
+2. When the project is ready, open **Project Settings → General** and copy the **Reference ID**. That is `<ref>`. Save
+   it as `SUPABASE_PROJECT_REF`.
+3. **Project Settings → API Keys**, tab **Legacy API keys**: copy the **anon / public** key. Save it as
+   `VITE_SUPABASE_ANON_KEY`. Leave the legacy keys switched **on**: the server functions use the service-role key
+   that Supabase hands them automatically.
+   - Why the legacy key: the site uses it for the functions *and* for photo uploads into Storage. The functions
+     accept either kind of key (they are deployed with JWT checks off and do their own checks), but the photo upload
+     has only been tested with the anon key. Switching to a new `sb_publishable_…` key is a later, tested change.
+4. **Authentication → Sign In / Providers**: switch **off** "Allow new users to sign up". Nobody signs in to the
+   client site, and the owner login (Plan 2) will be invited, not signed up.
+5. Your two public URLs, saved in your note:
+   - `VITE_SUPABASE_URL` = `https://<ref>.supabase.co`
+   - `VITE_FUNCTIONS_URL` = `https://<ref>.supabase.co/functions/v1`
+6. **Access token for GitHub:** go to **supabase.com/dashboard/account/tokens → Generate new token**, name it
+   `github-deploy`, and save it as `SUPABASE_ACCESS_TOKEN`. It lets GitHub deploy the database and functions. Treat it
+   like a password.
+
+Do not add schemas to **Data API → Exposed schemas**. It must stay `public` and `graphql_public` only.
+
+## 4. Stripe, test mode first
+
+1. Sign up at **stripe.com**. At first, stay in **Test mode** (the toggle at the top right of the dashboard). Nothing
+   real is charged in test mode.
+2. **Developers → API keys:** copy the **Publishable key** (`pk_test_…`) as `VITE_STRIPE_PUBLISHABLE_KEY` and the
+   **Secret key** (`sk_test_…`) as `STRIPE_SECRET_KEY`.
+3. **Developers → Webhooks → Add endpoint** (in Workbench it is **Webhooks → Create an event destination**, choose
+   **Your account** and **Webhook endpoint**):
+   - **Endpoint URL:** `https://<ref>.supabase.co/functions/v1/stripe-webhook`
+   - **API version:** `2025-03-31.basil` (the server pins the same version on every call)
+   - **Events to send:** exactly these four, no more:
+     - `checkout.session.completed`
+     - `payment_intent.canceled`
+     - `payment_intent.amount_capturable_updated`
+     - `payment_intent.succeeded`
+   - Save, then reveal the **Signing secret** (`whsec_…`) and save it as `STRIPE_WEBHOOK_SECRET`.
+4. **Settings → Business → Public details:** set the name your clients will see on the card statement and on
+   Checkout (for example "NinthWindow").
+
+## 5. Resend: sending email from ninthwindow.app
+
+1. Sign up at **resend.com** → **Domains → Add domain** → `ninthwindow.app`.
+2. Resend shows a short list of DNS records (an `MX` and a `TXT` record for SPF, usually on the name `send`, and a
+   `TXT` record for DKIM named like `resend._domainkey`). **Copy them from the Resend page exactly**, one by one, into
+   GoDaddy's DNS (step 1's page). Type only the short Name as Resend shows it, and set any Priority Resend gives you.
+   Do not guess these values: they are made for your account.
+3. Also add **DMARC** at GoDaddy: Type `TXT`, Name `_dmarc`, Value
+   `v=DMARC1; p=quarantine; rua=mailto:<your email address>` (put in the address where you want the weekly DMARC
+   reports, for example your own inbox).
+4. Back in Resend, click **Verify DNS records**. It turns green within minutes to a few hours.
+5. **API Keys → Create API key**: name `ninthwindow`, permission **Sending access**, domain `ninthwindow.app`. Save it
+   as `RESEND_API_KEY` (`re_…`).
+6. Decide the sender line clients see, and save it as `EMAIL_FROM`, for example: `NinthWindow <hello@ninthwindow.app>`.
+
+## 6. Cloudflare Turnstile: the invisible bot check
+
+1. Sign up (free) at **dash.cloudflare.com** → **Turnstile → Add widget**.
+2. **Widget name** `ninthwindow`; **Hostnames** `ninthwindow.app` (add `localhost` too if a developer will test on a
+   laptop); **Widget mode** **Managed**.
+3. Copy the **Site key** as `VITE_TURNSTILE_SITE_KEY` (public) and the **Secret key** as `TURNSTILE_SECRET` (secret).
+
+## 7. Anthropic: the AI that tidies the answers into a summary
+
+1. Go to **console.anthropic.com**, sign in, add a payment method, and set a monthly **spend limit** under
+   **Settings → Limits** (a few dollars covers many summaries).
+2. **API Keys → Create Key**, name `ninthwindow`. Save it as `ANTHROPIC_API_KEY` (`sk-ant-…`).
+
+The site uses the model `claude-haiku-5-5`. If Claude is unreachable, clients still see their own answers as the
+summary, so nothing breaks; you just lose the tidy wording.
+
+## 8. Put every value in its place
+
+### 8a. Two random secrets you make yourself
+
+Make two long random values, one for each name below. On a Mac (Terminal) or Linux:
+
+    openssl rand -base64 48
+
+On Windows (PowerShell 7):
+
+    [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+
+Run it twice. Each answer is about 64 characters; at least 32 are required.
+
+- `ORDER_TOKEN_SECRET` makes every client's private order link and resume link. It is the most sensitive value
+  you have: anyone holding it could make those links. Never change it while a payment is still being processed, and
+  know that changing it breaks the day-5 reminder link of drafts already saved (their browser copy keeps working).
+- `DAILY_CRON_SECRET` is the password the database uses to wake the daily job (reminders, clean-up, hold checks).
+
+### 8b. Supabase function secrets (the secret keys)
+
+On a computer with Node.js, in a terminal (each line once; replace the values; keep the single quotes):
+
+    npx supabase@3.5.0 login
+    npx supabase@3.5.0 secrets set --project-ref <ref> \
+      STRIPE_SECRET_KEY='sk_test_…' \
+      STRIPE_WEBHOOK_SECRET='whsec_…' \
+      RESEND_API_KEY='re_…' \
+      EMAIL_FROM='NinthWindow <hello@ninthwindow.app>' \
+      TURNSTILE_SECRET='…' \
+      ANTHROPIC_API_KEY='sk-ant-…' \
+      ORDER_TOKEN_SECRET='…' \
+      DAILY_CRON_SECRET='…'
+
+Or, with no terminal: Supabase dashboard → **Edge Functions → Secrets → Add new secret**, one name and value at a
+time. Either way the result is the same.
+
+| Name | What it is | Where it comes from |
+|---|---|---|
+| `STRIPE_SECRET_KEY` | Lets the server create payments, holds and captures | Stripe → Developers → API keys (`sk_test_…`, later `sk_live_…`) |
+| `STRIPE_WEBHOOK_SECRET` | Proves that a payment message really came from Stripe | Stripe → your webhook endpoint → Signing secret (`whsec_…`) |
+| `RESEND_API_KEY` | Sends the emails (saved draft, reminder, order link, card check) | Resend → API Keys (`re_…`) |
+| `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
+| `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
+| `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
+| `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |
+| `DAILY_CRON_SECRET` | The daily job's password | You make it: `openssl rand -base64 48` |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | The functions' own database access | **Set automatically by Supabase. Do not add them.** |
+
+### 8c. The daily job's two Vault entries
+
+Supabase dashboard → **SQL Editor → New query**. Paste this, put in your `DAILY_CRON_SECRET` (the **same** value as in
+8b) and your `<ref>`, and click **Run**:
+
+    select vault.create_secret('<the same DAILY_CRON_SECRET value>', 'cron_secret');
+    select vault.create_secret('https://<ref>.supabase.co/functions/v1/daily', 'daily_url');
+
+Then delete that query from the SQL Editor's list, so the secret does not stay in your saved queries. The daily job
+runs at 09:17 UTC. Until both entries exist it does nothing. Run this after the first Supabase deploy (step 9), because
+that deploy creates the job. To change the secret later, set the function secret again and run
+`select vault.update_secret((select id from vault.secrets where name = 'cron_secret'), '<new value>');`
+
+### 8d. GitHub: variables and secrets for the deploys
+
+Repository **Settings → Secrets and variables → Actions**.
+
+**Variables** tab → **New repository variable**, one each (public values):
+
+| Variable | Value |
+|---|---|
+| `SUPABASE_PROJECT_REF` | `<ref>` |
+| `VITE_SUPABASE_URL` | `https://<ref>.supabase.co` |
+| `VITE_FUNCTIONS_URL` | `https://<ref>.supabase.co/functions/v1` |
+| `VITE_SUPABASE_ANON_KEY` | the legacy anon key from step 3 |
+| `VITE_STRIPE_PUBLISHABLE_KEY` | `pk_test_…` (later `pk_live_…`) |
+| `VITE_TURNSTILE_SITE_KEY` | the Turnstile site key |
+
+**Secrets** tab → **New repository secret** (only these two; they are for deploying, not for the website):
+
+| Secret | Value |
+|---|---|
+| `SUPABASE_ACCESS_TOKEN` | the token from step 3.6 |
+| `SUPABASE_DB_PASSWORD` | the database password from step 3.1 |
+
+Never put a Stripe, Resend, Anthropic or Turnstile **secret** in GitHub. And never give a secret a name that starts
+with `VITE_`: anything named `VITE_…` is built into the public website.
+
+## 9. First deploy
+
+The deploys run by themselves whenever the work is merged into the `main` branch (only with your go-ahead). The first
+time, run them by hand, **Supabase first**:
+
+1. GitHub → **Actions → Deploy Supabase → Run workflow**. It runs the server tests, sets up the database, and deploys
+   every function. Wait for the green tick.
+2. Now do step 8c (the Vault entries), if you have not yet.
+3. **Actions → Deploy client → Run workflow**. It builds two copies of the site:
+   - **https://ninthwindow.app/**: the public site.
+   - **https://ninthwindow.app/dev/**: your preview with the **Dev tools** panel (notes straight to GitHub issues).
+     On your phone it installs as a separate app called "NinthWindow (dev)".
+
+After that, whenever both the site and the functions change together (for example the payment step), let both
+deploys finish before testing: an old page talking to new functions can refuse a payment with "bad quote" until the
+page reloads.
+
+## 10. Owner test session (Stripe still in test mode)
+
+Do this together with your developer (or Claude), on the real site, before you switch Stripe to live. Open the site in
+desktop Chrome with **DevTools → Console** open for the CSP checks, and also try it on your phone.
+
+1. **Full order with card 4242.** Begin → answer → add a photo and a link → summary → plan → pay with card
+   `4242 4242 4242 4242`, any future expiry date, any CVC, any postcode. You land on "Thank you" and then on your order
+   page.
+   - Stripe dashboard (test mode) → **Payments**: a $15 payment *Succeeded*, and a hold for the rest *Uncaptured*.
+   - Supabase → SQL Editor: `select number, stage, payment_state from orders order by created_at desc limit 1;` shows
+     `held` (it passes through `fee_paid` for a second or two first).
+   - To try approval before the owner tools exist (Plan 2), move the order to the brief stage by hand:
+     `update orders set stage = 'brief' where number = <number>;`. Reload the order page and **Hold to approve**.
+     The SQL shows `captured`, and Stripe shows the hold captured.
+2. **3-D Secure card `4000 0027 6000 3184`.** Make a second order and pay with this card. Stripe Checkout asks you to
+   confirm; click **Complete**. The hold cannot be placed without you, so the SQL shows `hold_failed` and you get a
+   "Confirm your payment hold" email. Open the order page → **Confirm your card** → complete the 3-D Secure window →
+   within seconds the page and the SQL show `held`.
+3. **Turnstile and the security policy.** During steps 1 and 2 the Console must show **no** "Refused to load" /
+   "Content-Security-Policy" messages. Note any that appear (exact text). Then decide with your developer whether the
+   policy's `style-src 'unsafe-inline'` can be removed (a build without it, run through the same steps, must show no
+   blocked styles).
+4. **Claude summary.** On the summary screen the cards should be tidy sentences, not your raw answers. In the
+   Anthropic console → **Logs** (or **Usage**), the call shows model **`claude-haiku-5-5`**.
+5. **Daily job.** In the SQL Editor run `select public.invoke_daily();`, wait 10 seconds, then
+   `select status_code, content from net._http_response order by created desc limit 1;`. Expect `200` and a short
+   summary of steps with `"ok":true`. A `401` means the Vault `cron_secret` and the `DAILY_CRON_SECRET` function secret
+   differ.
+6. **Photo upload into Storage.** After step 1, Supabase → **Storage → uploads** shows the photo under
+   `orders/…` (or under `drafts/…` if you stopped before paying). It is a JPEG under 1 MB or so.
+7. **Emails arrive.** Check that each of these reached the inbox (not spam):
+   - **Save for later** on any question → "Your NinthWindow answers are saved", and its link opens your answers.
+   - Step 1 → "We have your order #…", and its link opens the order page.
+   - Step 2 → "Confirm your payment hold".
+   - The day-5 reminder (optional): with a saved draft, run
+     `update drafts set created_at = now() - interval '5 days' where email is not null;` then step 5's
+     `select public.invoke_daily();`. → "Your NinthWindow draft expires soon".
+8. **Decline.** On a third test order at the brief stage, **Decline → Decline**. Stripe shows the hold *Canceled*; the
+   SQL shows `declined` and `released`.
+
+Write down anything odd and send it as a Dev tools note from `/dev/`.
+
+## 11. Going live
+
+1. **Stripe:** complete **Activate account** (business details and bank account). Switch the dashboard to **Live
+   mode** and repeat step 4 there: new live keys (`pk_live_…`, `sk_live_…`), and a new live webhook endpoint with the
+   **same URL, the same four events and the same API version `2025-03-31.basil`**, which gives a new `whsec_…`.
+2. Replace the two Stripe function secrets:
+
+       npx supabase@3.5.0 secrets set --project-ref <ref> STRIPE_SECRET_KEY='sk_live_…' STRIPE_WEBHOOK_SECRET='whsec_…'
+
+3. GitHub → Variables: set `VITE_STRIPE_PUBLISHABLE_KEY` to `pk_live_…`, then **Actions → Deploy client → Run
+   workflow**.
+4. **Clear the test orders**, so they do not count towards the 20 founding-price orders. In the SQL Editor:
+
+       begin;
+       delete from order_events;
+       delete from orders;
+       delete from stripe_events;
+       delete from drafts;
+       delete from visits;
+       update settings set paid_orders_count = 0 where id = 1;
+       alter sequence orders_number_seq restart with 1001;
+       commit;
+
+   Then Storage → **uploads** and **briefs**: delete the test folders.
+5. Optional: place one real order yourself, decline it (the hold is released), and refund the $15 fee in Stripe →
+   Payments → Refund.
+
+The site is live.

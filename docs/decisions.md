@@ -132,3 +132,48 @@ Calls already made. Add new ones at the bottom with a date.
   - *Tests.* `e2e/order.spec.ts` (each stage's card; approve once → Building; 402; 503 then the 5 s poll; decline confirm with Escape / Keep it / Decline; hold_failed → Stripe; a refused card; hold_expired; 404; 429 retry; offline; 60 s / hidden / visible polling with Playwright's clock; stale brief link refreshed; 360×640 and 640×360). Screenshots: `docs/spec/shots/task13-brief.png`, `task13-building.png`, `task13-declined.png`, `task13-hold-failed.png`.
   - *Task 14 owner-session check (controller ruling): live CSP with Stripe.js 3-D Secure and Turnstile.* The CSP was tested only against stubs. With the owner's test keys: (1) build in production mode (`npm run build -w apps/client`, real `VITE_*` values) and serve it (`vite preview`); (2) record `securitypolicyviolation` events (DevTools console, or a listener added before load); (3) on `#refs`, add a photo so real Turnstile runs; (4) make an order whose hold needs authentication, using Stripe test card **4000 0027 6000 3184**, open its order page and finish **Confirm your card** through the 3-D Secure frame; (5) expect **zero** violations, and widen the policy only by what Stripe or Cloudflare document if any appear; (6) check whether any inline style was blocked or needed, and decide whether `style-src 'unsafe-inline'` can be removed.
   - *Task 14 deployment:* redeploy **`order-view`** (createdAt); set `VITE_STRIPE_PUBLISHABLE_KEY` and `VITE_SUPABASE_URL` for the Pages build (the CSP is built from them).
+- **Deploy, smoke tests, owner setup (2026-12-06, Task 14).**
+  - *Owner setup guide:* `docs/setup.md`, in plain words, in this order: GoDaddy, GitHub Pages, Supabase, Stripe test mode, Resend, Turnstile, Anthropic, secrets, first deploy, owner test session, going live.
+  - *Live Stripe test-mode run deferred (controller ruling).* The plan's Step 5 needs the owner's accounts and keys, so it was not run. It is now the "Owner test session" in setup.md §10, together with the checks earlier tasks carried here:
+    - the 4242 flow (`fee_paid` → `held` → approve → `captured`);
+    - 3-D Secure card 4000 0027 6000 3184 (`hold_failed` → Confirm your card → `held`);
+    - real Turnstile with zero CSP violations, then the `style-src 'unsafe-inline'` decision;
+    - a live Claude summary confirming `claude-haiku-5-5`;
+    - the cron → `daily` HTTP path;
+    - a hosted signed-upload PUT;
+    - the emails arriving.
+  - *Deploys run only from `main`* (push) or by hand (`workflow_dispatch`). Nothing reaches `main` without the owner's consent.
+  - *`deploy-client.yml`* builds two copies into one Pages artifact and deploys it with `actions/deploy-pages`:
+    - the public site at `/` (no Dev tools);
+    - the owner's preview at `/dev/` with `VITE_DEVTOOLS=1`.
+    - `apps/client/src/lib/site.ts` (unit tested) gives the preview its own identity: build env `NW_BASE=/dev/`, manifest id/scope/start_url `/dev/`, name "NinthWindow (dev)", short name "NW dev", the same page and home-screen titles, its own icons and service worker.
+    - The public service worker (scope `/`) has `navigateFallbackDenylist: [/^\/dev\//]`, so it never answers a `/dev/` navigation with the public page. This was checked in Chromium: both workers register, each with its own scope, with no CSP violation or page error.
+    - Both builds use the same CSP builder (the preview adds `api.github.com`), and the workflow fails if `api.github.com` appears in the public build.
+    - VITE_* values come from repository **variables** (`vars.`), never secrets. A step names any missing one, and csp.ts still fails a build without `VITE_FUNCTIONS_URL`/`VITE_SUPABASE_URL`.
+    - **The preview talks to the same functions and database as the public site.** An order paid from `/dev/` is a real order, and Stripe's return link and every email point to `https://ninthwindow.app/`.
+  - *`deploy-supabase.yml`* (on `main` pushes that touch `supabase/**`, or by hand):
+    - runs the Deno tests (`--config supabase/functions/deno.json`);
+    - installs Supabase CLI **3.5.0** (pinned);
+    - runs `supabase link --project-ref ${{ vars.SUPABASE_PROJECT_REF }}`;
+    - runs `supabase db push --remote --skip-vault --yes`. CLI 3.x pushes to the *local* stack without `--remote`, and `--skip-vault` keeps the owner's hand-made Vault entries untouched;
+    - runs `supabase functions deploy <every function directory> --no-verify-jwt --use-api --yes`.
+    - Its only credentials are `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD`, from repository secrets, passed as env. It never echoes them. Function secrets are set by the owner (`supabase secrets set`), never by the workflow.
+    - No import map is needed: functions import only relative paths inside `supabase/functions` plus `npm:`/`jsr:` specifiers, and `deno.json` has no imports.
+  - *JWT verification (decided here, carried from Tasks 4, 9 and 10).* **Every function is deployed with `--no-verify-jwt`.**
+    - `stripe-webhook` and `daily` must be: Stripe and pg_net send no Supabase JWT. Their guards are the Stripe signature and the `x-cron-secret` header.
+    - The client-facing functions are no-verify too, because a new `sb_publishable_…` key is not a JWT and would be refused by the gateway's JWT check. The legacy anon JWT works either way, so no-verify works with both kinds of key.
+    - None of them trusts the caller's key anyway: each guards itself with Turnstile, a 256-bit token, and per-IP or per-token rate limits.
+    - The site keeps sending `apikey` and `authorization` headers. setup.md tells the owner to use the **legacy anon key** for now, because the signed-upload PUT to Storage has only been tested with it. Switching to a publishable key is a later, tested change.
+  - *Smoke test* (`apps/client/e2e/smoke.spec.ts`, part of `npm run e2e`, so CI runs it): the router's 9 routes (`home`, `q`, `refs`, `summary`, `plan`, `paid`, `order`, `resume`, `start`) × 360×640 and 640×360, against the built site with every function mocked and Turnstile and Stripe.js stubbed.
+    - Each screen's main control is pressed: Begin, Next, Add link + Next, Looks right, Continue to secure payment, Open my order page, Hold to approve, Next after resume, Next after a start link.
+    - Asserted: no page error, no CSP violation, no sideways scroll (`scrollWidth <= innerWidth`, and nothing in `main` drawn past either edge), no call to an unmocked function, and no request leaving the mocked hosts.
+    - A guard test checks the table covers exactly the router's route names.
+  - *Whole-schema pgTAP* (`supabase/tests/0009_security.test.sql`, closes the Task 3 security gaps):
+    - every public table has RLS, and there are no policies;
+    - no table, view or sequence privilege for anon/authenticated;
+    - no public function (extension members aside) executable by them, with `throws_ok` for anon and authenticated;
+    - the `briefs` bucket is private, `storage.objects` has RLS and no policies;
+    - `next_tier()` is founding at 0 and at limit − 1, and standard at the limit.
+  - *Accepted (platform default): pg_net's `net` schema is open to anon/authenticated.* Supabase's `supabase_admin` grants PUBLIC access to `net.http_request_queue` / `_http_response` and execute on `net.http_*`. The project's `postgres` role cannot revoke grants it did not make.
+    - It matters only if `net` is exposed through the Data API: the queue briefly holds the cron secret header, and `http_post` would be an open relay. It is not exposed (`public`, `graphql_public` only), and setup.md tells the owner never to add schemas.
+  - *Going live* (setup.md §11): live Stripe keys, a live webhook endpoint with the same four events and API version, and `pk_live_` in the variable followed by a client redeploy. The test data is cleared in one transaction so test orders do not use up the 20 founding slots: events, orders, stripe_events, drafts and visits are deleted, `paid_orders_count` is reset to 0 and the order sequence restarts at 1001. This was checked on the local stack.
