@@ -459,7 +459,7 @@ Deno.test('other event types are acknowledged and recorded', async () => {
   assertEquals(s.db.orders.length, 0);
 });
 
-Deno.test('webhooks around order-approve / order-decline: capturing and releasing are not hold_expired or re-held', async () => {
+Deno.test('webhooks around order-approve / order-decline: capturing is never re-held, a cancelled capturing hold expires, releasing ends released', async () => {
   const s = setup();
   await seedDraft(s.db);
   await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
@@ -467,11 +467,14 @@ Deno.test('webhooks around order-approve / order-decline: capturing and releasin
   const canceled = { id: 'pi_hold_1', object: 'payment_intent', status: 'canceled', cancellation_reason: 'requested_by_customer' };
   const capturable = { id: 'pi_hold_1', object: 'payment_intent', status: 'requires_capture' };
 
-  // approval in flight: neither event touches it (a cancelled hold surfaces as a failed capture in order-approve)
+  // approval in flight: amount_capturable_updated never re-holds it
   Object.assign(o, { stage: 'brief', payment_state: 'capturing' });
-  await deliver(s.deps, event('evt_k1', 'payment_intent.canceled', canceled));
   await deliver(s.deps, event('evt_k2', 'payment_intent.amount_capturable_updated', capturable));
   assertEquals([o.stage, o.payment_state], ['brief', 'capturing']);
+  // a cancelled hold was definitely not captured: capturing (e.g. left by an unknown outcome) -> hold_expired, stage kept
+  await deliver(s.deps, event('evt_k1', 'payment_intent.canceled', canceled));
+  assertEquals([o.stage, o.payment_state], ['brief', 'hold_expired']);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').map((e) => e.detail.from), ['capturing']);
 
   // decline in flight (or its cancel failed): our own cancel's webhook finishes the release
   Object.assign(o, { stage: 'declined', payment_state: 'releasing' });
@@ -479,7 +482,7 @@ Deno.test('webhooks around order-approve / order-decline: capturing and releasin
   assertEquals(o.payment_state, 'releasing');
   await deliver(s.deps, event('evt_k4', 'payment_intent.canceled', canceled));
   assertEquals([o.stage, o.payment_state], ['declined', 'released']);
-  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').length, 0);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').length, 1, 'only the capturing one above');
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_released').map((e) => e.detail.via), ['webhook']);
 });
 
@@ -505,9 +508,18 @@ Deno.test('payment_intent.succeeded settles a hold capture whose answer was lost
   assertEquals(approvedEvents().length, 1);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'capture_unexpected').length, 0);
 
-  // reverted to held at stage brief
+  // held at stage brief with no approval started by the client (e.g. captured in the Stripe dashboard):
+  // not an approval; the owner is alerted and the stage stays brief
+  const fresh = s.db.orderEvents.filter((e) => e.order_id === o.id && e.kind !== 'approved');
+  s.db.orderEvents.splice(0, s.db.orderEvents.length, ...fresh.filter((e) => e.kind !== 'capture_started'));
   Object.assign(o, { stage: 'brief', payment_state: 'held', approved_at: null });
   await deliver(s.deps, event('evt_s3', 'payment_intent.succeeded', succeeded('pi_hold_1')));
+  assertEquals([o.stage, o.payment_state, o.approved_at], ['brief', 'held', null]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'capture_unexpected').length, 1);
+
+  // held at stage brief after the client started an approval (capture answer lost, order reverted): approved
+  s.db.orderEvents.push({ order_id: o.id, kind: 'capture_started', detail: { from: 'held', to: 'capturing' } });
+  await deliver(s.deps, event('evt_s3b', 'payment_intent.succeeded', succeeded('pi_hold_1')));
   assertEquals([o.stage, o.payment_state], ['approved', 'captured']);
 
   // a capture of a declined order is an owner alert, not an approval

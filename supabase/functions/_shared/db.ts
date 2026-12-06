@@ -122,7 +122,8 @@ export interface Db {
   claimApprove(orderId: string): Promise<ApproveClaim>;
   /**
    * SQL complete_approve: stage brief with payment_state capturing (or held, when the webhook reports a capture whose
-   * answer was lost) -> approved / captured / approved_at, `approved` event. False from any other state.
+   * answer was lost and the client had started an approval: a capture_started event exists) -> approved / captured /
+   * approved_at, `approved` event. False from any other state (the webhook then alerts the owner).
    */
   completeApprove(orderId: string, detail: Record<string, unknown>): Promise<boolean>;
   /**
@@ -438,6 +439,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     completeApprove(orderId, detail) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || o.stage !== 'brief' || !['capturing', 'held'].includes(o.payment_state ?? '')) return Promise.resolve(false);
+      if (o.payment_state === 'held' && !orderEvents.some((e) => e.order_id === orderId && e.kind === 'capture_started')) {
+        return Promise.resolve(false);
+      }
       const from = o.payment_state;
       Object.assign(o, { stage: 'approved', payment_state: 'captured', approved_at: now().toISOString() });
       ev(orderId, 'approved', { ...detail, from, to: 'captured' });

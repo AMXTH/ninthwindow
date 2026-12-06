@@ -187,9 +187,10 @@ async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
     await deps.db.setPaymentState(o.id, ['releasing'], 'released', 'hold_released', { intent: id, via: 'webhook' });
     return;
   }
-  // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing'
-  // (order-approve in flight) is not either: its capture then fails on the cancelled intent and records hold_expired.
-  await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed'], 'hold_expired', 'hold_expired',
+  // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing' is:
+  // a cancelled intent was never captured, so an approval left capturing (unknown outcome) ends as hold_expired with
+  // stage 'brief' kept; an approve still in flight then finds the order no longer capturing and answers hold_not_active.
+  await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed', 'capturing'], 'hold_expired', 'hold_expired',
     { intent: id, reason: str(pi.cancellation_reason) });
 }
 
@@ -206,8 +207,10 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
 
 /**
  * A hold was captured. order-approve normally finishes the approval itself; this settles one whose capture answer was
- * lost (order left 'capturing', or reverted to 'held' at stage 'brief'): complete_approve -> approved / captured /
- * approved_at. Idempotent: an approved order is left alone. Only hold intents are looked up, so the brief-fee
+ * lost (order left 'capturing', or reverted to 'held' at stage 'brief' after the client started an approval):
+ * complete_approve -> approved / captured / approved_at. A capture the client never started (e.g. in the Stripe
+ * dashboard) is not an approval: complete_approve refuses and the owner gets capture_unexpected, stage unchanged.
+ * Idempotent: an approved order is left alone. Only hold intents are looked up, so the brief-fee
  * PaymentIntent (orders.fee_intent) never matches. A capture of an order in any other state (declined, not yet briefed)
  * is surfaced to the owner as capture_unexpected.
  */

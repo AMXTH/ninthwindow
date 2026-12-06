@@ -1,5 +1,5 @@
 begin;
-select plan(46);
+select plan(48);
 
 -- order numbers start at 1001
 select is((select start_value from pg_sequences where schemaname = 'public' and sequencename = 'orders_number_seq'), 1001::bigint,
@@ -61,6 +61,13 @@ select ok((select attempt from c3) > (select attempt from c2), 'the takeover get
 update orders set payment_state = 'held' where id = '00000000-0000-0000-0000-00000000000a';
 select is(complete_approve('00000000-0000-0000-0000-00000000000a', '{"via":"webhook"}'), true, 'held at brief completes');
 select is((select (stage, payment_state)::text from orders where id = '00000000-0000-0000-0000-00000000000a'), '(approved,captured)', 'approved');
+
+-- a capture the client never started (e.g. made in the Stripe dashboard) is not an approval
+insert into orders(id, token_hash, plan, tier, fee_cents, total_cents, hold_cents, stage, payment_state, hold_intent, hold_expires_at) values
+  ('00000000-0000-0000-0000-00000000000d', 'hd', 'starter', 'founding', 1500, 4900, 3400, 'brief', 'held', 'pi_d', now() + interval '3 days');
+select is(complete_approve('00000000-0000-0000-0000-00000000000d', '{"via":"webhook"}'), false, 'held without capture_started does not complete');
+select is((select (stage, payment_state, approved_at)::text from orders where id = '00000000-0000-0000-0000-00000000000d'), '(brief,held,)',
+  'stage, state and approved_at unchanged');
 
 -- decline then approve gives wrong_stage (the function answers 409)
 create temp table d1 as select * from claim_decline('00000000-0000-0000-0000-00000000000b');
