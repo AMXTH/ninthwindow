@@ -27,6 +27,12 @@ type FlowData = {
   firstName: string;
   /** Which widget app sent the client here (`#start-<app>`), for the owner's funnel numbers. */
   source: string | null;
+  /**
+   * The Checkout Session this phone came back from (`#paid-<id>`) while its order is not yet confirmed. Plan refuses a
+   * second checkout until the client checks that order or chooses to pay for another brief (a slow webhook must not
+   * lead to a second, unnoticed payment). Cleared by reset() once the order link arrives.
+   */
+  paidSession: string | null;
 };
 
 type FlowActions = {
@@ -40,6 +46,7 @@ type FlowActions = {
   setEmail(e: string): void;
   setFirstName(n: string): void;
   setSource(s: string | null): void;
+  setPaidSession(id: string | null): void;
   /** Forget the whole draft on this device (after payment, or "start over"). */
   reset(): void;
 };
@@ -56,6 +63,7 @@ const EMPTY: FlowData = {
   email: '',
   firstName: '',
   source: null,
+  paidSession: null,
 };
 
 /** localStorage, or memory when it is blocked (private mode, storage full, sandboxed iframe). */
@@ -88,14 +96,15 @@ export const useFlow = create<Flow>()(
       setEmail: (email) => set({ email }),
       setFirstName: (firstName) => set({ firstName }),
       setSource: (source) => set({ source }),
+      setPaidSession: (paidSession) => set({ paidSession }),
       reset: () => set({ ...EMPTY }),
     }),
     {
       name: 'nw-flow',
       version: 1,
       storage: createJSONStorage(safeStorage),
-      partialize: ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source }): FlowData =>
-        ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source }),
+      partialize: ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }): FlowData =>
+        ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }),
     },
   ),
 );

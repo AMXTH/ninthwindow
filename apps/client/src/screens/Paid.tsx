@@ -35,7 +35,8 @@ function keepVisit(v: PaidVisit) {
  *
  * The draft leaves this phone only once the payment is confirmed (order-link answers 200, or 410 for an order made
  * long ago): then `useFlow.reset()` clears the email, name, answers and resume token from storage. A plain or made-up
- * `#paid` link never wipes a draft. The first name is read into this screen first. Once the link arrives the address
+ * `#paid` link never wipes a draft; a `#paid-<id>` visit marks the draft as paid (`paidSession`) until then, so a slow
+ * webhook cannot lead to a second payment unnoticed (Plan). The first name is read into this screen first. Once the link arrives the address
  * becomes plain `#paid` (the session id stays in this tab's sessionStorage), so it is not left in the address bar.
  */
 export function Paid({ sessionId: fromRoute }: { sessionId?: string }) {
@@ -44,6 +45,7 @@ export function Paid({ sessionId: fromRoute }: { sessionId?: string }) {
     if (fromRoute) {
       const v = { sessionId: fromRoute, firstName: stored?.sessionId === fromRoute ? stored.firstName : useFlow.getState().firstName.trim() };
       keepVisit(v);
+      useFlow.getState().setPaidSession(fromRoute); // Plan blocks a second checkout until this order is confirmed
       return v;
     }
     return stored;

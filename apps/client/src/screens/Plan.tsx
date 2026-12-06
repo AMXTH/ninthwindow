@@ -44,6 +44,7 @@ function checkoutProblem(e: ApiError, hasPhotos: boolean): Problem {
  */
 export function Plan() {
   const stored = useFlow((s) => s.plan);
+  const paidSession = useFlow((s) => s.paidSession);
   const plan: PlanId = stored ?? 'two_weeks';
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [name, setName] = useState(() => useFlow.getState().firstName);
@@ -70,7 +71,7 @@ export function Plan() {
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (busy || !prices) return;
+    if (busy || !prices || useFlow.getState().paidSession) return;
     const first = name.trim().slice(0, MAX_NAME).trim();
     const addr = email.trim();
     const nErr = first ? null : 'Add your first name.';
@@ -176,6 +177,17 @@ export function Plan() {
         </form>
       </Card>
 
+      {paidSession && (
+        <div className="nw-plan__problem">
+          <p className="nw-error" role="alert">
+            You've already paid for a brief from this phone. We're still getting that order ready: its link is on its way to
+            your inbox.
+          </p>
+          <Key className="nw-pill" act="click" onPress={() => go({ name: 'paid', sessionId: paidSession })}>Check my order</Key>
+          <Key className="nw-pill" act="click" onPress={() => useFlow.getState().setPaidSession(null)}>Pay for another brief</Key>
+        </div>
+      )}
+
       {problem && (
         <div className="nw-plan__problem">
           <p className="nw-error" role="alert">{problem.text}</p>
@@ -185,7 +197,7 @@ export function Plan() {
       )}
 
       <div className="nw-foot">
-        <Pill tone="dark" wide disabled={!prices || busy} onPress={() => void submit()} aria-describedby={ids.readout}>
+        <Pill tone="dark" wide disabled={!prices || busy || !!paidSession} onPress={() => void submit()} aria-describedby={ids.readout}>
           {busy ? 'Opening secure payment…' : <>Continue to secure payment <span aria-hidden="true">→</span></>}
         </Pill>
       </div>

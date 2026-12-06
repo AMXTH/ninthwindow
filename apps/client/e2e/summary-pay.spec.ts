@@ -291,6 +291,45 @@ test('Paid: a made-up session id (never 200 or 410) does not wipe the draft; 410
   await expect.poll(() => page.evaluate(() => localStorage.getItem('nw-flow') ?? '')).not.toContain('ann@example.com');
 });
 
+test('Paid: a slow webhook leaves the payment marked on this phone; Plan then blocks a second payment until the client chooses', async ({ page }) => {
+  await page.clock.install();
+  const mock = await mockBackend(page);
+  await page.route('https://checkout.stripe.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<h1>Stripe Checkout</h1>' }));
+  mock.on('order-link', () => ({ status: 404, json: { error: 'not_yet' } }));
+  mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false }, email: 'ann@example.com', firstName: 'Ann' });
+  await page.goto(`/#paid-${SESSION}`);
+  await page.clock.runFor(61_000);
+  await expect(page.getByText('Check your inbox — it can take a minute')).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nw-flow')!).state.paidSession)).toBe(SESSION);
+
+  // back to the plan (e.g. Back from Stripe): no second checkout without a choice
+  await page.evaluate(() => { location.hash = '#plan'; });
+  await expect(h1(page)).toHaveText('Pick your plan');
+  await expect(page.getByText("You've already paid for a brief from this phone.")).toBeVisible();
+  const cont = page.getByRole('button', { name: /Continue to secure payment/ });
+  await expect(cont).toBeDisabled();
+  await page.getByRole('button', { name: 'Check my order' }).click();
+  await expect(page).toHaveURL(new RegExp(`#paid-${SESSION}$`));
+  await expect.poll(() => mock.named('order-link').length).toBeGreaterThan(1);
+
+  await page.evaluate(() => { location.hash = '#plan'; });
+  await page.getByRole('button', { name: 'Pay for another brief' }).click();
+  await expect(page.getByText("You've already paid for a brief from this phone.")).toHaveCount(0);
+  await expect(cont).toBeEnabled();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nw-flow')!).state.paidSession)).toBeNull();
+  expect(mock.named('checkout')).toHaveLength(0);
+});
+
+test('Paid: the confirmed order clears the paid mark with the rest of the draft', async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.on('order-link', () => ({ json: { orderToken: ORDER_TOKEN } }));
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, firstName: 'Ann' });
+  await page.goto(`/#paid-${SESSION}`);
+  await expect(page.getByRole('button', { name: 'Open my order page' })).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nw-flow')!).state.paidSession)).toBeNull();
+});
+
 test('Summary, Plan and Paid fit 360×640 and 640×360 with no sideways scroll', async ({ page }) => {
   const mock = await mockBackend(page);
   mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 3, fallback: false } }));
