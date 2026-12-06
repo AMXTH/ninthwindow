@@ -12,7 +12,15 @@ const NOW_SEC = T0.getTime() / 1000;
 const DRAFT = '11111111-1111-4111-8111-111111111111';
 
 interface HoldReply { status: number; body: unknown }
-interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number; feePm?: string | null; tokenSecret?: string }
+interface Opts {
+  hold?: (n: number) => HoldReply; emailFailFirst?: number; emailStatus?: number; feePm?: string | null; tokenSecret?: string;
+  /** The hold PaymentIntent as GET /v1/payment_intents/<id>?expand[]=latest_charge answers it. */
+  retrieveHold?: (id: string) => HoldReply;
+}
+/** Stripe's card authorization deadline for the hold (latest_charge.payment_method_details.card.capture_before). */
+const CAPTURE_BEFORE = Date.parse('2026-12-12T22:00:00Z') / 1000;
+const charge = (captureBefore: number | null = CAPTURE_BEFORE) =>
+  ({ id: 'ch_1', object: 'charge', payment_method_details: { type: 'card', card: { brand: 'visa', capture_before: captureBefore } } });
 
 /** Fake Stripe + Resend behind one fetch. The hold endpoint honours Idempotency-Key like Stripe does. */
 function setup(opts: Opts = {}) {
@@ -22,7 +30,8 @@ function setup(opts: Opts = {}) {
   const byKey = new Map<string, HoldReply>();
   let holds = 0;
   let emailFails = opts.emailFailFirst ?? 0;
-  const hold = opts.hold ?? ((n: number) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture' } }));
+  const hold = opts.hold ?? ((n: number) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture', latest_charge: charge() } }));
+  const retrieveHold = opts.retrieveHold ?? ((id: string) => ({ status: 200, body: { id, status: 'requires_capture', latest_charge: charge() } }));
   const f = ((url: string, init: RequestInit = {}) => {
     const headers = (init.headers ?? {}) as Record<string, string>;
     if (url.startsWith('https://api.stripe.com/')) {
@@ -31,6 +40,13 @@ function setup(opts: Opts = {}) {
       if (fee) {
         return Promise.resolve(Response.json({ id: fee[1], status: 'succeeded', payment_method: opts.feePm === undefined ? 'pm_1' : opts.feePm, customer: 'cus_1' }));
       }
+      const held = /\/v1\/payment_intents\/(pi_\w+)\?expand\[\]=latest_charge$/.exec(url);
+      if (held && (init.method ?? 'GET') === 'GET') {
+        const r = retrieveHold(held[1]);
+        return Promise.resolve(Response.json(r.body, { status: r.status }));
+      }
+      const cancel = /\/v1\/payment_intents\/(pi_\w+)\/cancel$/.exec(url);
+      if (cancel && init.method === 'POST') return Promise.resolve(Response.json({ id: cancel[1], status: 'canceled' }));
       if (url.endsWith('/v1/payment_intents') && init.method === 'POST') {
         const key = headers['idempotency-key'];
         const r = byKey.get(key) ?? hold(++holds);
@@ -43,7 +59,7 @@ function setup(opts: Opts = {}) {
     if (url.includes('resend')) {
       if (emailFails > 0) {
         emailFails--;
-        return Promise.resolve(new Response('down', { status: 503 }));
+        return Promise.resolve(new Response('down', { status: opts.emailStatus ?? 503 }));
       }
       const b = JSON.parse(init.body as string);
       emails.push({ to: b.to, subject: b.subject, text: b.text });
@@ -56,7 +72,11 @@ function setup(opts: Opts = {}) {
     ...(opts.tokenSecret === '' ? {} : { ORDER_TOKEN_SECRET: opts.tokenSecret ?? TOKEN_SECRET }),
   } as Record<string, string>)[k];
   const deps = { db, fetch: f, now: () => T0, env };
-  return { db, stripe, emails, deps, holdPosts: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/v1/payment_intents')) };
+  return {
+    db, stripe, emails, deps,
+    holdPosts: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/v1/payment_intents')),
+    cancels: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/cancel')),
+  };
 }
 
 async function seedDraft(db: ReturnType<typeof createFakeDb>) {
@@ -146,12 +166,14 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   assertEquals(h.headers.authorization, 'Bearer sk_test_123');
   assertEquals(h.headers['stripe-version'], STRIPE_API_VERSION);
   for (const [k, v] of [['amount', '8400'], ['currency', 'usd'], ['payment_method_types[0]', 'card'], ['capture_method', 'manual'], ['off_session', 'true'], ['confirm', 'true'],
-    ['customer', 'cus_1'], ['payment_method', 'pm_1'], ['metadata[orderId]', o.id], ['metadata[kind]', 'hold']]) {
+    ['customer', 'cus_1'], ['payment_method', 'pm_1'], ['metadata[orderId]', o.id], ['metadata[kind]', 'hold'], ['expand[0]', 'latest_charge']]) {
     assertEquals(h.body.get(k), v, k);
   }
   assertEquals(o.payment_state, 'held');
   assertEquals(o.hold_intent, 'pi_hold_1');
-  assertEquals(o.hold_expires_at, '2026-12-13T10:00:00.000Z');
+  assertEquals(o.hold_expires_at, '2026-12-12T22:00:00.000Z', "Stripe's capture_before, not a computed 7 days");
+  // the funnel's last step: one paid visit with the draft's source
+  assertEquals(s.db.visits, [{ kind: 'paid', source: 'eight-windows' }]);
   // email with an order link whose token hashes to the stored hash
   assertEquals(s.emails.length, 1);
   assertEquals(s.emails[0].to, 'ann@example.com');
@@ -180,7 +202,7 @@ Deno.test('the same event delivered twice creates 1 order, 1 hold and 1 email', 
   assertEquals(s.db.settings.paid_orders_count, 1);
 });
 
-Deno.test('a crash after the order commit is finished by the retry: one order, one hold, same token, email sent once', async () => {
+Deno.test('a failed order_received send still places the hold; the retry sends the email once: one order, one hold, same token', async () => {
   const s = setup({ emailFailFirst: 1 });
   await seedDraft(s.db);
   const ev = event('evt_1', 'checkout.session.completed', session());
@@ -189,7 +211,9 @@ Deno.test('a crash after the order commit is finished by the retry: one order, o
   assert(!logs.includes('ann@example.com'));
   const firstHash = s.db.orders[0].token_hash;
   assertEquals(firstHash, await hashToken(await orderToken(TOKEN_SECRET, 'cs_test_1')), 'token derived from the session');
-  assertEquals(s.db.orders[0].payment_state, 'fee_paid', 'order_received is sent before the hold');
+  assertEquals(s.db.orders[0].payment_state, 'held', 'a failed email never blocks the hold');
+  assertEquals(s.holdPosts().length, 1);
+  assertEquals(s.db.orders[0].uploads, [{ path: `orders/${s.db.orders[0].id}/0.jpg` }, { path: `orders/${s.db.orders[0].id}/1.jpg` }]);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_order_received').length, 0, 'failed send released its claim');
   assertEquals(s.db.stripeEvents.get('evt_1')?.processed_at ?? null, null, 'not marked processed');
   assertEquals((await deliver(s.deps, ev)).status, 200);
@@ -202,6 +226,55 @@ Deno.test('a crash after the order commit is finished by the retry: one order, o
   assertEquals(await hashToken(tokenFromLink(s.emails[0].text)!), o.token_hash);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'token_rotated').length, 0);
   assertEquals(o.uploads, [{ path: `orders/${o.id}/0.jpg` }, { path: `orders/${o.id}/1.jpg` }]);
+  assertEquals(s.db.visits.filter((v) => v.kind === 'paid').length, 1, 'the retry records no second paid visit');
+});
+
+Deno.test('a permanent Resend error (422) on order_received: hold placed, uploads moved, event left open for a retry', async () => {
+  const s = setup({ emailFailFirst: 99, emailStatus: 422 });
+  await seedDraft(s.db);
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  const logs = await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 500));
+  assert(logs.includes('webhook_failed email_failed_422'), logs);
+  const o = s.db.orders[0];
+  assertEquals([o.payment_state, o.hold_intent], ['held', 'pi_hold_1']);
+  assertEquals(o.uploads, [{ path: `orders/${o.id}/0.jpg` }, { path: `orders/${o.id}/1.jpg` }]);
+  assertEquals(s.db.stripeEvents.get('evt_1')?.processed_at ?? null, null);
+  // every retry fails the same way and never places a second hold
+  await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 500));
+  assertEquals(s.holdPosts().length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_placed').length, 1);
+});
+
+Deno.test('a hold created after the order left fee_paid is cancelled and recorded, never orphaned', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const real = s.db.setPaymentState.bind(s.db);
+  // the order moves on (e.g. a decline) between loading it and recording the hold
+  s.db.setPaymentState = (id, from, to, kind, detail, patch) => {
+    if (kind === 'hold_placed') {
+      Object.assign(s.db.orders[0], { stage: 'declined', payment_state: 'released' });
+      return Promise.resolve(false);
+    }
+    return real(id, from, to, kind, detail, patch);
+  };
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
+  const o = s.db.orders[0];
+  assertEquals([o.payment_state, o.hold_intent], ['released', null]);
+  const [c] = s.cancels();
+  assertEquals(s.cancels().length, 1);
+  assert(c.url.endsWith('/v1/payment_intents/pi_hold_1/cancel'));
+  assertEquals(c.headers['idempotency-key'], 'cancel-orphan-pi_hold_1');
+  const orphan = s.db.orderEvents.find((e) => e.kind === 'hold_orphaned');
+  assertEquals([orphan?.order_id, orphan?.detail.intent, orphan?.detail.state, orphan?.detail.cancelled], [o.id, 'pi_hold_1', 'released', true]);
+});
+
+Deno.test('hold_expires_at falls back to 7 days, with a log line, when Stripe sends no capture_before', async () => {
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture', latest_charge: charge(null) } }) });
+  await seedDraft(s.db);
+  const logs = await captureLogs(async () =>
+    assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200));
+  assertEquals(s.db.orders[0].hold_expires_at, '2026-12-13T10:00:00.000Z');
+  assert(logs.includes('hold_expiry_fallback'), logs);
 });
 
 Deno.test('retry after a crash mid-move tolerates already-moved uploads', async () => {
@@ -317,6 +390,8 @@ Deno.test('concurrent duplicate deliveries send one order_received whose link wo
   assertEquals(s.emails.length, 1);
   assertEquals(await hashToken(tokenFromLink(s.emails[0].text)!), s.db.orders[0].token_hash);
   assertEquals(s.db.orders[0].hold_intent, 'pi_hold_1');
+  assertEquals(s.cancels().length, 0, 'the run that lost the race finds its intent recorded and cancels nothing');
+  assertEquals(s.holdPosts().every((p) => p.headers['idempotency-key'] === `hold-${s.db.orders[0].id}`), true);
 });
 
 Deno.test('hold_failed after order_received: hold_confirm carries the same link (deterministic token, no rotation)', async () => {
@@ -368,7 +443,8 @@ Deno.test('payment_intent.amount_capturable_updated: a confirmed hold_failed hol
   assertEquals((await deliver(s.deps, event('evt_a0', 'payment_intent.amount_capturable_updated', pi('requires_action')))).status, 200);
   assertEquals(o.payment_state, 'hold_failed', 'only requires_capture counts');
   assertEquals((await deliver(s.deps, event('evt_a1', 'payment_intent.amount_capturable_updated', pi('requires_capture')))).status, 200);
-  assertEquals([o.payment_state, o.hold_expires_at], ['held', '2026-12-13T10:00:00.000Z']);
+  assertEquals([o.payment_state, o.hold_expires_at], ['held', '2026-12-12T22:00:00.000Z']);
+  assert(s.stripe.some((c) => c.method === 'GET' && c.url.endsWith('/v1/payment_intents/pi_hold_1?expand[]=latest_charge')));
   assertEquals((await deliver(s.deps, event('evt_a2', 'payment_intent.amount_capturable_updated', pi('requires_capture')))).status, 200);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_confirmed').length, 1);
   for (const [payment_state, stage] of [['released', 'submitted'], ['captured', 'approved'], ['hold_expired', 'submitted'], ['hold_failed', 'declined']]) {
@@ -527,4 +603,20 @@ Deno.test('payment_intent.succeeded settles a hold capture whose answer was lost
   await deliver(s.deps, event('evt_s4', 'payment_intent.succeeded', succeeded('pi_hold_1')));
   assertEquals([o.stage, o.payment_state], ['declined', 'releasing']);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'release_failed_captured').length, 1);
+});
+
+Deno.test('amount_capturable_updated: a Stripe outage reading capture_before is retried (500); a hold without one falls back to 7 days', async () => {
+  let reply: HoldReply = { status: 500, body: { error: { type: 'api_error' } } };
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_action' } }), retrieveHold: () => reply });
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  const pi = { id: 'pi_hold_1', object: 'payment_intent', status: 'requires_capture' };
+  await captureLogs(async () => assertEquals((await deliver(s.deps, event('evt_a1', 'payment_intent.amount_capturable_updated', pi))).status, 500));
+  assertEquals(o.payment_state, 'hold_failed');
+  reply = { status: 200, body: { id: 'pi_hold_1', status: 'requires_capture', latest_charge: charge(null) } };
+  const logs = await captureLogs(async () =>
+    assertEquals((await deliver(s.deps, event('evt_a1', 'payment_intent.amount_capturable_updated', pi))).status, 200));
+  assertEquals([o.payment_state, o.hold_expires_at], ['held', '2026-12-13T10:00:00.000Z']);
+  assert(logs.includes('hold_expiry_fallback'), logs);
 });

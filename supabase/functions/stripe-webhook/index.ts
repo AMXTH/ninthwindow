@@ -3,7 +3,7 @@ import { orderToken } from '../_shared/orderToken.ts';
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Db, type Deps, type OrderRow } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
-import { createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
+import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -46,7 +46,17 @@ function emailOpts(deps: Deps) {
   return { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' };
 }
 
-const holdExpiry = (deps: Deps) => new Date(deps.now().getTime() + HOLD_DAYS * 86_400_000).toISOString();
+/**
+ * When the hold ends: Stripe's own deadline for the authorization (latest_charge.payment_method_details.card
+ * .capture_before, which the card network sets per brand and transaction type). Only when Stripe sends none does it
+ * fall back to now + 7 days, and says so in the log (no ids or data).
+ */
+function holdExpiry(deps: Deps, pi: PaymentIntent | undefined): string {
+  const t = captureBefore(pi);
+  if (t) return t;
+  console.warn('hold_expiry_fallback', 'no_capture_before');
+  return new Date(deps.now().getTime() + HOLD_DAYS * 86_400_000).toISOString();
+}
 
 /** Stripe answers that a retry can change: outages, idempotency conflicts, rate limits. Everything else is a result. */
 const retryable = (e: unknown) => !(e instanceof StripeError) || e.status >= 500 || e.status === 409 || e.status === 429;
@@ -70,24 +80,51 @@ async function placeHold(deps: Deps, stripe: Stripe, o: OrderRow): Promise<void>
       amount: o.hold_cents, currency: 'usd', customer: o.stripe_customer, payment_method: o.stripe_payment_method,
       payment_method_types: ['card'], capture_method: 'manual', off_session: true, confirm: true,
       description: `NinthWindow order #${o.number} — plan balance hold`,
-      metadata: { orderId: o.id, kind: 'hold' },
+      metadata: { orderId: o.id, kind: 'hold' }, expand: ['latest_charge'],
     }, `hold-${o.id}`);
   } catch (e) {
     if (retryable(e)) throw e; // 500 -> Stripe retries the event
     err = e as StripeError;
     pi = err.paymentIntent;
   }
+  let recorded: boolean;
   if (pi?.status === 'requires_capture') {
-    await deps.db.setPaymentState(o.id, ['fee_paid'], 'held', 'hold_placed', { intent: pi.id },
-      { holdIntent: pi.id, holdExpiresAt: holdExpiry(deps) });
+    recorded = await deps.db.setPaymentState(o.id, ['fee_paid'], 'held', 'hold_placed', { intent: pi.id },
+      { holdIntent: pi.id, holdExpiresAt: holdExpiry(deps, pi) });
   } else if (pi?.id) {
-    await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_failed',
+    recorded = await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_failed',
       { intent: pi.id, pi_status: pi.status ?? null, code: err?.code ?? pi.last_payment_error?.code ?? null, http_status: err?.status ?? 200 },
       { holdIntent: pi.id });
   } else {
     await deps.db.setPaymentState(o.id, ['fee_paid'], 'hold_failed', 'hold_needs_owner',
       { code: err?.code ?? null, status: err?.status ?? null, type: err?.type ?? null });
+    return;
   }
+  if (!recorded) await settleUnrecorded(deps, stripe, o.id, pi);
+}
+
+/**
+ * The order left fee_paid between loading it and recording the intent just created (a concurrent run, or a decline).
+ * A concurrent run of this same step got the same intent (same Idempotency-Key) and recorded it: nothing to do.
+ * Otherwise the intent belongs to no order: cancel it (key cancel-orphan-<pi>) and write hold_orphaned for the owner,
+ * whether or not the cancel worked, so a hold is never left on the card unseen.
+ */
+async function settleUnrecorded(deps: Deps, stripe: Stripe, orderId: string, pi: PaymentIntent): Promise<void> {
+  const now = await deps.db.getOrder(orderId);
+  if (now?.hold_intent === pi.id) return;
+  let cancelled = pi.status === 'canceled';
+  let code: string | null = null;
+  if (!cancelled) {
+    try {
+      await stripe.cancelPaymentIntent(pi.id, {}, `cancel-orphan-${pi.id}`);
+      cancelled = true;
+    } catch (e) {
+      code = e instanceof StripeError ? e.message : 'error';
+    }
+  }
+  await deps.db.addOrderEvent(orderId, 'hold_orphaned',
+    { intent: pi.id, pi_status: pi.status ?? null, state: now?.payment_state ?? null, cancelled, ...(code ? { cancel_error: code } : {}) });
+  console.warn('hold_orphaned', cancelled ? 'cancelled' : 'cancel_failed');
 }
 
 /**
@@ -169,12 +206,26 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
     if (!o) throw new Error('order_missing');
     return o;
   };
+  // The funnel's last step, once per order (a retry sees 'existing'). A counter never fails the event.
+  if (outcome === 'created') await deps.db.insertVisit('paid', (await load()).source).catch(() => {});
+  // Each step runs even when an email before it failed: a lasting Resend problem must never leave the order in
+  // fee_paid with no hold. The first email error is rethrown at the end, so the event stays open and Stripe retries;
+  // every step is idempotent (state guards, email claims, the hold-<orderId> Idempotency-Key).
+  let mailError: unknown = null;
+  const mail = async (o: OrderRow, template: 'order_received' | 'hold_confirm') => {
+    try {
+      await sendOnce(deps, o, template, token);
+    } catch (e) {
+      mailError ??= e;
+    }
+  };
   // The order link goes out first, so the client has it whatever happens to the hold.
-  await sendOnce(deps, await load(), 'order_received', token);
+  await mail(await load(), 'order_received');
   await placeHold(deps, stripe, await load());
   const o = await load();
-  if (o.payment_state === 'hold_failed' && o.hold_intent) await sendOnce(deps, o, 'hold_confirm', token);
+  if (o.payment_state === 'hold_failed' && o.hold_intent) await mail(o, 'hold_confirm');
   await moveUploads(deps.db, await load());
+  if (mailError) throw mailError;
 }
 
 async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
@@ -199,10 +250,18 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
   const id = str(pi.id);
   if (!id || pi.status !== 'requires_capture') return;
   const o = await deps.db.findOrderByHoldIntent(id);
-  if (!o || o.stage === 'declined') return;
+  if (!o || o.stage === 'declined' || !['fee_paid', 'hold_failed'].includes(o.payment_state ?? '')) return;
+  // The event carries latest_charge as an id: read the intent again, expanded, for capture_before. An outage is
+  // retried (500); any other answer falls back to 7 days (logged).
+  let full: PaymentIntent | undefined;
+  try {
+    full = await createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch).retrievePaymentIntent(id, ['latest_charge']);
+  } catch (e) {
+    if (retryable(e)) throw e;
+  }
   // released / captured / hold_expired / held / capturing / releasing are not in `from`: ignored; a repeat is a no-op
   await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
-    { holdExpiresAt: holdExpiry(deps) });
+    { holdExpiresAt: holdExpiry(deps, full) });
 }
 
 /**

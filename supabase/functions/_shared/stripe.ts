@@ -13,6 +13,21 @@ export interface PaymentIntent {
   payment_method?: string | { id: string } | null;
   customer?: string | { id: string } | null;
   last_payment_error?: { code?: string; decline_code?: string } | null;
+  /** An id unless the request expanded it (`expand: ['latest_charge']`). */
+  latest_charge?: string | Charge | null;
+}
+
+export interface Charge {
+  id: string;
+  /** card.capture_before: Unix seconds by which an authorized (uncaptured) charge must be captured. */
+  payment_method_details?: { card?: { capture_before?: number | null } | null } | null;
+}
+
+/** The hold's real authorization deadline, as ISO, from an intent retrieved or created with expand latest_charge. */
+export function captureBefore(pi: PaymentIntent | undefined): string | null {
+  const c = pi?.latest_charge;
+  const t = c && typeof c === 'object' ? c.payment_method_details?.card?.capture_before : null;
+  return typeof t === 'number' && Number.isFinite(t) && t > 0 ? new Date(t * 1000).toISOString() : null;
 }
 
 export class StripeError extends Error {
@@ -60,7 +75,9 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
   };
   return {
     createCheckoutSession: (p: Record<string, Param>) => call<{ id: string; url: string }>('POST', '/checkout/sessions', p),
-    retrievePaymentIntent: async (id: string) => await call<PaymentIntent>('GET', `/payment_intents/${checkId(id)}`),
+    /** `expand` (e.g. ['latest_charge']) goes in the query string as expand[]=…. */
+    retrievePaymentIntent: async (id: string, expand: string[] = []) => await call<PaymentIntent>('GET',
+      `/payment_intents/${checkId(id)}${expand.map((e, i) => `${i ? '&' : '?'}expand[]=${encodeURIComponent(e)}`).join('')}`),
     createPaymentIntent: (p: Record<string, Param>, idempotencyKey: string) =>
       call<PaymentIntent>('POST', '/payment_intents', p, idempotencyKey),
     /** Captures a manual-capture hold in full. */
