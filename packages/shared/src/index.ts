@@ -1,4 +1,3 @@
-export const PACKAGE_NAME = '@ninthwindow/shared';
 export * from './types.ts';
 export * from './pricing.ts';
 export * from './questions.ts';

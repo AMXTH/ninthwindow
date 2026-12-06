@@ -147,7 +147,6 @@ export interface Db {
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
-  rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
   /** Claims an email_* send for an order: true only for the first caller (unique partial index), or for a
    * taker-over of a claim still unsent after 10 minutes. */
@@ -305,9 +304,6 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     async createBriefUrl(path) {
       const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
       return must(r)!.signedUrl;
-    },
-    async rotateOrderToken(orderId, tokenHash) {
-      must(await sb.from('orders').update({ token_hash: tokenHash }).eq('id', orderId));
     },
     async setOrderUploads(orderId, uploads) {
       must(await sb.from('orders').update({ uploads }).eq('id', orderId));
@@ -587,11 +583,6 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
-    rotateOrderToken(orderId, h) {
-      const o = orders.find((x) => x.id === orderId);
-      if (o) o.token_hash = h;
-      return Promise.resolve();
-    },
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;
