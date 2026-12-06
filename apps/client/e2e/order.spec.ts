@@ -294,6 +294,13 @@ test('hold_failed: a card Stripe refuses says so and keeps Confirm your card', a
   expect(await page.evaluate(() => (window as unknown as { __stripeCalls: { data: unknown }[] }).__stripeCalls[0]!.data)).toBeUndefined();
 });
 
+test('hold_failed with nothing to confirm (no saved card): no Confirm your card, we will be in touch', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'hold_failed', confirmable: false }));
+  await expect(page.getByText("We couldn't place the hold on your card. We'll be in touch to sort it out.")).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toHaveCount(0);
+  await expect(approveKey(page)).toHaveCount(0);
+});
+
 test('hold_expired: an honest card and no approve', async ({ page }) => {
   await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_expired' }));
   await expect(page.getByText("Your card hold expired — we'll be in touch to set it up again.")).toBeVisible();

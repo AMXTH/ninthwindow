@@ -3,7 +3,7 @@ import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
 
-const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary'];
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -16,6 +16,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
+    confirmable: true,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
@@ -68,4 +69,12 @@ Deno.test('order-view: rate limit 30/min per token, keyed on the token hash; the
   assert(keys.includes(await hashToken(TOKEN)));
   assert(!keys.includes(TOKEN));
   assert(!logs.includes(TOKEN));
+});
+
+Deno.test('order-view: confirmable says whether a failed hold has an intent the client can confirm (never the id)', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, { stage: 'submitted', payment_state: 'hold_failed', hold_intent: null });
+  const body = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals([body.paymentState, body.confirmable], ['hold_failed', false]);
+  assert(!JSON.stringify(body).includes('pi_'));
 });

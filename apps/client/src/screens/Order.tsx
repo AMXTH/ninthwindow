@@ -44,7 +44,7 @@ function news(v: OrderView): string {
   if (v.stage === 'declined') return 'Brief declined. You keep your brief.';
   if (isBuilding(v.stage)) return "Approved. We're building your app.";
   if (v.paymentState === 'capturing') return "We're confirming your payment.";
-  if (v.paymentState === 'hold_failed') return 'Your card needs one more check.';
+  if (v.paymentState === 'hold_failed') return v.confirmable === false ? "We couldn't place the hold on your card." : 'Your card needs one more check.';
   if (v.paymentState === 'hold_expired') return 'Your card hold expired.';
   if (v.stage === 'brief' && v.paymentState === 'held') return `Your brief is ready. ${hold} is held on your card.`;
   return headline(v);
@@ -345,7 +345,8 @@ export function Order({ token }: { token: string }) {
   const hold = dollars(view.holdCents);
   const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
-  const needsCard = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
+  const holdFailed = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
+  const needsCard = holdFailed && view.confirmable !== false;
   const holdNote = view.stage === 'submitted' || view.stage === 'brief';
   const showHold = ps === 'held' || ps === 'capturing';
 
@@ -432,6 +433,11 @@ export function Order({ token }: { token: string }) {
         <Card className="nw-order__note" tone="flag">
           <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />Your card needs one more check before we can hold {hold} for the build.</p>
           {cardError && <p className="nw-error" role="alert">{cardError}</p>}
+        </Card>
+      )}
+      {holdFailed && !needsCard && (
+        <Card className="nw-order__note" tone="flag">
+          <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />We couldn't place the hold on your card. We'll be in touch to sort it out.</p>
         </Card>
       )}
       {holdNote && ps === 'hold_expired' && (

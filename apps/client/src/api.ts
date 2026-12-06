@@ -198,6 +198,8 @@ export type OrderView = {
   /** When the order was made (ISO): the brief is due 72 hours later. */
   createdAt: string | null;
   summary: SummaryCard[];
+  /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
+  confirmable?: boolean;
   briefUrl?: string;
 };
 export type OrderAction = { stage: Stage; paymentState: PaymentState | null };
