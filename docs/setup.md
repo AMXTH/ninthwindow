@@ -225,6 +225,11 @@ time, run them by hand, **Supabase first**:
    - **https://ninthwindow.app/**: the public site.
    - **https://ninthwindow.app/dev/**: your preview with the **Dev tools** panel (notes straight to GitHub issues).
      On your phone it installs as a separate app called "NinthWindow (dev)".
+     The Dev tools panel asks once for a GitHub token. Make a **fine-grained** one (GitHub → your picture →
+     **Settings → Developer settings → Fine-grained tokens → Generate new token**): repository access **Only
+     AMXTH/ninthwindow**, permissions **Issues: Read and write** and nothing else, expiry 90 days. It stays on that
+     phone. Use only `/dev/` for notes, and never paste the token anywhere else.
+   - The preview uses the same payments and database as the public site: an order paid from `/dev/` is a real order.
 
 After that, whenever both the site and the functions change together (for example the payment step), let both
 deploys finish before testing: an old page talking to new functions can refuse a payment with "bad quote" until the
