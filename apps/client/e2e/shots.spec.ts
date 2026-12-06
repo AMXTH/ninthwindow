@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mockBackend } from './mock.ts';
+import { mockBackend, seedFlow, TOKEN } from './mock.ts';
 
 /**
  * Phone screenshots (390×844, scale 1) for visual review, saved to docs/spec/shots/. Off by default:
@@ -57,4 +57,48 @@ test('Save sheet', async ({ page }) => {
   await page.getByRole('button', { name: 'Save for later' }).click();
   await page.getByLabel('Email').fill('maria@example.com');
   await page.screenshot({ path: out('savesheet') });
+});
+
+// ---------- Task 12: summary, plan, paid ----------
+const out12 = (name: string) => `../../docs/spec/shots/task12-${name}.png`;
+const CARDS = [
+  { key: 'purpose', title: "What it's for", text: 'A plant-care tracker that reminds me when each houseplant needs water.', flagged: false, note: '' },
+  { key: 'main_screen', title: 'Main screen', text: 'A shelf of plant cards, thirstiest first, with a water drop meter on each.', flagged: false, note: '' },
+  { key: 'remembers', title: 'What it remembers', text: 'Plant names and last watering date.', flagged: false, note: '' },
+  { key: 'look', title: 'Look & feel', text: 'Calm greens, rounded, like a little garden journal.', flagged: false, note: '' },
+];
+const ANSWERS = { purpose: 'A plant tracker', main_screen: 'A shelf of plants', remembers: 'Plant names', look: 'Calm greens' };
+
+test('Summary with one card flagged and a note', async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 2, fallback: false } }));
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS });
+  await page.goto('/#summary');
+  await page.getByRole('button', { name: "Mark What it's for as right" }).click();
+  await page.getByRole('button', { name: 'Mark Main screen as right' }).click();
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Also photos of each plant, and when I repotted it.');
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.screenshot({ path: out12('summary'), fullPage: true });
+});
+
+test('Plan with the dial on 2 weeks', async ({ page }) => {
+  await mockBackend(page);
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false }, plan: 'two_weeks' });
+  await page.goto('/#plan');
+  await expect(page.getByTestId('plan-total')).toHaveText('$99');
+  await page.getByLabel('First name').fill('Maria');
+  await page.getByLabel('Email').fill('maria@example.com');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.screenshot({ path: out12('plan'), fullPage: true });
+});
+
+test('Paid with the order link ready', async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.on('order-link', () => ({ json: { orderToken: 'order-token-abcdefghijklmnopqrstuvwxyz0123456' } }));
+  await seedFlow(page, { firstName: 'Maria' });
+  await page.goto('/#paid-cs_test_a1B2c3D4e5F6g7H8i9J0');
+  await expect(page.getByRole('button', { name: 'Open my order page' })).toBeVisible();
+  await page.screenshot({ path: out12('paid') });
 });

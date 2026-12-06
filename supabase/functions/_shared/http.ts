@@ -1,12 +1,12 @@
 // 5173: vite dev server, 4173: vite preview (the built site, locally)
 export const ALLOWED_ORIGINS = ['https://ninthwindow.app', 'http://localhost:5173', 'http://localhost:4173'];
 
-export function corsHeaders(origin?: string | null): Record<string, string> {
+export function corsHeaders(origin?: string | null, methods = 'POST, OPTIONS'): Record<string, string> {
   const h: Record<string, string> = { Vary: 'Origin' };
   if (origin && ALLOWED_ORIGINS.includes(origin)) {
     h['Access-Control-Allow-Origin'] = origin;
     h['Access-Control-Allow-Headers'] = 'content-type, authorization, apikey';
-    h['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
+    h['Access-Control-Allow-Methods'] = methods;
   }
   return h;
 }
@@ -39,12 +39,15 @@ export async function readJson(req: Request): Promise<Record<string, unknown> | 
   }
 }
 
-/** Wraps a POST handler with preflight, method check and a no-detail 500 on unexpected errors. */
-export function endpoint(name: string, fn: (req: Request, origin: string | null) => Promise<Response>) {
+/** Wraps a POST handler (`{ get: true }`: GET as well) with preflight, method check and a no-detail 500 on unexpected errors. */
+export function endpoint(
+  name: string, fn: (req: Request, origin: string | null) => Promise<Response>, opts: { get?: boolean } = {},
+) {
   return async (req: Request): Promise<Response> => {
     const origin = req.headers.get('origin');
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin) });
-    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin);
+    const methods = opts.get ? 'GET, POST, OPTIONS' : 'POST, OPTIONS';
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin, methods) });
+    if (req.method !== 'POST' && !(opts.get && req.method === 'GET')) return json({ error: 'method_not_allowed' }, 405, origin);
     try {
       return await fn(req, origin);
     } catch {

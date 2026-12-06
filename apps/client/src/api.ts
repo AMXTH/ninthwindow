@@ -180,6 +180,8 @@ type RawDraft = Omit<Draft, 'uploads'> & { uploads?: unknown };
 /** The visit kinds the client may record (track/index.ts CLIENT_KINDS; 'paid' is the webhook's alone). */
 export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
+/** Today's prices from the `prices` function: exactly what checkout will charge (cents; hold = total − fee). */
+export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }> };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
   | 'fee_paid' | 'hold_pending' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
@@ -239,6 +241,11 @@ export const api = {
   summarize: (resumeToken: string, mode: 'initial' | 'rewrite') =>
     guarded<SummaryResult>('summarize', { resumeToken, mode }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string }) => guarded<{ url: string }>('checkout', c),
+  /** Public and rate-limited: no Turnstile. */
+  prices: () => call<Prices>('prices', {}),
+  /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:
+   * 404 not_yet before that, 410 expired a day after. The session id is the credential: no Turnstile. */
+  orderLink: (sessionId: string) => call<{ orderToken: string }>('order-link', { sessionId }),
   // The order token is the credential for these: no Turnstile.
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),

@@ -29,23 +29,27 @@ export function isOffline(err: ApiError): boolean {
 let chain: Promise<unknown> = Promise.resolve();
 let waiting: Promise<SaveOutcome> | null = null;
 
+type SaveOpts = { email?: string; summary?: boolean };
+
 /**
  * Saves the draft. Every save, with or without an email, runs through one queue, so two can never race to create
  * two drafts. Plain saves requested while one is already waiting share it (it reads the latest answers when it runs).
- * Never throws.
+ * `summary: true` also sends this phone's summary cards (with their flags and notes, read when the save runs); the
+ * server keeps its own answersHash. Never throws.
  */
-export function syncDraft(opts: { email?: string } = {}): Promise<SaveOutcome> {
-  if (!opts.email && waiting) return waiting;
+export function syncDraft(opts: SaveOpts = {}): Promise<SaveOutcome> {
+  const plain = !opts.email && !opts.summary;
+  if (plain && waiting) return waiting;
   const p = chain.then(() => {
-    if (!opts.email) waiting = null;
-    return saveOnce(opts.email);
+    if (plain) waiting = null;
+    return saveOnce(opts);
   });
-  if (!opts.email) waiting = p;
+  if (plain) waiting = p;
   chain = p.catch(() => undefined);
   return p;
 }
 
-async function saveOnce(email?: string): Promise<SaveOutcome> {
+async function saveOnce({ email, summary }: SaveOpts): Promise<SaveOutcome> {
   for (let attempt = 0; ; attempt++) {
     const f = useFlow.getState();
     try {
@@ -54,6 +58,8 @@ async function saveOnce(email?: string): Promise<SaveOutcome> {
         answers: visibleAnswers(f.answers), // answers to a branch the client turned off never leave the phone
         source: f.source,
         ...(email ? { email } : {}),
+        // only the cards: the fingerprint and ticks stay on this phone
+        ...(summary && f.summary ? { summary: { cards: f.summary.cards } } : {}),
       });
       // Only the server's token is kept, and only in useFlow: it is never shown or logged.
       if (r.resumeToken !== useFlow.getState().resumeToken) useFlow.getState().setResumeToken(r.resumeToken);
@@ -73,7 +79,7 @@ async function saveOnce(email?: string): Promise<SaveOutcome> {
         useFlow.getState().setUploads([]);
         continue;
       }
-      // the sheet reports its own errors; only plain saves drive the banner
+      // the sheet reports its own errors; other saves drive the banner
       if (!email) useSync.setState({ status: isOffline(err) ? 'offline' : 'failed' });
       return { ok: false, error: err };
     }

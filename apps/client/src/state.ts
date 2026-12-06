@@ -7,7 +7,12 @@ import type { Answers, PlanId, SummaryCard } from '@ninthwindow/shared';
  * `api.resumeDraft` adapts its paths to this shape. Thumbnails stay in memory, not here.
  */
 export type Upload = { path: string };
-export type Summary = { cards: SummaryCard[]; fallback: boolean };
+/**
+ * The summary as this phone last saw it. `answersKey` fingerprints the answers it was made from (Summary asks the
+ * server again only when they change, so edits to a fallback summary are not lost); `ticked` are the cards the client
+ * marked right (✓), which only this screen needs.
+ */
+export type Summary = { cards: SummaryCard[]; fallback: boolean; answersKey?: string; ticked?: string[] };
 
 export const MAX_ROUNDS = 3;
 

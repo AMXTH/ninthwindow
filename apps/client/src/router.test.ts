@@ -37,6 +37,19 @@ describe('parseRoute', () => {
     expect(parseRoute('#resume-<x>')).toEqual({ name: 'home' });
   });
 
+  it('reads the Paid link Stripe returns to (#paid-<Checkout Session id>), and plain #paid', () => {
+    // supabase/functions/checkout: success_url `${SITE}/#paid-{CHECKOUT_SESSION_ID}`
+    const id = 'cs_test_a1B2c3D4e5F6g7H8i9J0_kLmN';
+    expect(parseRoute(`#paid-${id}`)).toEqual({ name: 'paid', sessionId: id });
+    expect(parseRoute('#paid')).toEqual({ name: 'paid' });
+    expect(parseRoute(`#paid-cs_${'a'.repeat(252)}`)).toEqual({ name: 'paid', sessionId: `cs_${'a'.repeat(252)}` });
+    for (const bad of ['#paid-', '#paid-cs_', '#paid-pi_123', '#paid-cs_a-b', `#paid-cs_${'a'.repeat(253)}`, '#paid-{CHECKOUT_SESSION_ID}']) {
+      expect(parseRoute(bad), bad).toEqual({ name: 'home' });
+    }
+    expect(redactedHref(parseRoute(`#paid-${id}`))).toBe('#paid-…');
+    expect(hrefOf(parseRoute(`#paid-${id}`))).toBe(`#paid-${id}`);
+  });
+
   it('reads a widget-app start link', () => {
     expect(parseRoute('#start-eight-windows')).toEqual({ name: 'start', app: 'eight-windows' });
     expect(parseRoute('#start-')).toEqual({ name: 'home' });

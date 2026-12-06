@@ -1,4 +1,5 @@
-import type { PlanId, PriceSettings } from './pricing.ts';
+import { quote, type PlanId, type PriceSettings } from './pricing.ts';
+import type { Db } from './db.ts';
 
 export const PLANS: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
 export const TIERS = ['founding', 'standard'] as const;
@@ -26,4 +27,16 @@ export function readPrices(raw: unknown, foundingLimit: number): PriceSettings |
     }
   }
   return { founding: p.founding as PriceSettings['founding'], standard: p.standard as PriceSettings['standard'], foundingLimit };
+}
+
+/**
+ * The price of `plan` right now: one read of the settings row (owner-edited prices, founding limit, paid-order count)
+ * through the shared `quote()`, the same rule as SQL next_tier() (founding while paid_orders_count < founding_limit).
+ * checkout charges this and `prices` shows it, so the client always sees what it will be charged. Throws on bad settings.
+ */
+export async function quoteNow(db: Db): Promise<(plan: PlanId) => ReturnType<typeof quote>> {
+  const pricing = await db.getPricing();
+  const prices = readPrices(pricing.prices, pricing.foundingLimit);
+  if (!prices) throw new Error('bad_prices');
+  return (plan) => quote(plan, pricing.paidOrdersCount, prices);
 }

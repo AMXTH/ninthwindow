@@ -43,6 +43,7 @@ export interface OrderRow {
   /** Object path in the private `briefs` bucket (set by the owner, Plan 2). */
   brief_path?: string | null;
   approved_at?: string | null; // ISO
+  created_at?: string; // ISO (database default)
 }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
@@ -118,6 +119,8 @@ export interface Db {
   getOrder(id: string): Promise<OrderRow | null>;
   findOrderByTokenHash(hash: string): Promise<OrderRow | null>;
   findOrderByHoldIntent(pi: string): Promise<OrderRow | null>;
+  /** The order a Checkout Session created (orders.stripe_session_id is unique), or null before the webhook made it. */
+  findOrderBySessionId(sessionId: string): Promise<OrderRow | null>;
   /** Guarded transition + order_events row in one transaction. False (nothing written) when the state is not in `from`. */
   setPaymentState(
     orderId: string, from: string[], to: string, kind: string, detail: Record<string, unknown>,
@@ -191,7 +194,7 @@ export interface Db {
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,'
-  + 'brief_path,approved_at';
+  + 'brief_path,approved_at,created_at';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -268,6 +271,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async findOrderByHoldIntent(pi) {
       return must(await sb.from('orders').select(ORDER_COLS).eq('hold_intent', pi).maybeSingle()) as OrderRow | null;
+    },
+    async findOrderBySessionId(sessionId) {
+      return must(await sb.from('orders').select(ORDER_COLS).eq('stripe_session_id', sessionId).maybeSingle()) as OrderRow | null;
     },
     async setPaymentState(orderId, from, to, kind, detail, patch = {}) {
       return must(await sb.rpc('set_payment_state', {
@@ -503,6 +509,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [],
+        created_at: now().toISOString(),
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;
@@ -517,6 +524,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     getOrder: (id) => Promise.resolve(orders.find((x) => x.id === id) ?? null),
     findOrderByTokenHash: (h) => Promise.resolve(orders.find((x) => x.token_hash === h) ?? null),
     findOrderByHoldIntent: (pi) => Promise.resolve(orders.find((x) => x.hold_intent === pi) ?? null),
+    findOrderBySessionId: (sid) => Promise.resolve(orders.find((x) => x.stripe_session_id === sid) ?? null),
     setPaymentState(orderId, from, to, kind, detail, patch = {}) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || !o.payment_state || !from.includes(o.payment_state)) return Promise.resolve(false);

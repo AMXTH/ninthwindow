@@ -2,9 +2,8 @@ import { hashToken } from '../_shared/tokens.ts';
 import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
-import { quote } from '../_shared/pricing.ts';
 import { createStripe } from '../_shared/stripe.ts';
-import { isPlan, readPrices, SITE } from '../_shared/orders.ts';
+import { isPlan, quoteNow, SITE } from '../_shared/orders.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_NAME = 60;
@@ -46,11 +45,8 @@ export function makeHandler(deps: Deps) {
     if (draftEndSec - nowSec < MIN_SESSION_SEC) return json({ error: 'draft_expiring' }, 410, origin);
     const sessionEndSec = Math.min(draftEndSec, nowSec + MAX_SESSION_SEC);
 
-    // Same rule as next_tier(): founding while paid_orders_count < settings.founding_limit, on one read of the row.
-    const pricing = await deps.db.getPricing();
-    const prices = readPrices(pricing.prices, pricing.foundingLimit);
-    if (!prices) throw new Error('bad_prices');
-    const q = quote(b.plan, pricing.paidOrdersCount, prices);
+    // Same rule as next_tier(), on one read of the settings row; `prices` shows the client exactly this (quoteNow).
+    const q = (await quoteNow(deps.db))(b.plan);
 
     const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
     const session = await stripe.createCheckoutSession({
@@ -64,7 +60,8 @@ export function makeHandler(deps: Deps) {
       // The webhook trusts these (signed by Stripe) and re-checks amount_total against fee.
       metadata: { draftId: d.id, plan: b.plan, tier: q.tier, fee: q.fee, total: q.total, hold: q.hold, firstName },
       expires_at: sessionEndSec,
-      success_url: `${SITE}/#paid`,
+      // Stripe puts the session id in place of the placeholder; the Paid screen asks order-link for the order page with it.
+      success_url: `${SITE}/#paid-{CHECKOUT_SESSION_ID}`,
       cancel_url: `${SITE}/#plan`,
     });
     if (typeof session?.url !== 'string' || !session.url.startsWith('https://')) throw new Error('stripe_no_url');

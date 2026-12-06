@@ -11,7 +11,8 @@ export type Route =
   | { name: 'refs' }
   | { name: 'summary' }
   | { name: 'plan' }
-  | { name: 'paid' }
+  /** Stripe's return (`#paid-<Checkout Session id>`, checkout success_url); plain `#paid` still works. */
+  | { name: 'paid'; sessionId?: string }
   | { name: 'order'; token: string }
   | { name: 'resume'; token: string }
   /** A widget app's link (`#start-eight-windows`): skips Home, records the source, opens the first question. */
@@ -20,6 +21,8 @@ export type Route =
 const SIMPLE = new Set(['home', 'refs', 'summary', 'plan', 'paid']);
 /** Order and resume tokens are base64url (43 chars today); anything else is not a token. */
 const TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
+/** A Stripe Checkout Session id: `cs_` then base62 or underscores, 255 characters at most. */
+const SESSION_ID = /^cs_[A-Za-z0-9_]{1,252}$/;
 const APP = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const QUESTION_IDS = new Set(QUESTIONS.map((q) => q.id));
 
@@ -40,6 +43,8 @@ export function parseRoute(hash: string): Route {
       return TOKEN.test(rest) ? { name: head, token: rest } : HOME;
     case 'start':
       return APP.test(rest) ? { name: 'start', app: rest } : HOME;
+    case 'paid':
+      return SESSION_ID.test(rest) ? { name: 'paid', sessionId: rest } : HOME;
     default:
       return HOME;
   }
@@ -51,6 +56,7 @@ export function hrefOf(r: Route): string {
     case 'order': return `#order-${r.token}`;
     case 'resume': return `#resume-${r.token}`;
     case 'start': return `#start-${r.app}`;
+    case 'paid': return r.sessionId ? `#paid-${r.sessionId}` : '#paid';
     default: return `#${r.name}`;
   }
 }
@@ -63,9 +69,11 @@ export function canonicalHash(hash: string): string | null {
   return href === hash ? null : href;
 }
 
-/** The route with any token blanked out: safe for dev notes, logs and analytics. Tokens never leave the URL bar. */
+/** The route with any token (or Checkout Session id) blanked out: safe for dev notes, logs and analytics. Tokens never
+ * leave the URL bar. */
 export function redactedHref(r: Route): string {
   if (r.name === 'order' || r.name === 'resume') return `#${r.name}-…`;
+  if (r.name === 'paid' && r.sessionId) return '#paid-…';
   return hrefOf(r);
 }
 

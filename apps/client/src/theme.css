@@ -301,3 +301,122 @@ textarea.nw-answer__text { resize: vertical; }
   /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */
   .nw-hold[data-holding='true'] .nw-hold__fill { transition: stroke-dashoffset var(--hold-ms, 900ms) linear !important; }
 }
+
+/* ---------- plan dial: a knurled rubber knob in a recessed collar, three detents, its scale lit in mint ---------- */
+.nw-dial { position: relative; height: 210px; margin: 0 auto; width: 100%; max-width: 330px; }
+/* the knob's centre: 50% across, 130px down */
+.nw-dial__scale { position: absolute; left: 50%; top: 30px; width: 200px; height: 200px; margin-left: -100px; overflow: visible; pointer-events: none; }
+.nw-dial__tick { stroke: #c9cdd3; stroke-width: 2; stroke-linecap: round; }
+.nw-dial__tick--major { stroke: #9ea2aa; stroke-width: 3; }
+.nw-dial__tick--lit { stroke: var(--acc); filter: drop-shadow(0 0 2.5px rgba(60, 207, 154, .9)); }
+.nw-dial__collar {
+  position: absolute; left: 50%; top: 130px; width: 128px; height: 128px; margin: -64px 0 0 -64px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, #e2e5e9, #eceef1 70%);
+  box-shadow: inset 0 3px 7px rgba(20, 21, 24, .18), inset 0 -1px 0 rgba(255, 255, 255, .7), 0 1px 0 #fff;
+}
+.nw-dial__knob {
+  position: absolute; left: 50%; top: 130px; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%;
+  cursor: grab; touch-action: none; outline: none;
+  /* soft satin rubber: a wide faint bloom near the light, never a hot spot */
+  background: radial-gradient(circle at 34% 26%, rgba(255, 255, 255, .7), rgba(255, 255, 255, 0) 46%),
+    radial-gradient(circle at 35% 28%, #fbfbfc, #e6e8eb 58%, #cfd3d8 100%);
+  box-shadow: inset 0 1.5px 0 #fff, inset 0 -4px 0 rgba(20, 21, 24, .08),
+    0 1px 1px rgba(20, 21, 24, .18), 0 7px 12px -4px rgba(20, 21, 24, .28), 0 20px 30px -16px rgba(20, 21, 24, .4);
+}
+.nw-dial__knob:active { cursor: grabbing; }
+.nw-dial__knob:focus-visible { box-shadow: inset 0 1.5px 0 #fff, inset 0 -4px 0 rgba(20, 21, 24, .08), 0 0 0 3px var(--bg), 0 0 0 5px var(--acc); }
+.nw-dial__cap { position: absolute; inset: 0; border-radius: 50%; transition: transform .24s cubic-bezier(.3, 1.5, .5, 1); }
+.nw-dial__knurl {
+  position: absolute; inset: 3px; border-radius: 50%;
+  background: repeating-conic-gradient(rgba(20, 21, 24, .2) 0 2.5deg, rgba(255, 255, 255, .85) 2.5deg 4deg, transparent 4deg 7deg);
+  -webkit-mask: radial-gradient(circle closest-side, transparent 82%, #000 84%, #000 97%, transparent); mask: radial-gradient(circle closest-side, transparent 82%, #000 84%, #000 97%, transparent);
+}
+/* the indicator: an inked groove from the rim toward the centre */
+.nw-dial__mark {
+  position: absolute; left: 50%; top: 13px; width: 5px; height: 30px; margin-left: -2.5px; border-radius: 3px;
+  background: var(--ink); box-shadow: inset 0 1px 1px rgba(0, 0, 0, .6), 0 1px 0 rgba(255, 255, 255, .8);
+}
+.nw-dial__label {
+  position: absolute; height: 44px; padding: 0 12px; gap: 7px; border-radius: 99px; font-size: 13px; white-space: nowrap;
+  background: transparent; box-shadow: none; color: var(--mute);
+}
+.nw-dial__label:active { transform: none; box-shadow: none; }
+.nw-dial__label[data-on] { color: var(--ink); }
+/* left of the knob, above it, right of it (the knob's centre is 50% / 130px) */
+.nw-dial__label--0 { right: calc(50% + 66px); top: 88px; transform: translateY(-50%); }
+.nw-dial__label--1 { left: 50%; top: 4px; transform: translateX(-50%); }
+.nw-dial__label--2 { left: calc(50% + 66px); top: 88px; transform: translateY(-50%); }
+.nw-dial__label--0:active { transform: translateY(-50%); }
+.nw-dial__label--1:active { transform: translateX(-50%); }
+.nw-dial__label--2:active { transform: translateY(-50%); }
+
+/* ---------- busy spinner: a mint arc running round a recessed ring (it stands still under reduced motion) ---------- */
+.nw-spin {
+  flex: none; display: inline-block; width: 18px; height: 18px; border-radius: 50%;
+  border: 3px solid #e3e6ea; border-top-color: var(--acc); box-shadow: 0 0 6px rgba(60, 207, 154, .35);
+  animation: nw-turn .9s linear infinite;
+}
+.nw-spin--dark { border-color: #2c2e33; border-top-color: var(--acc); }
+@keyframes nw-turn { to { transform: rotate(1turn); } }
+/* a text-sized key (Save for later under the summary keys): still a 44 px target */
+.nw-textkey {
+  appearance: none; border: 0; background: none; padding: 0 6px; margin: 0; min-height: 44px; cursor: pointer;
+  font: inherit; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #c9cdd3;
+  border-radius: 10px;
+}
+.nw-textkey:focus { outline: none; }
+.nw-textkey:focus-visible { box-shadow: var(--focus); }
+
+/* ---------- summary review ---------- */
+.nw-summary { gap: 14px; }
+.nw-sumcards { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.nw-sumcard { display: grid; gap: 10px; transition: box-shadow .5s ease-out; }
+.nw-sumcard__row { display: flex; align-items: flex-start; gap: 12px; }
+.nw-sumcard__body { display: grid; gap: 4px; padding-top: 2px; }
+.nw-sumcard__keys { display: grid; gap: 8px; flex: none; }
+.nw-sumcard__keys .nw-key { width: 44px; padding: 0; }
+.nw-sumcard__note, .nw-sumcard__edit { font-size: 15px; }
+.nw-sumcard__edit { padding: 10px 12px; resize: vertical; }
+/* a card that came back rewritten glows mint for a moment */
+.nw-sumcard[data-fresh] { box-shadow: 0 0 0 2px var(--acc), 0 0 24px rgba(60, 207, 154, .45), var(--lift-card); transition: none; }
+.nw-sumwait { padding: 18px 16px; }
+.nw-sumwait .nw-row { gap: 12px; }
+.nw-sumfoot { gap: 10px; }
+.nw-sumfoot__line { display: flex; justify-content: center; align-items: center; margin-top: -4px; white-space: pre; }
+
+/* ---------- plan ---------- */
+.nw-plan { gap: 14px; }
+.nw-plan__device { display: grid; gap: 12px; }
+/* the readout: a recessed glass window in the table under the dial; only it and the LEDs give off light */
+.nw-readout {
+  min-height: 104px; border-radius: 22px; padding: 14px 18px; color: #fff; display: grid; align-content: center; gap: 2px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 38%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, .025) 0 1px, transparent 1px 3px),
+    radial-gradient(120% 140% at 30% 0%, #26282d, #131417 70%);
+  box-shadow: inset 0 3px 8px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(0, 0, 0, .4), 0 1px 0 #fff, 0 0 0 5px #e6e8ec, 0 1px 0 5px #fff;
+}
+.nw-readout__top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.nw-readout__plan { font: 700 14px var(--font); color: #b9bdc4; }
+.nw-readout__total {
+  font: 800 46px/1 var(--display); letter-spacing: -.02em; font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 18px rgba(60, 207, 154, .28);
+}
+.nw-readout__wait { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: #d5d8dd; font-size: 14px; }
+.nw-readout__retry { height: 44px; padding: 0 18px; font-size: 14px; }
+.nw-chip--glow { background: rgba(60, 207, 154, .14); color: #8ff0c9; }
+.nw-plan__breakdown { text-align: center; color: var(--ink-2); padding: 0 6px; }
+.nw-plan__breakdown > span { white-space: nowrap; }
+.nw-plan__fields { display: grid; gap: 8px; }
+.nw-plan__problem { display: grid; gap: 10px; justify-items: start; }
+
+/* ---------- paid ---------- */
+.nw-paid { gap: 16px; padding-top: 4vh; }
+.nw-paid__stamp {
+  width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(130% 120% at 30% 15%, #fff, #eceef1 60%, #dfe2e6);
+  box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--lift-key);
+}
+.nw-paid__stamp .nw-led { width: 16px; height: 16px; }
+.nw-paid__card { padding: 18px 16px; }
+.nw-paid__card .nw-row { gap: 12px; }
+.nw-paid__inbox { display: grid; gap: 12px; justify-items: start; }

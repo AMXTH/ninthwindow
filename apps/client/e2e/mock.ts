@@ -4,6 +4,25 @@ export const FUNCTIONS = 'https://fn.test/functions/v1';
 export const STORAGE = 'https://storage.test';
 export const TOKEN = 'e2e-resume-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
+/** What the `prices` function answers with the default settings (founding tier). */
+export const FOUNDING_PRICES = {
+  tier: 'founding', feeCents: 1500,
+  plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
+    thirty_days: { totalCents: 14900, holdCents: 13400 } },
+};
+
+/**
+ * Puts a draft on this phone (the persisted `nw-flow` state) before the app first loads, once per test: a reload keeps
+ * whatever the app has written since.
+ */
+export async function seedFlow(page: Page, state: Record<string, unknown>) {
+  await page.addInitScript((s) => {
+    if (sessionStorage.getItem('e2e-seeded')) return;
+    sessionStorage.setItem('e2e-seeded', '1');
+    localStorage.setItem('nw-flow', JSON.stringify({ state: s, version: 1 }));
+  }, { resumeToken: null, answers: {}, uploads: [], summary: null, roundsLeft: 3, plan: null, email: '', firstName: '', source: null, ...state });
+}
+
 /** A call the app made to a mocked function. */
 export type Call = { name: string; body: Record<string, unknown> };
 type Reply = { status?: number; json?: unknown } | 'abort';
@@ -42,6 +61,7 @@ export async function mockBackend(page: Page) {
     }),
     'upload-remove': () => ({ json: { removed: true } }),
     track: () => ({ status: 204 }),
+    prices: () => ({ json: FOUNDING_PRICES }),
   };
 
   await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', (r) =>

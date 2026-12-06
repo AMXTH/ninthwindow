@@ -1,0 +1,189 @@
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import type { PlanId } from '@ninthwindow/shared';
+import { api, ApiError, type Prices } from '../api.ts';
+import { go } from '../router.ts';
+import { useFlow } from '../state.ts';
+import { isOffline, syncDraft } from '../sync.ts';
+import { Card } from '../ui/Card.tsx';
+import { Key } from '../ui/Key.tsx';
+import { Pill } from '../ui/Pill.tsx';
+import { PlanDial, PLAN_NAME } from '../ui/PlanDial.tsx';
+import { Chevron } from './parts.tsx';
+
+/** Same rule as draft-save and checkout (EMAIL_RE). */
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** checkout keeps the first 60 characters of a name. */
+const MAX_NAME = 60;
+/** The brief promise (settings.briefHours). */
+const BRIEF_HOURS = 72;
+
+/** Whole dollars without cents ($15), otherwise with them ($15.50). */
+export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
+
+type Load = { state: 'loading' } | { state: 'ok'; prices: Prices } | { state: 'error' };
+/** A failed checkout: what to say, and whether the fix is a fresh copy of the draft or another look at the summary. */
+type Problem = { text: string; fix?: 'fresh' | 'summary' };
+
+function checkoutProblem(e: ApiError, hasPhotos: boolean): Problem {
+  const photos = hasPhotos ? ' Photos you added will need adding again.' : '';
+  if (e.code === 'draft_expiring') {
+    return { text: `Your saved answers expire in a few minutes, too soon to pay for them safely. Make a fresh copy to carry on.${photos}`, fix: 'fresh' };
+  }
+  if (e.status === 410 || e.status === 404) return { text: `Your saved answers have run out. Make a fresh copy to carry on.${photos}`, fix: 'fresh' };
+  if (e.code === 'no_summary') return { text: 'Your summary needs one more look before you pay.', fix: 'summary' };
+  if (isOffline(e)) return { text: "You're offline. Connect, then continue to payment." };
+  if (e.status === 429) return { text: 'Too many tries just now. Wait a minute, then try again.' };
+  if (e.code === 'turnstile_failed' || e.code.startsWith('turnstile')) return { text: "We couldn't check this browser just now. Please try again." };
+  return { text: "We couldn't open the payment page just now. Please try again." };
+}
+
+/**
+ * Pick a plan on the dial, see today's prices (exactly what checkout will charge, from the `prices` function), give a
+ * first name and email, and go to Stripe Checkout for the brief fee. The rest of the plan is held, not charged.
+ */
+export function Plan() {
+  const stored = useFlow((s) => s.plan);
+  const plan: PlanId = stored ?? 'two_weeks';
+  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [name, setName] = useState(() => useFlow.getState().firstName);
+  const [email, setEmail] = useState(() => useFlow.getState().email);
+  const [nameErr, setNameErr] = useState<string | null>(null);
+  const [emailErr, setEmailErr] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId() };
+
+  const fetchPrices = useCallback(() => {
+    let live = true;
+    setLoad({ state: 'loading' });
+    api.prices().then((prices) => { if (live) setLoad({ state: 'ok', prices }); }, () => { if (live) setLoad({ state: 'error' }); });
+    return () => { live = false; };
+  }, []);
+  useEffect(fetchPrices, [fetchPrices]);
+
+  const setPlan = (p: PlanId) => useFlow.getState().setPlan(p);
+  const prices = load.state === 'ok' ? load.prices : null;
+  const q = prices?.plans[plan];
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy || !prices) return;
+    const first = name.trim().slice(0, MAX_NAME).trim();
+    const addr = email.trim();
+    const nErr = first ? null : 'Add your first name.';
+    const eErr = EMAIL.test(addr) && addr.length <= 254 ? null : 'Check the email address.';
+    setNameErr(nErr);
+    setEmailErr(eErr);
+    setProblem(null);
+    if (nErr) return nameRef.current?.focus();
+    if (eErr) return emailRef.current?.focus();
+    const f = useFlow.getState();
+    f.setFirstName(first);
+    f.setEmail(addr);
+    f.setPlan(plan);
+    setBusy(true);
+    try {
+      // the server must have this phone's summary (checkout refuses a draft without one) and a live draft
+      const saved = await syncDraft({ summary: true });
+      if (!saved.ok && isOffline(saved.error)) return setProblem(checkoutProblem(saved.error, false));
+      const token = useFlow.getState().resumeToken;
+      if (!token) return setProblem(checkoutProblem(saved.ok ? new ApiError(0, 'network') : saved.error, false));
+      const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first });
+      location.assign(url);
+    } catch (x) {
+      const err = x instanceof ApiError ? x : new ApiError(0, 'network');
+      if (err.code === 'bad_email') { setEmailErr('Check the email address.'); emailRef.current?.focus(); return; }
+      if (err.code === 'bad_name') { setNameErr('Add your first name.'); nameRef.current?.focus(); return; }
+      setProblem(checkoutProblem(err, useFlow.getState().uploads.length > 0));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const freshCopy = () => {
+    const f = useFlow.getState();
+    f.setResumeToken(null);
+    f.setUploads([]);
+    f.setSummary(null);
+    go({ name: 'summary' });
+  };
+  const reviewSummary = () => {
+    useFlow.getState().setSummary(null);
+    go({ name: 'summary' });
+  };
+
+  return (
+    <section className="nw-screen nw-plan">
+      <div className="nw-row nw-stepbar">
+        <Key label="Back" onPress={() => go({ name: 'summary' })}><Chevron dir="left" /></Key>
+      </div>
+      <div className="nw-question__head">
+        <h1 tabIndex={-1}>Pick your plan</h1>
+        <p className="nw-sm">Turn the dial. You pay the brief fee today; the rest is held until you approve your brief.</p>
+      </div>
+
+      <div className="nw-plan__device">
+        <PlanDial value={plan} onChange={setPlan} />
+        <div className="nw-readout" id={ids.readout} aria-live="polite">
+          {prices && q ? (
+            <>
+              <div className="nw-readout__top">
+                <span className="nw-readout__plan">{PLAN_NAME[plan]}</span>
+                {prices.tier === 'founding' && <span className="nw-chip nw-chip--glow"><span className="nw-led nw-led--on" aria-hidden="true" />Founding price</span>}
+              </div>
+              <div className="nw-readout__total" data-testid="plan-total">{dollars(q.totalCents)}</div>
+            </>
+          ) : load.state === 'loading' ? (
+            <p className="nw-readout__wait" role="status"><span className="nw-spin nw-spin--dark" aria-hidden="true" />Getting today's prices…</p>
+          ) : (
+            <div className="nw-readout__wait">
+              <p role="alert">We couldn't load the prices.</p>
+              <Key className="nw-pill nw-readout__retry" act="click" onPress={fetchPrices}>Try again</Key>
+            </div>
+          )}
+        </div>
+        {prices && q && (
+          <p className="nw-sm nw-plan__breakdown">
+            {/* each clause stays on one line */}
+            <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
+            {' · '}<span>Brief within {BRIEF_HOURS} hours</span>
+          </p>
+        )}
+      </div>
+
+      <Card className="nw-plan__form">
+        <form onSubmit={(e) => void submit(e)} noValidate className="nw-plan__fields">
+          <label className="nw-label" htmlFor={ids.name}>First name</label>
+          <input ref={nameRef} id={ids.name} className="nw-field" autoComplete="given-name" value={name} maxLength={MAX_NAME}
+            onChange={(e) => { setName(e.target.value); setNameErr(null); }}
+            aria-invalid={!!nameErr || undefined} aria-describedby={nameErr ? ids.nameErr : undefined} />
+          {nameErr && <p id={ids.nameErr} className="nw-error">{nameErr}</p>}
+          <label className="nw-label" htmlFor={ids.email}>Email</label>
+          <input ref={emailRef} id={ids.email} className="nw-field" type="email" inputMode="email" autoComplete="email"
+            autoCapitalize="none" spellCheck={false} value={email} maxLength={254}
+            onChange={(e) => { setEmail(e.target.value); setEmailErr(null); }}
+            aria-invalid={!!emailErr || undefined} aria-describedby={emailErr ? ids.emailErr : undefined} />
+          {emailErr && <p id={ids.emailErr} className="nw-error">{emailErr}</p>}
+          <p className="nw-sm">Your order link comes to this address.</p>
+          <button type="submit" hidden tabIndex={-1} />
+        </form>
+      </Card>
+
+      {problem && (
+        <div className="nw-plan__problem">
+          <p className="nw-error" role="alert">{problem.text}</p>
+          {problem.fix === 'fresh' && <Key className="nw-pill" act="click" onPress={freshCopy}>Make a fresh copy</Key>}
+          {problem.fix === 'summary' && <Key className="nw-pill" act="click" onPress={reviewSummary}>Back to the summary</Key>}
+        </div>
+      )}
+
+      <div className="nw-foot">
+        <Pill tone="dark" wide disabled={!prices || busy} onPress={() => void submit()} aria-describedby={ids.readout}>
+          {busy ? 'Opening secure payment…' : <>Continue to secure payment <span aria-hidden="true">→</span></>}
+        </Pill>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,304 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { visibleAnswers, type Answers, type SummaryCard } from '@ninthwindow/shared';
+import { api, ApiError } from '../api.ts';
+import { go } from '../router.ts';
+import { useFlow, type Summary as SummaryState } from '../state.ts';
+import { isOffline, syncDraft, useSync } from '../sync.ts';
+import { pickUpRoute } from '../flow.ts';
+import { Card } from '../ui/Card.tsx';
+import { Key } from '../ui/Key.tsx';
+import { Pill } from '../ui/Pill.tsx';
+import { Chevron } from './parts.tsx';
+import { SaveSheet } from './SaveSheet.tsx';
+
+/** summarize's caps (supabase/functions/summarize): a card's text and a note. */
+const MAX_TEXT = 1500;
+const MAX_NOTE = 500;
+/** How long a rewritten card glows mint. */
+const FRESH_MS = 1200;
+
+/** A short fingerprint of the answers a summary was made from (not a secret: it only says whether they changed). */
+export function answersKey(a: Answers): string {
+  const s = JSON.stringify(visibleAnswers(a));
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return `${s.length}:${h.toString(36)}`;
+}
+
+type Phase = 'loading' | 'ready' | 'offline' | 'error' | 'empty';
+
+const err = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
+
+function rewriteError(e: ApiError): string {
+  if (e.code === 'no_rounds') return "You've used all 3 rewrites. Your notes stay with your request, so we'll still see them.";
+  if (e.code === 'too_large') return 'Those notes are too long to rewrite in one go. Shorten them, or flag fewer cards at a time.';
+  if (isOffline(e)) return "You're offline. Your notes are saved on this phone; rewrite when you're back.";
+  if (e.status === 429) return 'Too many tries just now. Wait a minute, then try again.';
+  return "We couldn't rewrite that just now. Your notes are kept; please try again in a moment.";
+}
+
+/**
+ * "Here's your app, in brief": the AI summary of the answers as cards. ✓ marks a card right, ✎ flags it and opens a
+ * note; **Rewrite flagged** sends the flagged cards and notes back (3 rounds). When the summary could not be made
+ * automatically (`fallback`), the cards hold the client's own words and can be edited directly.
+ */
+export function Summary() {
+  const answers = useFlow((s) => s.answers);
+  const summary = useFlow((s) => s.summary);
+  const roundsLeft = useFlow((s) => s.roundsLeft);
+  const key = answersKey(answers);
+  const current = summary && summary.answersKey === key && summary.cards.length > 0;
+  const [phase, setPhase] = useState<Phase>(current ? 'ready' : 'loading');
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [saving, setSaving] = useState(false);
+  const noteRefs = useRef(new Map<string, HTMLTextAreaElement>());
+  const focusNote = useRef<string | null>(null);
+
+  // Ask the server for a summary unless this phone already has one for exactly these answers.
+  useEffect(() => {
+    const f = useFlow.getState();
+    if (f.summary && f.summary.answersKey === answersKey(f.answers) && f.summary.cards.length > 0) return;
+    let live = true;
+    setPhase('loading');
+    void (async () => {
+      const saved = await syncDraft(); // the server summarises what it has: make sure that is these answers
+      const token = useFlow.getState().resumeToken;
+      if (!live) return;
+      if (!token) return setPhase(!saved.ok && isOffline(saved.error) ? 'offline' : 'error');
+      try {
+        const r = await api.summarize(token, 'initial');
+        if (!live) return;
+        const g = useFlow.getState();
+        g.setSummary({ cards: r.cards, fallback: r.fallback, answersKey: answersKey(g.answers), ticked: [] });
+        g.setRoundsLeft(r.roundsLeft);
+        api.track('summary', g.source);
+        setPhase('ready');
+      } catch (e) {
+        if (!live) return;
+        const x = err(e);
+        if (x.code === 'no_answers') return setPhase('empty');
+        if (isOffline(x)) useSync.setState({ status: 'offline' });
+        setPhase(isOffline(x) ? 'offline' : 'error');
+      }
+    })();
+    return () => { live = false; };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!fresh.size) return;
+    const t = window.setTimeout(() => setFresh(new Set()), FRESH_MS);
+    return () => window.clearTimeout(t);
+  }, [fresh]);
+
+  // a newly flagged card's note box gets the focus
+  useEffect(() => {
+    const k = focusNote.current;
+    if (!k) return;
+    focusNote.current = null;
+    noteRefs.current.get(k)?.focus();
+  });
+
+  const update = (fn: (s: SummaryState) => SummaryState) => {
+    const s = useFlow.getState().summary;
+    if (s) useFlow.getState().setSummary(fn(s));
+  };
+  const patchCard = (k: string, patch: Partial<SummaryCard>) =>
+    update((s) => ({ ...s, cards: s.cards.map((c) => (c.key === k ? { ...c, ...patch } : c)) }));
+  const tick = (k: string) => update((s) => {
+    const on = !(s.ticked ?? []).includes(k);
+    return {
+      ...s,
+      ticked: on ? [...(s.ticked ?? []), k] : (s.ticked ?? []).filter((x) => x !== k),
+      // marking a card right takes its flag off
+      cards: on ? s.cards.map((c) => (c.key === k ? { ...c, flagged: false } : c)) : s.cards,
+    };
+  });
+  const flag = (k: string) => update((s) => {
+    const card = s.cards.find((c) => c.key === k);
+    const on = !card?.flagged;
+    if (on) focusNote.current = k;
+    return {
+      ...s,
+      ticked: on ? (s.ticked ?? []).filter((x) => x !== k) : s.ticked,
+      cards: s.cards.map((c) => (c.key === k ? { ...c, flagged: on } : c)),
+    };
+  });
+
+  const cards = summary?.cards ?? [];
+  const flagged = cards.filter((c) => c.flagged).length;
+  const fallback = !!summary?.fallback;
+
+  const rewrite = async () => {
+    if (busy || !flagged || roundsLeft <= 0) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      // summarize rewrites the STORED summary's flagged cards with their notes: store this phone's first
+      const saved = await syncDraft({ summary: true });
+      if (!saved.ok) return setMsg(rewriteError(saved.error));
+      const token = useFlow.getState().resumeToken;
+      if (!token) return setMsg(rewriteError(new ApiError(0, 'network')));
+      const before = useFlow.getState().summary?.cards ?? [];
+      let r;
+      try {
+        r = await api.summarize(token, 'rewrite');
+      } catch (e) {
+        const x = err(e);
+        if (x.code === 'no_rounds') useFlow.getState().setRoundsLeft(0);
+        if (isOffline(x)) useSync.setState({ status: 'offline' });
+        return setMsg(rewriteError(x));
+      }
+      useFlow.getState().setRoundsLeft(r.roundsLeft);
+      // a fallback answer means nothing was rewritten (and no round was used): keep the cards, flags and notes
+      if (r.fallback) return setMsg(rewriteError(new ApiError(500, 'not_rewritten')));
+      const was = new Map(before.map((c) => [c.key, c]));
+      const changed = r.cards.filter((c) => was.get(c.key)?.flagged && !c.flagged).map((c) => c.key);
+      update((s) => ({ ...s, cards: r.cards }));
+      setFresh(new Set(changed));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onContinue = () => {
+    // edits, flags and notes go with the request (the order keeps the summary)
+    void syncDraft({ summary: true });
+    go({ name: 'plan' });
+  };
+  const openSave = () => {
+    void syncDraft({ summary: true }); // queued ahead of the sheet's save, so the resumed draft has these cards
+    setSaving(true);
+  };
+
+  const top = (
+    <div className="nw-row nw-stepbar">
+      <Key label="Back" onPress={() => go({ name: 'refs' })}><Chevron dir="left" /></Key>
+      <span className="nw-grow" />
+      <span className="nw-sm">Last check</span>
+    </div>
+  );
+
+  if (phase !== 'ready' || !summary) {
+    return (
+      <section className="nw-screen nw-summary" aria-busy={phase === 'loading'}>
+        {top}
+        <div className="nw-question__head">
+          <h1 tabIndex={-1}>Here's your app, in brief</h1>
+        </div>
+        <Card className="nw-sumwait">
+          {phase === 'loading' ? (
+            <p className="nw-row nw-body" role="status"><span className="nw-spin" aria-hidden="true" />Tidying your answers into a summary…</p>
+          ) : (
+            <p className="nw-body" role="alert">
+              {phase === 'empty' ? 'Answer a question or two first, then we can sum it up.'
+                : phase === 'offline' ? "You're offline. Your answers are saved on this phone; try again when you're back."
+                : "We couldn't make your summary just now. Your answers are safe; please try again."}
+            </p>
+          )}
+        </Card>
+        <div className="nw-foot">
+          {phase === 'empty' && <Pill tone="dark" wide onPress={() => go(pickUpRoute(useFlow.getState().answers))}>Back to the questions</Pill>}
+          {(phase === 'offline' || phase === 'error') && <Pill tone="dark" wide onPress={() => setAttempt((n) => n + 1)}>Try again</Pill>}
+        </div>
+      </section>
+    );
+  }
+
+  const ticked = new Set(summary.ticked ?? []);
+  return (
+    <section className="nw-screen nw-summary">
+      {top}
+      <div className="nw-question__head">
+        <h1 tabIndex={-1}>Here's your app, in brief</h1>
+        <p className="nw-sm">
+          {fallback ? "We couldn't tidy this automatically — your answers are below; edit any card." : "Tick what's right. Flag anything that's off."}
+        </p>
+      </div>
+
+      <ul className="nw-sumcards">
+        {cards.map((c) => (
+          <SummaryCardView key={c.key} card={c} ticked={ticked.has(c.key)} fresh={fresh.has(c.key)} editable={fallback}
+            onTick={() => tick(c.key)} onFlag={() => flag(c.key)} onText={(text) => patchCard(c.key, { text })}
+            onNote={(note) => patchCard(c.key, { note })} onBlurEdit={() => void syncDraft({ summary: true })}
+            noteRef={(el) => { if (el) noteRefs.current.set(c.key, el); else noteRefs.current.delete(c.key); }} />
+        ))}
+      </ul>
+
+      {msg && <p className="nw-error" role="alert">{msg}</p>}
+
+      <div className="nw-foot nw-sumfoot">
+        <Pill wide disabled={busy || flagged === 0 || roundsLeft <= 0} onPress={() => void rewrite()} aria-busy={busy || undefined}>
+          {busy ? 'Rewriting…' : `Rewrite flagged · ${flagged}`}
+        </Pill>
+        <Pill tone="dark" wide disabled={busy} onPress={onContinue}>Looks right <span aria-hidden="true">→</span></Pill>
+        <p className="nw-sm nw-sumfoot__line">
+          <span>{roundsLeft} {roundsLeft === 1 ? 'rewrite' : 'rewrites'} left</span>
+          <span aria-hidden="true"> · </span>
+          <button type="button" className="nw-textkey" aria-haspopup="dialog" onClick={openSave}>Save for later</button>
+        </p>
+      </div>
+      {saving && <SaveSheet onClose={() => setSaving(false)} />}
+    </section>
+  );
+}
+
+type CardProps = {
+  card: SummaryCard;
+  ticked: boolean;
+  fresh: boolean;
+  editable: boolean;
+  onTick: () => void;
+  onFlag: () => void;
+  onText: (t: string) => void;
+  onNote: (t: string) => void;
+  onBlurEdit: () => void;
+  noteRef: (el: HTMLTextAreaElement | null) => void;
+};
+
+function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText, onNote, onBlurEdit, noteRef }: CardProps) {
+  const titleId = useId();
+  return (
+    <li>
+      <Card tone={card.flagged ? 'flag' : 'white'} className="nw-sumcard" data-fresh={fresh || undefined} aria-labelledby={titleId} role="group">
+        <div className="nw-sumcard__row">
+          <div className="nw-grow nw-sumcard__body">
+            <h2 id={titleId}>{card.title}</h2>
+            {editable ? (
+              <textarea className="nw-field nw-sumcard__edit" aria-label={`Edit ${card.title}`} value={card.text} maxLength={MAX_TEXT}
+                rows={Math.min(6, Math.max(2, Math.ceil(card.text.length / 34)))}
+                onChange={(e) => onText(e.target.value)} onBlur={onBlurEdit} />
+            ) : (
+              <p className="nw-body">{card.text}</p>
+            )}
+          </div>
+          <div className="nw-sumcard__keys">
+            <Key tone={ticked ? 'mint' : 'light'} down={ticked} label={`Mark ${card.title} as right`} onPress={onTick}><TickGlyph /></Key>
+            <Key tone={card.flagged ? 'flag' : 'light'} down={card.flagged} label={`Flag ${card.title}`} onPress={onFlag}><PenGlyph /></Key>
+          </div>
+        </div>
+        {card.flagged && (
+          <textarea ref={noteRef} className="nw-field nw-sumcard__note" aria-label={`Note for ${card.title}`}
+            placeholder="What should change?" value={card.note} maxLength={MAX_NOTE}
+            onChange={(e) => onNote(e.target.value)} onBlur={onBlurEdit} />
+        )}
+      </Card>
+    </li>
+  );
+}
+
+function TickGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.6"
+      strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+  );
+}
+
+function PenGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2"
+      strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 5.5l4 4M4 20l1-5L15.5 4.5a2.1 2.1 0 013 3L8 18z" /></svg>
+  );
+}

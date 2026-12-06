@@ -59,7 +59,7 @@ Deno.test('creates a Stripe Checkout Session for the founding fee and returns it
     'metadata[total]': '9900',
     'metadata[hold]': '8400',
     'metadata[firstName]': 'Ann',
-    success_url: 'https://ninthwindow.app/#paid',
+    success_url: 'https://ninthwindow.app/#paid-{CHECKOUT_SESSION_ID}',
     cancel_url: 'https://ninthwindow.app/#plan',
   };
   for (const [k, v] of Object.entries(want)) assertEquals(b.get(k), v, k);

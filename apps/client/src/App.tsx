@@ -12,6 +12,9 @@ import { Question } from './screens/Question.tsx';
 import { References } from './screens/References.tsx';
 import { Resume } from './screens/Resume.tsx';
 import { SyncBanner } from './screens/SyncBanner.tsx';
+import { Summary } from './screens/Summary.tsx';
+import { Plan } from './screens/Plan.tsx';
+import { Paid } from './screens/Paid.tsx';
 
 const FIRST_QUESTION = QUESTIONS[0]!.id;
 
@@ -20,9 +23,9 @@ function Screen({ route }: { route: Route }) {
     case 'home': return <Home />;
     case 'q': return <Question key={route.id} id={route.id} />;
     case 'refs': return <References />;
-    case 'summary': return <Placeholder title="Here's your app, in brief" />;
-    case 'plan': return <Placeholder title="Pick your plan" />;
-    case 'paid': return <Placeholder title="Thank you" note="Your order link is in your inbox." />;
+    case 'summary': return <Summary />;
+    case 'plan': return <Plan />;
+    case 'paid': return <Paid key={route.sessionId ?? ''} sessionId={route.sessionId} />;
     case 'order': return <Placeholder title="Your order" />;
     case 'resume': return <Resume key={route.token} token={route.token} />;
     case 'start': return null; // redirected below
