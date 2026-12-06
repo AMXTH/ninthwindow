@@ -37,20 +37,26 @@ declare
   v_count int;
   v_limit int;
   v_expected text;
+  v_session text;
 begin
   insert into stripe_events(id, type) values (p_event_id, 'checkout.session.completed') on conflict (id) do nothing;
 
   for attempt in 1 .. 2 loop
+    -- Lock first: serialises every delivery for one draft. A concurrent delivery waits here and, once the first
+    -- commits, its statements below see that order (read committed), so the same session is 'existing', not 'duplicate'.
+    perform 1 from drafts where id = p_draft for update;
+
     select o.id into v_id from orders o where o.stripe_session_id = p_session_id;
     if v_id is not null then
       return query select v_id, false, 'existing'::text;
       return;
     end if;
 
-    -- Serialises payments for one draft: a concurrent second session waits here, then sees the first order.
-    perform 1 from drafts where id = p_draft for update;
-
-    select o.id into v_id from orders o where o.draft_id = p_draft;
+    select o.id, o.stripe_session_id into v_id, v_session from orders o where o.draft_id = p_draft;
+    if v_id is not null and v_session = p_session_id then
+      return query select v_id, false, 'existing'::text;
+      return;
+    end if;
     if v_id is not null then
       if not exists (select 1 from order_events e where e.order_id = v_id and e.kind = 'duplicate_payment'
                      and e.detail->>'session' = p_session_id) then
@@ -100,8 +106,10 @@ begin
   return query select v_id, true, 'created'::text;
 end $$;
 
--- Claims the right to send one email (kind email_*) for an order: true only for the first caller.
--- The webhook claims, sends, and releases the claim if the send fails, so concurrent deliveries cannot both send.
+-- Email claims. The row's `at` is the claim time; detail.sent_at is set once the email went out.
+-- claim_order_email returns true for the first caller, and also takes over a claim that is still unsent after
+-- 10 minutes (the claimant crashed between claim and send). The webhook claims, sends, marks sent, and releases
+-- the claim if the send fails, so concurrent deliveries cannot both send and a crash cannot lose the email.
 create function public.claim_order_email(p_order uuid, p_kind text) returns boolean
 language plpgsql set search_path = public as $$
 declare
@@ -111,12 +119,22 @@ begin
   insert into order_events(order_id, kind, detail) values (p_order, p_kind, '{}'::jsonb)
   on conflict (order_id, kind) where kind like 'email\_%' do nothing;
   get diagnostics v_n = row_count;
+  if v_n = 1 then return true; end if;
+  update order_events set at = now()
+  where order_id = p_order and kind = p_kind and not (detail ? 'sent_at') and at < now() - interval '10 minutes';
+  get diagnostics v_n = row_count;
   return v_n = 1;
 end $$;
 
+create function public.mark_order_email_sent(p_order uuid, p_kind text) returns void
+language sql set search_path = public as $$
+  update order_events set detail = detail || jsonb_build_object('sent_at', now())
+  where order_id = p_order and kind = p_kind and kind like 'email\_%';
+$$;
+
 create function public.release_order_email(p_order uuid, p_kind text) returns void
 language sql set search_path = public as $$
-  delete from order_events where order_id = p_order and kind = p_kind and kind like 'email\_%';
+  delete from order_events where order_id = p_order and kind = p_kind and kind like 'email\_%' and not (detail ? 'sent_at');
 $$;
 
 -- Guarded payment_state transition plus its order_events row, atomically. Returns false (and writes
@@ -143,8 +161,10 @@ end $$;
 revoke all on function public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text)
   from public, anon, authenticated;
 revoke all on function public.set_payment_state(uuid, text[], text, text, jsonb, text, timestamptz) from public, anon, authenticated;
-revoke all on function public.claim_order_email(uuid, text), public.release_order_email(uuid, text) from public, anon, authenticated;
-grant execute on function public.claim_order_email(uuid, text), public.release_order_email(uuid, text) to service_role;
+revoke all on function public.claim_order_email(uuid, text), public.release_order_email(uuid, text),
+  public.mark_order_email_sent(uuid, text) from public, anon, authenticated;
+grant execute on function public.claim_order_email(uuid, text), public.release_order_email(uuid, text),
+  public.mark_order_email_sent(uuid, text) to service_role;
 grant execute on function public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text)
   to service_role;
 grant execute on function public.set_payment_state(uuid, text[], text, text, jsonb, text, timestamptz) to service_role;

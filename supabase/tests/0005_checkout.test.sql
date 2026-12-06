@@ -1,5 +1,5 @@
 begin;
-select plan(44);
+select plan(52);
 
 insert into drafts(id, resume_hash, answers, uploads, summary, source, expires_at) values
   ('00000000-0000-0000-0000-0000000000d1', 'd1', '{}', '[{"path":"drafts/00000000-0000-0000-0000-0000000000d1/0.jpg"}]',
@@ -33,6 +33,10 @@ select is((select order_id from r2), (select order_id from r1), 'second call ret
 select is((select count(*)::int from orders), 1, 'still one order');
 select is((select paid_orders_count from settings), 1, 'still claimed once');
 select is((select token_hash from orders), 'hash1', 'token hash unchanged');
+-- same session after an order exists for the draft (what a delivery that waited on the draft lock sees): existing, never duplicate
+select is((select outcome from create_order_from_checkout('evt_1b', 'cs_1', '00000000-0000-0000-0000-0000000000d1',
+  'two_weeks', 'founding', 1500, 9900, 8400, 'a@b.co', 'Ann', 'hash9', 'cus_1', 'pi_fee_1', 'pm_1')), 'existing', 'same session is existing, not duplicate');
+select is((select count(*)::int from order_events where kind = 'duplicate_payment'), 0, 'no duplicate_payment for the same session');
 
 -- a second paid session for the same (now deleted) draft: no new order, no claim, one duplicate_payment event
 create temp table rd as select * from create_order_from_checkout('evt_d', 'cs_dup', '00000000-0000-0000-0000-0000000000d1',
@@ -78,6 +82,15 @@ select is(claim_order_email((select order_id from r1), 'email_order_received'), 
 select lives_ok($$select release_order_email((select order_id from r1), 'email_order_received')$$, 'claim released');
 select is(claim_order_email((select order_id from r1), 'email_order_received'), true, 'claim won again after release');
 select throws_ok($$select claim_order_email((select order_id from r1), 'hold_placed')$$, 'P0001', 'not_an_email_kind', 'only email kinds');
+-- a crashed claimant: an unsent claim older than 10 minutes can be taken over; a sent one never
+update order_events set at = now() - interval '11 minutes' where kind = 'email_order_received';
+select is(claim_order_email((select order_id from r1), 'email_order_received'), true, 'stale unsent claim taken over');
+select is(claim_order_email((select order_id from r1), 'email_order_received'), false, 'fresh claim not taken over');
+select lives_ok($$select mark_order_email_sent((select order_id from r1), 'email_order_received')$$, 'marked sent');
+update order_events set at = now() - interval '11 minutes' where kind = 'email_order_received';
+select is(claim_order_email((select order_id from r1), 'email_order_received'), false, 'sent claim never taken over');
+select lives_ok($$select release_order_email((select order_id from r1), 'email_order_received')$$, 'release after sent');
+select is((select count(*)::int from order_events where kind = 'email_order_received'), 1, 'release keeps a sent email row');
 
 -- grants: service_role only
 select ok(has_function_privilege('service_role', 'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text)', 'execute'), 'service_role may create orders');
@@ -91,6 +104,7 @@ select throws_ok($$select set_payment_state(gen_random_uuid(), array['held'], 'r
 reset role;
 select ok(not has_function_privilege('anon', 'claim_order_email(uuid,text)', 'execute')
   and not has_function_privilege('authenticated', 'release_order_email(uuid,text)', 'execute')
+  and not has_function_privilege('anon', 'mark_order_email_sent(uuid,text)', 'execute')
   and has_function_privilege('service_role', 'claim_order_email(uuid,text)', 'execute'), 'email claim functions: service_role only');
 
 select * from finish();

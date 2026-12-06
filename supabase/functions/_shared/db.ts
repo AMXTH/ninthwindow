@@ -102,8 +102,12 @@ export interface Db {
   ): Promise<boolean>;
   rotateOrderToken(orderId: string, tokenHash: string): Promise<void>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
-  /** Claims an email_* send for an order: true only for the first caller (unique partial index). */
+  /** Claims an email_* send for an order: true only for the first caller (unique partial index), or for a
+   * taker-over of a claim still unsent after 10 minutes. */
   claimOrderEmail(orderId: string, kind: string): Promise<boolean>;
+  markOrderEmailSent(orderId: string, kind: string): Promise<void>;
+  /** True once the email_* claim is marked sent. */
+  orderEmailSent(orderId: string, kind: string): Promise<boolean>;
   /** Gives the claim back after a failed send so a retry can send. */
   releaseOrderEmail(orderId: string, kind: string): Promise<void>;
   addOrderEvent(orderId: string | null, kind: string, detail: Record<string, unknown>): Promise<void>;
@@ -202,6 +206,14 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async releaseOrderEmail(orderId, kind) {
       must(await sb.rpc('release_order_email', { p_order: orderId, p_kind: kind }));
+    },
+    async markOrderEmailSent(orderId, kind) {
+      must(await sb.rpc('mark_order_email_sent', { p_order: orderId, p_kind: kind }));
+    },
+    async orderEmailSent(orderId, kind) {
+      const r = must(await sb.from('order_events').select('detail').eq('order_id', orderId).eq('kind', kind).maybeSingle()) as
+        { detail: { sent_at?: unknown } | null } | null;
+      return !!r?.detail?.sent_at;
     },
     async addOrderEvent(orderId, kind, detail) {
       must(await sb.from('order_events').insert({ order_id: orderId, kind, detail }));
@@ -362,6 +374,7 @@ export function createFakeDb(): Db & {
       if (o) o.uploads = uploads;
       return Promise.resolve();
     },
+    // Mirrors claim_order_email without the 10-minute takeover (pgTAP covers it).
     claimOrderEmail(orderId, kind) {
       if (!kind.startsWith('email_')) return Promise.reject(new Error('not_an_email_kind'));
       if (orderEvents.some((e) => e.order_id === orderId && e.kind === kind)) return Promise.resolve(false);
@@ -369,10 +382,17 @@ export function createFakeDb(): Db & {
       return Promise.resolve(true);
     },
     releaseOrderEmail(orderId, kind) {
-      const i = orderEvents.findIndex((e) => e.order_id === orderId && e.kind === kind);
+      const i = orderEvents.findIndex((e) => e.order_id === orderId && e.kind === kind && !e.detail.sent_at);
       if (i >= 0) orderEvents.splice(i, 1);
       return Promise.resolve();
     },
+    markOrderEmailSent(orderId, kind) {
+      const e = orderEvents.find((x) => x.order_id === orderId && x.kind === kind);
+      if (e) e.detail = { ...e.detail, sent_at: new Date().toISOString() };
+      return Promise.resolve();
+    },
+    orderEmailSent: (orderId, kind) =>
+      Promise.resolve(orderEvents.some((e) => e.order_id === orderId && e.kind === kind && !!e.detail.sent_at)),
     addOrderEvent(orderId, kind, detail) {
       ev(orderId, kind, detail);
       return Promise.resolve();

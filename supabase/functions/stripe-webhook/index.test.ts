@@ -2,15 +2,17 @@ import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { createFakeDb } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
 import { signStripePayload, STRIPE_API_VERSION } from '../_shared/stripe.ts';
+import { orderToken } from '../_shared/orderToken.ts';
 import { makeHandler as webhook } from './index.ts';
 
 const SECRET = 'whsec_test_secret';
+const TOKEN_SECRET = 'order-token-secret-0123456789abcdef';
 const T0 = new Date('2026-12-06T10:00:00Z');
 const NOW_SEC = T0.getTime() / 1000;
 const DRAFT = '11111111-1111-4111-8111-111111111111';
 
 interface HoldReply { status: number; body: unknown }
-interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number; feePm?: string | null }
+interface Opts { hold?: (n: number) => HoldReply; emailFailFirst?: number; feePm?: string | null; tokenSecret?: string }
 
 /** Fake Stripe + Resend behind one fetch. The hold endpoint honours Idempotency-Key like Stripe does. */
 function setup(opts: Opts = {}) {
@@ -51,6 +53,7 @@ function setup(opts: Opts = {}) {
   }) as unknown as typeof fetch;
   const env = (k: string) => ({
     STRIPE_SECRET_KEY: 'sk_test_123', STRIPE_WEBHOOK_SECRET: SECRET, RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>',
+    ...(opts.tokenSecret === '' ? {} : { ORDER_TOKEN_SECRET: opts.tokenSecret ?? TOKEN_SECRET }),
   } as Record<string, string>)[k];
   const deps = { db, fetch: f, now: () => T0, env };
   return { db, stripe, emails, deps, holdPosts: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/v1/payment_intents')) };
@@ -177,7 +180,7 @@ Deno.test('the same event delivered twice creates 1 order, 1 hold and 1 email', 
   assertEquals(s.db.settings.paid_orders_count, 1);
 });
 
-Deno.test('a crash after the order commit is finished by the retry: one order, one hold, new token, email sent once', async () => {
+Deno.test('a crash after the order commit is finished by the retry: one order, one hold, same token, email sent once', async () => {
   const s = setup({ emailFailFirst: 1 });
   await seedDraft(s.db);
   const ev = event('evt_1', 'checkout.session.completed', session());
@@ -185,6 +188,7 @@ Deno.test('a crash after the order commit is finished by the retry: one order, o
   assert(logs.includes('webhook_failed email_failed_503'), logs);
   assert(!logs.includes('ann@example.com'));
   const firstHash = s.db.orders[0].token_hash;
+  assertEquals(firstHash, await hashToken(await orderToken(TOKEN_SECRET, 'cs_test_1')), 'token derived from the session');
   assertEquals(s.db.orders[0].payment_state, 'fee_paid', 'order_received is sent before the hold');
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_order_received').length, 0, 'failed send released its claim');
   assertEquals(s.db.stripeEvents.get('evt_1')?.processed_at ?? null, null, 'not marked processed');
@@ -194,9 +198,9 @@ Deno.test('a crash after the order commit is finished by the retry: one order, o
   assertEquals(s.db.settings.paid_orders_count, 1);
   assertEquals(s.emails.length, 1);
   const o = s.db.orders[0];
-  assert(o.token_hash !== firstHash, 'raw token was unknown on retry, so it was rotated');
+  assertEquals(o.token_hash, firstHash, 'retry recomputes the same token: no rotation');
   assertEquals(await hashToken(tokenFromLink(s.emails[0].text)!), o.token_hash);
-  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'token_rotated').length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'token_rotated').length, 0);
   assertEquals(o.uploads, [{ path: `orders/${o.id}/0.jpg` }, { path: `orders/${o.id}/1.jpg` }]);
 });
 
@@ -305,11 +309,53 @@ Deno.test('concurrent duplicate deliveries send one order_received whose link wo
   await seedDraft(s.db);
   const ev = event('evt_1', 'checkout.session.completed', session());
   const [a, b] = await Promise.all([deliver(s.deps, ev), deliver(s.deps, ev)]);
-  assertEquals([a.status, b.status], [200, 200]);
+  // the claim loser answers 200 if the winner already marked the email sent, else 500 (not done; Stripe retries).
+  // The deterministic in-flight case has its own test below.
+  assert([a.status, b.status].includes(200) && [a.status, b.status].every((x) => x === 200 || x === 500));
   assertEquals(s.db.orders.length, 1);
+  assertEquals((await deliver(s.deps, ev)).status, 200);
   assertEquals(s.emails.length, 1);
   assertEquals(await hashToken(tokenFromLink(s.emails[0].text)!), s.db.orders[0].token_hash);
   assertEquals(s.db.orders[0].hold_intent, 'pi_hold_1');
+});
+
+Deno.test('hold_failed after order_received: hold_confirm carries the same link (deterministic token, no rotation)', async () => {
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_action' } }), emailFailFirst: 0 });
+  await seedDraft(s.db);
+  // first run: order_received sent, then the hold_confirm send fails
+  let sends = 0;
+  const f = s.deps.fetch;
+  s.deps.fetch = ((url: string, init?: RequestInit) =>
+    url.includes('resend') && ++sends === 2 ? Promise.resolve(new Response('down', { status: 503 })) : f(url, init)) as typeof fetch;
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  assertEquals((await deliver(s.deps, ev)).status, 500);
+  assertEquals((await deliver(s.deps, ev)).status, 200);
+  assertEquals(s.emails.map((e) => e.subject), ['We have your order #1', 'Confirm your payment hold']);
+  assertEquals(tokenFromLink(s.emails[0].text), tokenFromLink(s.emails[1].text));
+  assertEquals(await hashToken(tokenFromLink(s.emails[1].text)!), s.db.orders[0].token_hash);
+});
+
+Deno.test('a claim held by another run and not yet sent keeps the event not done (500)', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const realClaim = s.db.claimOrderEmail.bind(s.db);
+  // another run claimed order_received and has not sent it yet
+  s.db.claimOrderEmail = (id, kind) => realClaim(id, kind).then(() => false);
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  assertEquals((await deliver(s.deps, ev)).status, 500);
+  assertEquals(s.db.stripeEvents.get('evt_1')?.processed_at ?? null, null);
+  assertEquals(s.emails.length, 0);
+});
+
+Deno.test('missing or short ORDER_TOKEN_SECRET fails closed with 500 before any order', async () => {
+  for (const tokenSecret of ['', 'short']) {
+    const s = setup({ tokenSecret });
+    await seedDraft(s.db);
+    const logs = await captureLogs(async () => assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 500));
+    assert(logs.includes('webhook_failed no_token_secret'), logs);
+    assertEquals(s.db.orders.length + s.emails.length + s.holdPosts().length, 0);
+    assertEquals(s.db.drafts.length, 1);
+  }
 });
 
 Deno.test('payment_intent.amount_capturable_updated: a confirmed hold_failed hold becomes held, idempotently', async () => {

@@ -1,4 +1,5 @@
-import { hashToken, newToken } from '../_shared/tokens.ts';
+import { hashToken } from '../_shared/tokens.ts';
+import { orderToken } from '../_shared/orderToken.ts';
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Db, type Deps, type OrderRow } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -90,28 +91,27 @@ async function placeHold(deps: Deps, stripe: Stripe, o: OrderRow): Promise<void>
 }
 
 /**
- * Sends one email at most once per order: the email_<template> event is claimed first (unique index), the
- * email is sent only by the claim's winner, and the claim is released if the send fails so a retry can send.
- * The raw order token exists only in the run that created the order. A retry (created=false) that wins a
- * claim cannot recover it, so it rotates to a fresh token first; that link works and a link from any earlier
- * email is replaced (decisions.md).
+ * Sends one email at most once per order. The email_<template> event is claimed first (unique index), only the
+ * winner sends, it then marks the claim sent, and it releases the claim if the send fails. A run that loses the
+ * claim while the email is still unsent throws `email_in_flight`: the event stays not-done and Stripe retries,
+ * so the event is never marked done before the email went out. A claim left unsent by a crash is taken over
+ * after 10 minutes (claim_order_email). The token is derived from the session, so every run sends the same link.
  */
-async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'hold_confirm', ctx: { token: string | null }) {
+async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'hold_confirm', token: string) {
   if (!o.client_email) return;
   const kind = `email_${template}`;
-  if (!(await deps.db.claimOrderEmail(o.id, kind))) return;
+  if (!(await deps.db.claimOrderEmail(o.id, kind))) {
+    if (await deps.db.orderEmailSent(o.id, kind)) return;
+    throw new Error('email_in_flight');
+  }
   try {
-    if (!ctx.token) {
-      ctx.token = newToken();
-      await deps.db.rotateOrderToken(o.id, await hashToken(ctx.token));
-      await deps.db.addOrderEvent(o.id, 'token_rotated', { reason: 'email_retry' });
-    }
-    const vars = { link: orderLink(ctx.token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
+    const vars = { link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
     await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch);
   } catch (e) {
     await deps.db.releaseOrderEmail(o.id, kind).catch(() => {});
     throw e;
   }
+  await deps.db.markOrderEmailSent(o.id, kind);
 }
 
 const DRAFT_PATH = /^drafts\/[0-9a-f-]{36}\/(\d+)\.jpg$/;
@@ -143,6 +143,8 @@ async function moveUploads(db: Db, o: OrderRow): Promise<void> {
 }
 
 async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise<void> {
+  const secret = deps.env('ORDER_TOKEN_SECRET');
+  if (!secret || secret.length < 32) throw new Error('no_token_secret'); // fail closed before anything is written
   const paid = readSession(s);
   if ('reject' in paid) {
     // The fee may have been taken: keep the session id so the owner can refund or follow up.
@@ -152,8 +154,8 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
   }
   const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
   const feePi = await stripe.retrievePaymentIntent(paid.feeIntent);
-  const token = newToken();
-  const { orderId, created, outcome } = await deps.db.createOrderFromCheckout({
+  const token = await orderToken(secret, paid.sessionId);
+  const { orderId, outcome } = await deps.db.createOrderFromCheckout({
     eventId, ...paid, tokenHash: await hashToken(token),
     customer: paid.customer ?? idOf(feePi.customer), paymentMethod: idOf(feePi.payment_method),
   });
@@ -167,12 +169,11 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
     if (!o) throw new Error('order_missing');
     return o;
   };
-  const ctx = { token: created ? token : null };
   // The order link goes out first, so the client has it whatever happens to the hold.
-  await sendOnce(deps, await load(), 'order_received', ctx);
+  await sendOnce(deps, await load(), 'order_received', token);
   await placeHold(deps, stripe, await load());
   const o = await load();
-  if (o.payment_state === 'hold_failed' && o.hold_intent) await sendOnce(deps, o, 'hold_confirm', ctx);
+  if (o.payment_state === 'hold_failed' && o.hold_intent) await sendOnce(deps, o, 'hold_confirm', token);
   await moveUploads(deps.db, await load());
 }
 
