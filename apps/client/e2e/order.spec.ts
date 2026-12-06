@@ -33,7 +33,8 @@ async function openOrder(page: Page, view: () => View | { status: number; json: 
 /** The signed brief URL, opened in a new tab (page.route does not reach other tabs). */
 async function serveBrief(page: Page) {
   await page.context().route('https://storage.test/storage/v1/object/sign/briefs/**', (r) =>
-    r.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 brief' }));
+    // HTML, not a PDF: headless Chromium may turn a PDF into a download, leaving the tab's URL blank
+    r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>brief</title>' }));
 }
 
 async function hold(page: Page, name = 'Hold to approve') {
@@ -78,7 +79,8 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
   await expect(page.getByText('Approving charges the $84 hold and starts the build.')).toBeVisible();
   const popup = page.waitForEvent('popup');
   await read.click();
-  expect((await popup).url()).toBe(BRIEF_URL);
+  const tab = await popup;
+  await tab.waitForURL(BRIEF_URL);
   expect(mock.stripeLoads()).toBe(0);
 });
 
