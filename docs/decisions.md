@@ -203,3 +203,14 @@ Calls already made. Add new ones at the bottom with a date.
     - CI gains a `db` job: `supabase start` (without studio, imgproxy, mailpit, edge-runtime, logflare, vector, realtime and supavisor) then `supabase test db`, so the pgTAP suite, 0009_security included, runs on every PR. Not yet exercised on GitHub.
     - setup.md: the access token gets an expiry and is described as account-wide; a red Supabase deploy is re-run before testing; after go-live, `/dev/` orders are real money and use founding slots.
     - Deferred to the final review: deploys run only typecheck/Deno, not the full test gate; pins.test.ts scans one folder level.
+
+## Deferred after final review (2026-12-06)
+
+The final whole-branch review's fix wave fixed I-1, I-2, I-3, M-1 to M-6, M-9, M-11 and M-12, the T7 permanent Resend 4xx and the T10 api.ts gap, and moved the draft grace period to 4 days (T9). These were left, on purpose:
+
+- **M-6, the `hold_pending` state.** Never set, but harmless in the CHECK, the `from` lists and the client type. Drop it in Plan 2 together with the owner's payment tools, in a new migration.
+- **M-7, `clientIp` trusting `cf-connecting-ip` / `x-forwarded-for`.** Whether the Supabase edge overwrites these headers cannot be checked locally. setup.md §10 step 10 has the owner test it with forged headers; change the key to the platform-set header only if that test shows the limit can be dodged. Turnstile still guards every endpoint that costs money.
+- **M-8, upload files left in `drafts/<id>/` with no draft row** (a signed PUT that lands after the webhook moved the uploads, or a move that kept failing after Stripe stopped retrying). Needs a storage listing sweep in the daily job; the files are private, few, and not linked to anyone. Plan 2, with the owner's storage tools.
+- **M-10, deploys not running the client tests.** Handled by branch protection instead (setup.md §9, required checks `test`, `functions`, `db`), so the deploy workflows stay fast and are not a second copy of CI.
+- **Recommendation: one cross-runtime contract test** feeding each function's reply through its `api.ts` adapter. The Deno functions and the Vitest client run in different runtimes; for now the resume contract is pinned on both sides (draft-resume's Deno test and `api.test.ts` stub the same `[{ path }]` shape). Revisit if another contract drifts.
+- **T12, a fallback summary's edits lost on cross-device resume.** draft-resume would need to store and return the `fallback` flag; same-phone resumes keep the edits. Small and rare.
