@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef0f2;--card:#fff;--ink:#141518;--mute:#7a7e86;--acc:#3ccf9a;--line:#e3e6ea}
+*{box-sizing:border-box}
+body{margin:0;background:#cfd3d8;display:flex;gap:30px;padding:30px;flex-wrap:wrap;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+.ph{width:360px;height:780px;position:relative;overflow:hidden;background:
+ radial-gradient(120% 60% at 20% 0%,#fafbfc,transparent 60%),var(--bg)}
+.ph::before{content:"";position:absolute;inset:0;opacity:.35;pointer-events:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+.sb{display:flex;justify-content:space-between;padding:12px 22px 0;font:600 13px Inter}
+.pad{padding:10px 20px}
+h1{font:800 27px/1.1 Urbanist,sans-serif;margin:6px 0 4px}
+h2{font:800 18px Urbanist,sans-serif;margin:0}
+.sm{font-size:13px;color:var(--mute)}
+.card{background:var(--card);border-radius:22px;padding:14px 16px;box-shadow:0 1px 1px rgba(0,0,0,.04),0 14px 26px -18px rgba(0,0,0,.35)}
+.row{display:flex;align-items:center;gap:10px}
+.sp{flex:1}
+/* tactile rubber pads, floating, soft shadows */
+.key{border:0;border-radius:14px;height:44px;min-width:44px;display:grid;place-items:center;font:700 14px Inter;color:var(--ink);
+ background:radial-gradient(130% 120% at 30% 15%,#fff,#eceef1 60%,#dfe2e6);
+ box-shadow:inset 0 1.5px 0 #fff,inset 0 -3px 0 rgba(0,0,0,.09),0 1px 1px rgba(0,0,0,.12),0 10px 18px -10px rgba(0,0,0,.35)}
+.key.blk{color:#fff;background:radial-gradient(130% 120% at 30% 15%,#3a3c42,#1b1c20 60%,#121316);box-shadow:inset 0 1.5px 0 rgba(255,255,255,.14),inset 0 -3px 0 rgba(0,0,0,.5),0 1px 1px rgba(0,0,0,.3),0 12px 20px -10px rgba(0,0,0,.5)}
+.key.on{background:radial-gradient(130% 120% at 30% 15%,#7ff0c6,#3ccf9a 60%,#2db584);color:#0d3b2a;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.5),inset 0 -3px 0 rgba(0,0,0,.15),0 0 0 3px rgba(60,207,154,.18),0 10px 18px -10px rgba(20,120,80,.6)}
+.key.down{transform:translateY(2px);box-shadow:inset 0 2px 4px rgba(0,0,0,.18),0 1px 1px rgba(0,0,0,.1)}
+.key.flag{background:radial-gradient(130% 120% at 30% 15%,#ffe9a8,#ffcf4a 60%,#f2b92c);color:#4a3500;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.55),inset 0 -3px 0 rgba(0,0,0,.14),0 0 0 3px rgba(255,200,60,.22),0 10px 18px -10px rgba(160,110,0,.55)}
+.pill{border-radius:99px;height:52px;padding:0 22px;font:700 15px Inter}
+.nav{position:absolute;left:18px;right:18px;bottom:18px;height:66px;border-radius:26px;background:#fff;display:flex;align-items:center;justify-content:space-around;
+ box-shadow:0 1px 1px rgba(0,0,0,.05),0 18px 30px -14px rgba(0,0,0,.35)}
+.nav svg{width:24px;height:24px;stroke:#9a9ea6;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nav .cur svg{stroke:var(--ink)}
+.nav .plus{width:58px;height:58px;border-radius:50%;margin-top:-34px;font:300 32px Inter}
+.led{width:9px;height:9px;border-radius:50%;background:#d6d9de;box-shadow:inset 0 1px 2px rgba(0,0,0,.25)}
+.led.g{background:radial-gradient(#b8ffe3,#3ccf9a);box-shadow:0 0 8px #3ccf9a}
+.led.a{background:radial-gradient(#fff1c2,#ffbf2e);box-shadow:0 0 8px #ffbf2e}
+.ink{stroke:#141518;stroke-width:2.2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.chip{display:inline-flex;align-items:center;gap:6px;font:600 12px Inter;padding:5px 10px;border-radius:99px;background:#e6f8f0;color:#1b7a57}
+.chip.w{background:#fff4d6;color:#8a6200}
+textarea{width:100%;border:0;border-radius:14px;background:#f3f4f6;box-shadow:inset 0 2px 4px rgba(0,0,0,.08);padding:10px 12px;font:15px Inter;resize:none;height:62px;color:var(--ink)}
+.bar{height:8px;border-radius:9px;background:#e6e8ec;box-shadow:inset 0 1px 2px rgba(0,0,0,.12);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:9px;background:var(--ink)}
+</style></head><body>
+
+<!-- 1. CLIENT: summary review -->
+<div class="ph" id="s1">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="pad">
+  <div class="row"><button class="key" style="width:44px">‹</button><span class="sp"></span><span class="sm">Step 4 of 6</span></div>
+  <div class="bar" style="margin:12px 0 8px"><i style="width:66%"></i></div>
+  <h1>Here's your app, in brief</h1>
+  <div class="sm">Tick what's right. Flag anything that's off.</div>
+ </div>
+ <div class="pad" style="display:grid;gap:10px;padding-top:4px">
+  <div class="card row"><div class="sp"><h2>What it's for</h2><div class="sm" style="color:#3b3e44">A plant-care tracker that reminds me when each houseplant needs water.</div></div><button class="key on">✓</button></div>
+  <div class="card row"><div class="sp"><h2>Main screen</h2><div class="sm" style="color:#3b3e44">A shelf of plant cards, thirstiest first, with a water drop meter on each.</div></div><button class="key on">✓</button></div>
+  <div class="card" style="box-shadow:0 0 0 2px #ffcf4a,0 14px 26px -18px rgba(0,0,0,.35)">
+   <div class="row"><div class="sp"><h2>What it remembers</h2><div class="sm" style="color:#3b3e44">Plant names and last watering date.</div></div><button class="key flag">✎</button></div>
+   <textarea style="margin-top:10px">Also photos of each plant, and when I repotted it.</textarea>
+  </div>
+  <div class="card row"><div class="sp"><h2>Look &amp; feel</h2><div class="sm" style="color:#3b3e44">Calm greens, rounded, like a little garden journal.</div></div><button class="key">✓</button></div>
+ </div>
+ <div class="pad" style="position:absolute;bottom:18px;left:0;right:0;display:grid;gap:10px">
+  <button class="key pill">Rewrite flagged · 1</button>
+  <button class="key blk pill">Looks right →</button>
+  <div class="sm" style="text-align:center">2 rewrites left · Save for later</div>
+ </div>
+</div>
+
+<!-- 2. CLIENT: order page -->
+<div class="ph" id="s2">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="pad">
+  <div class="sm">Order #0142 · Maria</div>
+  <h1>Your brief is ready</h1>
+ </div>
+ <div class="pad" style="padding-top:0">
+  <div class="card" style="padding:10px 10px 14px">
+   <svg viewBox="0 0 320 170" width="100%">
+    <!-- factory -->
+    <path class="ink" d="M18 118V62l34 20V62l34 20V48h40v70"/><path class="ink" d="M96 48V22h14v26"/>
+    <path class="ink" d="M100 14c4-6 12-6 14-2 6-4 14 0 12 6" stroke-width="1.8"/>
+    <rect class="ink" x="32" y="94" width="14" height="12" rx="2"/><rect class="ink" x="66" y="94" width="14" height="12" rx="2"/>
+    <!-- belt -->
+    <rect class="ink" x="96" y="126" width="210" height="16" rx="8"/>
+    <g class="ink"><circle cx="112" cy="134" r="3"/><circle cx="150" cy="134" r="3"/><circle cx="188" cy="134" r="3"/><circle cx="226" cy="134" r="3"/><circle cx="264" cy="134" r="3"/><circle cx="292" cy="134" r="3"/></g>
+    <path class="ink" d="M120 142v18M282 142v18"/>
+    <!-- robot arm holding brief -->
+    <path class="ink" d="M230 126v-10h16v10"/><path class="ink" d="M238 116 222 82l-30-10"/><circle class="ink" cx="222" cy="82" r="5"/>
+    <path class="ink" d="M192 72l-8-6M192 72l-6 8"/>
+    <rect x="160" y="50" width="26" height="32" rx="3" fill="#fff" class="ink"/><path class="ink" d="M166 60h14M166 66h14M166 72h9" stroke-width="1.6"/>
+    <!-- phone on belt -->
+    <rect x="136" y="92" width="20" height="34" rx="5" fill="#fff" class="ink"/><rect x="140" y="98" width="12" height="18" rx="2" fill="#3ccf9a"/>
+    <!-- box at end -->
+    <path class="ink" d="M266 126v-20h28v20M266 106l6-8h28l-6 8M294 126l6-8v-20"/>
+    <path class="ink" d="M150 88c-4-6-2-10 2-12M156 88c4-6 2-10-2-12" stroke-width="1.4" opacity=".5"/>
+   </svg>
+   <div class="row" style="justify-content:space-between;padding:4px 6px 0">
+    <span class="led g"></span><span style="flex:1;height:3px;background:#141518;margin:0 4px;border-radius:3px"></span>
+    <span class="led g"></span><span style="flex:1;height:3px;background:#d6d9de;margin:0 4px;border-radius:3px"></span>
+    <span class="led"></span><span style="flex:1;height:3px;background:#d6d9de;margin:0 4px;border-radius:3px"></span>
+    <span class="led"></span><span style="flex:1;height:3px;background:#d6d9de;margin:0 4px;border-radius:3px"></span><span class="led"></span>
+   </div>
+   <div class="row sm" style="justify-content:space-between;padding:6px 0 0;font-size:11px"><span>Submitted</span><b style="color:#141518">Brief</b><span>Building</span><span>Testing</span><span>Delivered</span></div>
+  </div>
+ </div>
+ <div class="pad" style="display:grid;gap:10px">
+  <div class="card">
+   <div class="row"><h2 class="sp">Plant Shelf: brief</h2><span class="chip">● New</span></div>
+   <div class="sm" style="margin:6px 0 10px;color:#3b3e44">6 screens · water reminders · photo diary · works offline</div>
+   <button class="key pill" style="width:100%;height:46px">Read the brief</button>
+  </div>
+  <div class="card row" style="gap:12px">
+   <div class="sp"><div class="sm">Paid today</div><b style="font:800 20px Urbanist">$10</b></div>
+   <div class="sp"><div class="sm">Held on card</div><b style="font:800 20px Urbanist">$69</b></div>
+   <div class="sp"><div class="sm">Hold ends</div><b style="font:800 20px Urbanist">Fri</b></div>
+  </div>
+ </div>
+ <div class="pad" style="position:absolute;bottom:18px;left:0;right:0;display:grid;gap:10px">
+  <div class="row" style="gap:12px">
+   <button class="key pill" style="flex:1">Decline</button>
+   <button class="key blk pill" style="flex:2;position:relative;padding-left:52px">
+    <svg width="26" height="26" viewBox="0 0 26 26" style="position:absolute;left:16px"><circle cx="13" cy="13" r="10" stroke="#555" stroke-width="3" fill="none"/><circle cx="13" cy="13" r="10" stroke="#3ccf9a" stroke-width="3" fill="none" stroke-dasharray="63" stroke-dashoffset="40" transform="rotate(-90 13 13)" stroke-linecap="round"/></svg>
+    Hold to approve</button>
+  </div>
+  <div class="sm" style="text-align:center">Approving charges the $69 hold and starts the build.</div>
+ </div>
+</div>
+
+<!-- 3. BUSINESS: floor -->
+<div class="ph" id="s3">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="pad row"><div class="sp"><div class="sm">Saturday, 6 Dec</div><h1>The floor</h1></div>
+  <button class="key" style="width:44px;position:relative"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#141518" stroke-width="2" stroke-linecap="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg><span class="led a" style="position:absolute;top:7px;right:8px"></span></button></div>
+ <div class="pad" style="padding-top:0;display:grid;gap:12px">
+  <div class="card" style="background:#141518;color:#fff">
+   <div class="row"><div class="sp"><div class="sm" style="color:#9ea2aa">Briefs owed</div><b style="font:800 34px Urbanist">3</b></div>
+    <div style="display:grid;grid-template-columns:repeat(8,10px);gap:4px;padding:8px;border-radius:10px;background:#0a0b0c;box-shadow:inset 0 2px 5px #000">
+     <i style="height:22px;border-radius:2px;background:#3ccf9a;box-shadow:0 0 6px #3ccf9a"></i><i style="height:22px;border-radius:2px;background:#3ccf9a;box-shadow:0 0 6px #3ccf9a"></i><i style="height:22px;border-radius:2px;background:#ffcf4a;box-shadow:0 0 6px #ffcf4a"></i><i style="height:22px;border-radius:2px;background:#2b2a22"></i><i style="height:22px;border-radius:2px;background:#2b2222"></i><i style="height:22px;border-radius:2px;background:#2b2222"></i><i style="height:22px;border-radius:2px;background:#2b2222"></i><i style="height:22px;border-radius:2px;background:#2b2222"></i>
+    </div></div>
+   <div class="sm" style="color:#c8ccd2;margin-top:6px">Next due: Maria's Plant Shelf in 19 h</div>
+  </div>
+  <div class="card">
+   <h2 style="margin-bottom:10px">On the line</h2>
+   <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;text-align:center">
+    <div><b style="font:800 22px Urbanist">3</b><div class="sm" style="font-size:11px">New</div></div>
+    <div><b style="font:800 22px Urbanist">2</b><div class="sm" style="font-size:11px">Brief</div></div>
+    <div><b style="font:800 22px Urbanist">1</b><div class="sm" style="font-size:11px">Build</div></div>
+    <div><b style="font:800 22px Urbanist">4</b><div class="sm" style="font-size:11px">Testing</div></div>
+    <div><b style="font:800 22px Urbanist">9</b><div class="sm" style="font-size:11px">Done</div></div>
+   </div>
+  </div>
+  <div class="row" style="justify-content:space-between"><h2>Needs you</h2><span class="sm">See all</span></div>
+  <div class="card row"><span class="led a"></span><div class="sp"><b style="font-size:14px">New request: Gym Log</b><div class="sm">Devon · 2-week plan · 4 refs</div></div><span class="sm">›</span></div>
+  <div class="card row"><span class="led a"></span><div class="sp"><b style="font-size:14px">Hold ends in 2 days</b><div class="sm">Lena · brief sent, not approved</div></div><span class="sm">›</span></div>
+  <div class="card row"><span class="led g"></span><div class="sp"><b style="font-size:14px">3 revision notes</b><div class="sm">Sam's Budget Jar · testing</div></div><span class="sm">›</span></div>
+ </div>
+ <div class="nav">
+  <span class="cur"><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9H3z"/></svg></span>
+  <span><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 10h8M8 14h5"/></svg></span>
+  <button class="key blk plus">+</button>
+  <span><svg viewBox="0 0 24 24"><path d="M4 18 9 12l4 3 7-8"/></svg></span>
+  <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></span>
+ </div>
+</div>
+
+<!-- 4. BUSINESS: money -->
+<div class="ph" id="s4">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="pad row"><div class="sp"><div class="sm">December so far</div><h1>Money</h1></div>
+  <div class="row" style="gap:0;background:#e4e6ea;border-radius:14px;padding:3px;box-shadow:inset 0 2px 4px rgba(0,0,0,.1)"><button class="key" style="height:36px;padding:0 12px;font-size:12px">Month</button><span class="sm" style="padding:0 10px;font-size:12px">Year</span></div></div>
+ <div class="pad" style="padding-top:0;display:grid;gap:12px">
+  <div class="card" style="background:#141518;color:#fff;padding-bottom:6px">
+   <div class="row"><div class="sp"><div class="sm" style="color:#9ea2aa">Net profit</div><b style="font:800 34px Urbanist">$642</b></div><span class="chip" style="background:#1f3a2f;color:#7ff0c6">▲ 18%</span></div>
+   <svg viewBox="0 0 300 60" width="100%" height="56"><defs><linearGradient id="g" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3ccf9a" stop-opacity=".35"/><stop offset="1" stop-color="#3ccf9a" stop-opacity="0"/></linearGradient></defs>
+    <path d="M0 48 30 44 60 46 90 36 120 40 150 28 180 32 210 20 240 24 270 12 300 14V60H0z" fill="url(#g)"/>
+    <path d="M0 48 30 44 60 46 90 36 120 40 150 28 180 32 210 20 240 24 270 12 300 14" fill="none" stroke="#3ccf9a" stroke-width="2.5"/></svg>
+   <div class="row sm" style="color:#c8ccd2;padding-bottom:8px"><span class="sp">In $918</span><span class="sp">Out $276</span><span>9 orders</span></div>
+  </div>
+  <div class="card row" style="gap:14px">
+   <svg viewBox="0 0 120 70" width="128">
+    <path d="M12 62a48 48 0 0 1 96 0" stroke="#e6e8ec" stroke-width="12" fill="none" stroke-linecap="round"/>
+    <path d="M12 62a48 48 0 0 1 48-48" stroke="#141518" stroke-width="12" fill="none" stroke-linecap="round"/>
+    <path d="M60 14a48 48 0 0 1 48 48" stroke="#3ccf9a" stroke-width="12" fill="none" stroke-linecap="round"/>
+    <text x="60" y="58" text-anchor="middle" font-family="Urbanist" font-weight="800" font-size="18">50/50</text></svg>
+   <div class="sp" style="display:grid;gap:6px">
+    <div class="row"><span style="width:10px;height:10px;border-radius:3px;background:#141518"></span><span class="sp sm" style="color:#141518">You</span><b>$321</b></div>
+    <div class="row"><span style="width:10px;height:10px;border-radius:3px;background:#3ccf9a"></span><span class="sp sm" style="color:#141518">Fund</span><b>$321</b></div>
+    <div class="sm" style="font-size:11px">Split rule set in business plan</div>
+   </div>
+  </div>
+  <div class="card" style="box-shadow:0 0 0 2px #3ccf9a,0 14px 26px -18px rgba(0,0,0,.35)">
+   <div class="row"><span class="led g"></span><b class="sp" style="font-size:14px">Ready to consider: bank feed</b><span class="sm">~$5/mo</span></div>
+   <div class="sm" style="margin:6px 0 10px;color:#3b3e44">Profit steady 3 months, avg $640/mo. Cushion stays at 4.1 months. Saves ~2 hrs/mo of entry.</div>
+   <div class="row" style="gap:10px"><button class="key" style="flex:1;font-size:13px">Not yet</button><button class="key blk" style="flex:1;font-size:13px">Plan it</button></div>
+  </div>
+  <div class="card row"><div class="sp"><b style="font-size:14px">Stripe fees</b><div class="sm">9 payments · auto</div></div><b>−$27.40</b></div>
+ </div>
+ <div class="nav">
+  <span><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9H3z"/></svg></span>
+  <span><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 10h8M8 14h5"/></svg></span>
+  <button class="key blk plus">+</button>
+  <span class="cur"><svg viewBox="0 0 24 24"><path d="M4 18 9 12l4 3 7-8"/></svg></span>
+  <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></span>
+ </div>
+</div>
+</body></html>

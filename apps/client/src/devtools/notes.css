@@ -1,0 +1,49 @@
+/* Dev tools panel: a graphite body with dark rubber keys, styled like the rest of the app. */
+.nt-tab {
+  position: fixed; right: 0; top: 46%; z-index: 40; width: 36px; height: 64px; border: 0; border-radius: 14px 0 0 14px; cursor: pointer;
+  display: grid; place-items: center; color: #fff;
+  background: radial-gradient(130% 120% at 30% 15%, #3a3c42, #1b1c20 60%, #121316);
+  box-shadow: inset 0 1.5px 0 rgba(255,255,255,.14), -2px 8px 16px -8px rgba(0,0,0,.5);
+}
+.nt-tab:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.nt-tab b { position: absolute; top: -6px; left: -6px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--acc); color: #0d3b2a; font: 700 11px/18px var(--font); text-align: center; padding: 0 4px; }
+.nt-panel {
+  position: fixed; right: 0; top: 0; bottom: 0; z-index: 45; width: min(400px, 100%); overflow-y: auto;
+  padding: max(16px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 12px; border-radius: 22px 0 0 22px; color: #eef0f2;
+  background: radial-gradient(90% 55% at 22% 0%, rgba(255,255,255,.08), rgba(255,255,255,0) 60%), linear-gradient(158deg, #34363c 0%, #222429 55%, #1a1b1f 100%);
+  box-shadow: inset 0 1.5px 0 rgba(255,255,255,.12), inset 0 -4px 0 rgba(0,0,0,.4), 0 30px 50px -20px rgba(0,0,0,.6);
+}
+.nt-panel .nw-key { min-width: 44px; height: 44px; padding: 0 12px; }
+.nt-panel textarea, .nt-panel input[type=text], .nt-panel input[type=password], .nt-panel select {
+  width: 100%; font: 16px/1.4 var(--font); color: #eef0f2; background: #121316; border: 0; border-radius: 12px; padding: 10px 12px;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.06); -webkit-user-select: text; user-select: text;
+}
+.nt-panel textarea { min-height: 96px; resize: vertical; }
+.nt-panel textarea:focus, .nt-panel input:focus, .nt-panel select:focus { outline: 2px solid var(--acc); }
+.nt-panel a { color: #7ff0c6; }
+.nt-tabs { display: grid; grid-template-columns: repeat(3, 1fr) 48px; gap: 8px; }
+.nt-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.nt-ctx, .nt-msg { font: 12px/1.4 var(--font); color: #9ea2aa; min-height: 16px; }
+.nt-list { display: flex; flex-direction: column; gap: 8px; }
+.nt-item { border-radius: 14px; background: rgba(0,0,0,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.05); }
+.nt-item.hi { box-shadow: inset 3px 0 0 var(--flag), inset 0 1px 0 rgba(255,255,255,.05); }
+.nt-head { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 8px; align-items: center; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; background: none; color: inherit; font: 500 14px var(--font); text-align: left; cursor: pointer; border-radius: 14px; }
+.nt-head:focus-visible { outline: 2px solid var(--acc); }
+.nt-head .sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-dot { width: 8px; height: 8px; border-radius: 50%; }
+.nt-body { padding: 0 12px 12px; display: grid; gap: 8px; font-size: 14px; -webkit-user-select: text; user-select: text; }
+.nt-body small { color: #9ea2aa; }
+.nt-card { border-radius: 14px; padding: 12px; background: rgba(0,0,0,.28); display: grid; gap: 8px; font-size: 14px; }
+.nt-card h4 { margin: 0; font: 700 15px var(--display); }
+.nt-metric { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; }
+.nt-metric small { grid-column: 1 / -1; margin-top: -6px; color: #9ea2aa; font-size: 12px; }
+.nt-leds { display: flex; gap: 6px; }
+.nt-leds button { width: 30px; height: 30px; border-radius: 50%; border: 0; cursor: pointer; background: radial-gradient(circle at 40% 35%, #4a4f52, #26292b); box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 2px 3px rgba(0,0,0,.5); }
+.nt-leds button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.nt-leds button.on { background: radial-gradient(circle at 40% 35%, #fff4cf, var(--flag) 60%); box-shadow: 0 0 10px 2px rgba(255,207,74,.5); }
+.nt-leds button.on.mid { background: radial-gradient(circle at 40% 35%, #e3fff3, var(--acc) 60%); box-shadow: 0 0 10px 2px rgba(60,207,154,.5); }
+.nt-bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.1); overflow: hidden; }
+.nt-bar i { display: block; height: 100%; background: var(--acc); }
+.nt-help { font-size: 12px; color: #c8ccd2; line-height: 1.5; }
+.nt-help ol { margin: 4px 0 0; padding-left: 18px; }

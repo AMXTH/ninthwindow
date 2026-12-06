@@ -1,5 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "allowImportingTsExtensions": true, "lib": ["ES2022", "DOM"], "types": ["@vitest/browser/providers/playwright"] },
-  "include": ["src", "vitest.config.ts"]
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client", "vite-plugin-pwa/client", "@vitest/browser/providers/playwright"]
+  },
+  "include": ["src", "vitest.config.ts", "vite.config.ts"]
 }

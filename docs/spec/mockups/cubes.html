@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@500;600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#cfd3d8;font-family:Inter,sans-serif;color:#141518;padding:30px;display:grid;grid-template-columns:repeat(5,330px);gap:24px;width:max-content}
+.t{background:radial-gradient(120% 60% at 20% 0%,#fafbfc,transparent 60%),#eef0f2;border-radius:28px;padding:24px 20px;display:flex;flex-direction:column;align-items:center;text-align:center}
+.lab{align-self:flex-start;font:600 12px Inter;color:#7a7e86}
+.sym{width:210px;height:210px;margin:16px 0 6px;display:grid;place-items:center;border-radius:46px;background:#fff;box-shadow:0 1px 1px rgba(0,0,0,.05),0 22px 36px -22px rgba(0,0,0,.45)}
+.wm{font:800 29px/1 Urbanist;margin-top:16px;letter-spacing:-.3px}
+.wm span{font-weight:500;color:#7a7e86}
+.alt{font-size:11px;color:#9a9ea6;margin-top:4px}
+.row{display:flex;gap:12px;margin-top:22px;align-items:center}
+.ic{width:58px;height:58px;border-radius:16px;display:grid;place-items:center;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.15),0 10px 18px -10px rgba(0,0,0,.5)}
+.pill{background:#141518;color:#fff;border-radius:99px;padding:10px 16px;font:700 13px Inter}
+.note{font-size:11.5px;color:#7a7e86;margin-top:14px;max-width:270px}
+</style></head><body>
+<script>
+// cube geometry: top (100,30)(160,64)(100,98)(40,64); left (40,64)(100,98)(100,168)(40,134); right (100,98)(160,64)(160,134)(100,168)
+const strips='M60 75.3 120 41.3M80 86.7 140 52.7M60 75.3v70M80 86.7v70M120 86.7v70M140 75.3v70';
+const lit='M141.8 74.3 158.2 65v67.9l-16.4 9.4z';
+function solid(p,id){return `<svg viewBox="20 20 160 160" width="%W%">
+<defs><linearGradient id="t${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p.top[0]}"/><stop offset="1" stop-color="${p.top[1]}"/></linearGradient>
+<linearGradient id="l${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p.lf[0]}"/><stop offset="1" stop-color="${p.lf[1]}"/></linearGradient>
+<linearGradient id="r${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p.rt[0]}"/><stop offset="1" stop-color="${p.rt[1]}"/></linearGradient></defs>
+<ellipse cx="100" cy="172" rx="52" ry="6" fill="#000" opacity=".12"/>
+<path d="M100 30 160 64 100 98 40 64z" fill="url(#t${id})"/><path d="M40 64 100 98v70L40 134z" fill="url(#l${id})"/><path d="M160 64 100 98v70l60-34z" fill="url(#r${id})"/>
+<path d="M100 31.5 158 64.5" stroke="#fff" stroke-opacity="${p.rim}" stroke-width="1.5"/>
+<path d="${strips}" stroke="${p.seam}" stroke-width="3"/>
+<clipPath id="c${id}"><path d="M160 64 100 98v70l60-34z"/></clipPath><ellipse clip-path="url(#c${id})" cx="152" cy="105" rx="34" ry="46" fill="#3ccf9a" opacity=".22"/>
+<path d="${lit}" fill="#3ccf9a"/><path d="${lit}" fill="none" stroke="#c9ffea" stroke-width="1.5" opacity=".9"/>
+${p.edge?`<path d="M100 30 160 64v70l-60 34-60-34V64z" fill="none" stroke="${p.edge}" stroke-width="2.5" stroke-linejoin="round"/>`:''}</svg>`}
+function line(stroke,sw){return `<svg viewBox="20 20 160 160" width="%W%">
+<path d="${lit}" fill="#3ccf9a"/>
+<g fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round">
+<path d="M100 30 160 64v70l-60 34-60-34V64z"/><path d="M40 64 100 98 160 64M100 98v70"/><path d="${strips}" stroke-width="${sw*.75}"/></g></svg>`}
+// Sona-style icon: dark tile, white line art cube, mint pane
+const icon=`<div class="ic" style="background:#141518">${line('#fff',7).replace('%W%','42')}</div>`;
+const P={
+ dark:{top:['#3a3c42','#22242a'],lf:['#2a2c31','#17181c'],rt:['#1f2125','#0f1013'],seam:'#0b0c0e',rim:.15,edge:'#141518'},
+ pearl:{top:['#ffffff','#eef0f3'],lf:['#e9ebef','#d7dae0'],rt:['#d4d8de','#c2c7cf'],seam:'#b3b8c1',rim:.9,edge:null},
+ sage:{top:['#dfe9e1','#c9d8cc'],lf:['#bfd0c3','#a8bdad'],rt:['#a4b9a9','#8ea595'],seam:'#7f9686',rim:.6,edge:null},
+ sand:{top:['#f3ebdf','#e6dac8'],lf:['#dfd0bb','#cdbba2'],rt:['#c9b69b','#b39f84'],seam:'#a8937a',rim:.6,edge:null},
+};
+const panels=[
+ ['A · Graphite cube',solid(P.dark,'d'),'Your current cube, with the Sona-style icon.'],
+ ['B · Line drawing',line('#141518',4.5),'Ink line art like Sona and Ishango, with one mint pane.'],
+ ['C · Pearl cube',solid(P.pearl,'p'),'Milky white plastic, like your tactile gadgets on a light table.'],
+ ['D · Sage cube',solid(P.sage,'s'),'Soft green-grey: calm and garden-like.'],
+ ['E · Sand cube',solid(P.sand,'n'),'Warm clay: friendly, a little handmade.'],
+];
+document.body.innerHTML=panels.map(([l,s,n])=>`<div class="t"><div class="lab">${l}</div><div class="sym">${s.replace('%W%','186')}</div>
+<div class="wm">Ninth <span>Window</span></div><div class="wm" style="font-size:25px;margin-top:10px">9th <span>Window</span></div>
+<div class="row">${icon}<div class="pill">Begin your app →</div></div><div class="note">${n}</div></div>`).join('');
+</script>
+</body></html>

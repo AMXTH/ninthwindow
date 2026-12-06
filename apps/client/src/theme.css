@@ -1,0 +1,171 @@
+/* NinthWindow theme. One soft key light from the upper left; pads and cards rest on a milky table.
+   Tokens come from the owner-approved mockups (docs/spec/mockups/mock.html). */
+
+@import '@fontsource-variable/urbanist/index.css';
+@import '@fontsource-variable/inter/index.css';
+
+:root {
+  --bg: #eef0f2;
+  --card: #fff;
+  --ink: #141518;
+  --ink-2: #3b3e44;
+  --mute: #7a7e86;
+  --line: #e3e6ea;
+  --acc: #3ccf9a;
+  --acc-deep: #1b7a57;
+  --flag: #ffcf4a;
+  --font: 'Inter Variable', Inter, system-ui, -apple-system, sans-serif;
+  --display: 'Urbanist Variable', Urbanist, 'Inter Variable', system-ui, sans-serif;
+  /* soft, two-layer shadows: a contact shadow that seats the object, and a long faint one for height */
+  --lift-card: 0 1px 1px rgba(20, 21, 24, .04), 0 16px 28px -20px rgba(20, 21, 24, .28);
+  --lift-key: 0 1px 1px rgba(20, 21, 24, .10), 0 10px 18px -12px rgba(20, 21, 24, .30);
+  --lift-dark: 0 1px 1px rgba(20, 21, 24, .26), 0 12px 20px -12px rgba(20, 21, 24, .45);
+  --focus: 0 0 0 3px var(--bg), 0 0 0 5px var(--acc);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  font: 400 15px/1.45 var(--font);
+  color: var(--ink);
+  background: radial-gradient(120% 60% at 20% 0%, #fafbfc, transparent 60%) fixed, var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+/* the table's grain */
+body::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: .35; background-image: var(--grain);
+}
+
+h1, h2, h3 { font-family: var(--display); font-weight: 800; margin: 0; letter-spacing: -.01em; }
+h1 { font-size: 27px; line-height: 1.1; text-wrap: balance; }
+h2 { font-size: 18px; line-height: 1.2; }
+p { margin: 0; }
+.nw-sm { font-size: 13px; color: var(--mute); }
+.nw-body { color: var(--ink-2); }
+.nw-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- app frame ---------- */
+.nw-app {
+  position: relative; z-index: 1;
+  max-width: 480px; min-height: 100dvh; margin: 0 auto;
+  padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  display: flex; flex-direction: column; gap: 14px;
+}
+.nw-screen { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.nw-foot { margin-top: auto; display: grid; gap: 10px; padding-top: 12px; }
+.nw-row { display: flex; align-items: center; gap: 10px; }
+.nw-grow { flex: 1; min-width: 0; }
+
+/* ---------- wordmark ---------- */
+.nw-wordmark { font-family: var(--display); font-size: 22px; line-height: 1; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; }
+.nw-wordmark b { font-weight: 800; }
+.nw-wordmark span { font-weight: 500; color: var(--mute); }
+
+/* ---------- cards: white pads resting on the table ---------- */
+.nw-card { position: relative; background: var(--card); border-radius: 22px; padding: 14px 16px; box-shadow: var(--lift-card); }
+.nw-card--ink { background: var(--ink); color: #fff; }
+.nw-card--ink .nw-sm { color: #9ea2aa; }
+.nw-card--flag { box-shadow: 0 0 0 2px var(--flag), var(--lift-card); }
+.nw-card--mint { box-shadow: 0 0 0 2px var(--acc), var(--lift-card); }
+
+/* ---------- keys: soft satin rubber, lit from the upper left ---------- */
+.nw-key {
+  appearance: none; border: 0; margin: 0; cursor: pointer; position: relative;
+  min-height: 44px; min-width: 44px; height: 44px; padding: 0 14px; border-radius: 14px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: 700 14px/1 var(--font); color: var(--ink);
+  background: radial-gradient(130% 120% at 30% 15%, #fff, #eceef1 60%, #dfe2e6);
+  box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--lift-key);
+  transition: transform .08s ease-out, box-shadow .08s ease-out, background-color .2s;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.nw-key:focus { outline: none; }
+.nw-key:focus-visible { box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--focus); }
+.nw-key:active, .nw-key[data-down='true'] {
+  transform: translateY(2px);
+  box-shadow: inset 0 2px 4px rgba(20, 21, 24, .16), 0 1px 1px rgba(20, 21, 24, .08);
+}
+.nw-key:disabled, .nw-key[aria-disabled='true'] { cursor: default; opacity: .5; transform: none; }
+.nw-key svg { flex: none; }
+
+.nw-key--dark {
+  color: #fff;
+  background: radial-gradient(130% 120% at 30% 15%, #3a3c42, #1b1c20 60%, #121316);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .14), inset 0 -3px 0 rgba(0, 0, 0, .5), var(--lift-dark);
+}
+.nw-key--dark:focus-visible { box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .14), inset 0 -3px 0 rgba(0, 0, 0, .5), var(--focus); }
+.nw-key--dark:active, .nw-key--dark[data-down='true'] { box-shadow: inset 0 2px 5px rgba(0, 0, 0, .6), 0 1px 1px rgba(0, 0, 0, .2); }
+
+.nw-key--mint {
+  color: #0d3b2a;
+  background: radial-gradient(130% 120% at 30% 15%, #7ff0c6, #3ccf9a 60%, #2db584);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .5), inset 0 -3px 0 rgba(0, 0, 0, .14), 0 0 0 3px rgba(60, 207, 154, .16), 0 10px 18px -12px rgba(20, 120, 80, .5);
+}
+.nw-key--flag {
+  color: #4a3500;
+  background: radial-gradient(130% 120% at 30% 15%, #ffe9a8, #ffcf4a 60%, #f2b92c);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .55), inset 0 -3px 0 rgba(0, 0, 0, .12), 0 0 0 3px rgba(255, 200, 60, .2), 0 10px 18px -12px rgba(160, 110, 0, .45);
+}
+.nw-key--mint:focus-visible, .nw-key--flag:focus-visible { box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .5), var(--focus); }
+
+/* pills: the big rounded keys at the foot of a screen */
+.nw-pill { height: 52px; border-radius: 99px; padding: 0 22px; font-size: 15px; white-space: nowrap; }
+.nw-pill--wide { width: 100%; }
+
+/* ---------- hold-to-act ring ---------- */
+.nw-hold { position: relative; padding-left: 52px; touch-action: none; }
+.nw-hold--wide { flex: 2; min-width: 0; }
+.nw-hold__ring { position: absolute; left: 16px; top: 50%; margin-top: -13px; }
+.nw-hold__track, .nw-hold__fill { fill: none; stroke-width: 3; }
+.nw-hold__track { stroke: #4a4c52; }
+.nw-hold__fill { stroke: var(--acc); stroke-linecap: round; stroke-dashoffset: 62.832; transition: stroke-dashoffset .25s ease-out; }
+.nw-hold[data-holding='true'] { transform: translateY(2px); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .6), 0 1px 1px rgba(0, 0, 0, .2); }
+.nw-hold[data-holding='true'] .nw-hold__fill { stroke-dashoffset: 0; transition: stroke-dashoffset var(--hold-ms, 900ms) linear; }
+.nw-hold[data-done='true'] .nw-hold__fill { stroke-dashoffset: 0; transition: none; filter: drop-shadow(0 0 4px var(--acc)); }
+
+/* ---------- lights ---------- */
+.nw-led { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #d6d9de; box-shadow: inset 0 1px 2px rgba(0, 0, 0, .25); }
+.nw-led--on { background: radial-gradient(#b8ffe3, var(--acc)); box-shadow: 0 0 8px var(--acc); }
+.nw-led--amber { background: radial-gradient(#fff1c2, #ffbf2e); box-shadow: 0 0 8px #ffbf2e; }
+
+.nw-chip { display: inline-flex; align-items: center; gap: 6px; font: 600 12px var(--font); padding: 5px 10px; border-radius: 99px; background: #e6f8f0; color: var(--acc-deep); }
+.nw-chip--flag { background: #fff4d6; color: #8a6200; }
+
+/* ---------- progress: a recessed track ---------- */
+.nw-progress { height: 8px; border-radius: 9px; background: #e6e8ec; box-shadow: inset 0 1px 2px rgba(0, 0, 0, .12); overflow: hidden; }
+.nw-progress > i { display: block; height: 100%; border-radius: 9px; background: var(--ink); transition: width .35s ease-out; }
+
+/* ---------- fields: recessed wells ---------- */
+.nw-field {
+  width: 100%; border: 0; border-radius: 14px; background: #f3f4f6; color: var(--ink);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, .08); padding: 12px 14px; font: 16px/1.4 var(--font);
+}
+.nw-field:focus { outline: none; box-shadow: inset 0 2px 4px rgba(0, 0, 0, .08), 0 0 0 2px var(--acc); }
+textarea.nw-field { resize: none; min-height: 62px; }
+
+/* ---------- belt ---------- */
+.nw-belt { padding: 10px 10px 14px; }
+.nw-belt svg.nw-belt__art { display: block; width: 100%; height: auto; }
+.nw-belt .ink { stroke: var(--ink); stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.nw-belt__lights { display: flex; align-items: center; padding: 4px 6px 0; }
+.nw-belt__wire { flex: 1; height: 3px; margin: 0 4px; border-radius: 3px; background: #d6d9de; }
+.nw-belt__wire--on { background: var(--ink); }
+.nw-belt__labels { display: flex; justify-content: space-between; padding-top: 6px; font-size: 11px; color: var(--mute); }
+.nw-belt__labels b { color: var(--ink); font-weight: 700; }
+.nw-belt__now { animation: nw-glow 2.4s ease-in-out infinite; }
+@keyframes nw-glow { 50% { box-shadow: 0 0 3px var(--acc); } }
+
+/* Turnstile only shows itself if Cloudflare needs the person to interact */
+.nw-turnstile { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition-duration: 0s !important; }
+  /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */
+  .nw-hold[data-holding='true'] .nw-hold__fill { transition: stroke-dashoffset var(--hold-ms, 900ms) linear !important; }
+}
