@@ -172,7 +172,7 @@ export interface Db {
   claimDraftReminder(draftId: string, hash: string): Promise<string | null>;
   /** Gives a claimed reminder back (reminded_at null) after a failed send. */
   releaseDraftReminder(draftId: string): Promise<void>;
-  /** Ids of drafts the job may delete: expired more than a day ago (grace day) and not referenced by orders.draft_id. */
+  /** Ids of drafts the job may delete: expired more than 4 days ago (grace period, 0010) and not referenced by orders.draft_id. */
   expiredDrafts(): Promise<string[]>;
   /** Removes every object under `drafts/<id>/` in the `uploads` bucket; returns how many were removed (0 if none). */
   removeDraftObjects(draftId: string): Promise<number>;
@@ -188,9 +188,15 @@ export interface Db {
   /** SQL revert_stale_capture: capturing -> held | hold_expired (capture_reconciled event) only while no capture_started
    * is newer than 10 minutes, so a fresh order-approve takeover is never reverted. False when nothing changed. */
   revertStaleCapture(orderId: string, to: 'held' | 'hold_expired', detail: Record<string, unknown>): Promise<boolean>;
+  /** SQL flag_stuck_orders (0010): writes stuck_fee_paid (fee_paid over an hour after the order was made) and
+   * stuck_order_email (order_received unsent over an hour, for 7 days) at most once per order, kind and UTC day.
+   * Returns what it wrote: order numbers and reasons only. */
+  flagStuckOrders(): Promise<StuckOrder[]>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
+
+export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' };
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,'
@@ -383,6 +389,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     async revertStaleCapture(orderId, to, detail) {
       return must(await sb.rpc('revert_stale_capture', { p_order: orderId, p_to: to, p_detail: detail })) as boolean;
     },
+    async flagStuckOrders() {
+      return (must(await sb.rpc('flag_stuck_orders')) as StuckOrder[] | null) ?? [];
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -418,7 +427,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
-  const deletable = (d: DraftRow) => new Date(d.expires_at).getTime() < now().getTime() - DAY && !orders.some((o) => o.draft_id === d.id);
+  const GRACE = 4 * DAY; // 0010
+  const deletable = (d: DraftRow) => new Date(d.expires_at).getTime() < now().getTime() - GRACE && !orders.some((o) => o.draft_id === d.id);
   const freshCapture = (orderId: string) => orderEvents.some((e) =>
     e.order_id === orderId && e.kind === 'capture_started' && new Date(e.at ?? 0).getTime() > now().getTime() - 10 * 60_000);
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
@@ -675,6 +685,23 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       o.payment_state = to;
       ev(orderId, 'capture_reconciled', { ...detail, from: 'capturing', to });
       return Promise.resolve(true);
+    },
+    flagStuckOrders() {
+      const t = now().getTime();
+      const today = now().toISOString().slice(0, 10);
+      const out: StuckOrder[] = [];
+      const age = (o: OrderRow) => t - new Date(o.created_at ?? now().toISOString()).getTime();
+      const flag = (o: OrderRow, kind: string, reason: StuckOrder['reason']) => {
+        if (orderEvents.some((e) => e.order_id === o.id && e.kind === kind && e.at?.slice(0, 10) === today)) return;
+        ev(o.id, kind, { payment_state: o.payment_state, created_at: o.created_at });
+        out.push({ number: o.number, reason });
+      };
+      for (const o of orders) {
+        if (o.payment_state === 'fee_paid' && age(o) > 3_600_000) flag(o, 'stuck_fee_paid', 'fee_paid');
+        const sent = orderEvents.some((e) => e.order_id === o.id && e.kind === 'email_order_received' && !!e.detail.sent_at);
+        if (o.client_email && !sent && age(o) > 3_600_000 && age(o) < 7 * DAY) flag(o, 'stuck_order_email', 'order_email');
+      }
+      return Promise.resolve(out.sort((a, b) => a.number - b.number || a.reason.localeCompare(b.reason)));
     },
     ping: () => Promise.resolve(),
   };

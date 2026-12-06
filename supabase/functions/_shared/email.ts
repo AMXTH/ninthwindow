@@ -1,10 +1,10 @@
-export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm';
+export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 interface Copy { subject: string; lines: string[]; cta?: { label: string; urlVar: string } }
 
-// Vars used: link (resume/order link), name, number, stage, amount, date.
+// Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line).
 const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
@@ -30,6 +30,15 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     subject: 'Confirm your payment hold',
     lines: [`We will place a hold${v.amount ? ` of ${v.amount}` : ''} on your card. You are charged only when you approve the brief.`],
     cta: { label: 'Review and confirm', urlVar: 'link' },
+  }),
+  // To the owner (OWNER_EMAIL), from the daily job. Order numbers and reasons only: no client data, links or tokens.
+  owner_alert: (v) => ({
+    subject: `NinthWindow: ${v.count ?? 'some'} order${v.count === '1' ? ' needs' : 's need'} you`,
+    lines: [
+      'The payment webhook could not finish these paid orders:',
+      ...(v.orders ?? '').split('\n').filter(Boolean),
+      'Check the order events in Supabase and the webhook deliveries in the Stripe dashboard (setup.md, Troubleshooting).',
+    ],
   }),
 };
 

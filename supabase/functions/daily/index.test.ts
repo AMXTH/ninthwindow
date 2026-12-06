@@ -76,7 +76,7 @@ Deno.test('wrong, missing or unset cron secret is 401 and touches nothing', asyn
     [null, undefined], ['wrong', undefined], [CRON.slice(0, -1) + 'x', undefined], ['', ''], [CRON, ''], [CRON, 'short'],
   ] as [string | null, string | undefined][]) {
     const s = setup(env === undefined ? {} : { env: { DAILY_CRON_SECRET: env } });
-    const d = await seedDraft(s, 8);
+    const d = await seedDraft(s, 12);
     s.db.objects.add(`drafts/${d.id}/0.jpg`);
     const r = await run(s, secret);
     assertEquals(r.status, 401, `${secret} / ${env}`);
@@ -138,10 +138,10 @@ Deno.test('a failed reminder send releases the claim so the next run sends it', 
   assertEquals(d.reminded_at, T0.toISOString());
 });
 
-Deno.test('a draft past its expiry plus the grace day and its 2 files are deleted; live drafts and other files are kept; gone files are tolerated', async () => {
+Deno.test('a draft past its expiry plus the 4-day grace and its 2 files are deleted; live drafts and other files are kept; gone files are tolerated', async () => {
   const s = setup();
-  const old = await seedDraft(s, 8.5, { uploads: [{ path: 'x/0.jpg' }, { path: 'x/1.jpg' }] });
-  const gone = await seedDraft(s, 9, { uploads: [{ path: 'y/0.jpg' }] }); // its files were already removed
+  const old = await seedDraft(s, 11.5, { uploads: [{ path: 'x/0.jpg' }, { path: 'x/1.jpg' }] });
+  const gone = await seedDraft(s, 12, { uploads: [{ path: 'y/0.jpg' }] }); // its files were already removed
   const live = await seedDraft(s, 2);
   for (const p of [`drafts/${old.id}/0.jpg`, `drafts/${old.id}/1.jpg`, `drafts/${live.id}/0.jpg`, `orders/o1/0.jpg`]) s.db.objects.add(p);
   const r = await run(s);
@@ -217,7 +217,7 @@ Deno.test('one failing step does not stop the others; the summary has counts onl
   const s = setup({ env: { ORDER_TOKEN_SECRET: undefined } }); // reminders cannot build links
   s.db.expiredDrafts = () => Promise.reject(new Error('db_error'));
   const due = await seedDraft(s, 5.5);
-  const old = await seedDraft(s, 8);
+  const old = await seedDraft(s, 12);
   const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'held', hold_expires_at: new Date(T0.getTime() + 20 * H).toISOString() });
   s.db.hits.set(`k|${new Date(T0.getTime() - 2 * DAY).toISOString()}`, 1);
   const r = await run(s);
@@ -247,10 +247,10 @@ Deno.test('a reminder summary never carries emails or tokens', async () => {
   for (const x of ['ann@example.com', token, d.id]) assert(!r.text.includes(x) && !r.logs.includes(x), x);
 });
 
-Deno.test('grace day: a draft expired less than a day ago keeps its row and files', async () => {
+Deno.test('grace period: a draft expired less than 4 days ago keeps its row and files (Stripe retries a webhook for 3 days)', async () => {
   const s = setup();
-  const d = await seedDraft(s, 7.5); // expired 12 h ago
-  const edge = await seedDraft(s, 8); // expired exactly 1 day ago: still kept (strictly older than a day goes)
+  const d = await seedDraft(s, 10.5); // expired 3.5 days ago
+  const edge = await seedDraft(s, 11); // expired exactly 4 days ago: still kept (strictly older goes)
   s.db.objects.add(`drafts/${d.id}/0.jpg`);
   const r = await run(s);
   assertEquals(r.body.steps.expire, { expired: 0, deleted: 0, objects: 0, failed: 0 });
@@ -260,7 +260,7 @@ Deno.test('grace day: a draft expired less than a day ago keeps its row and file
 
 Deno.test('a draft referenced by an order is never deleted, nor are its files', async () => {
   const s = setup();
-  const d = await seedDraft(s, 10);
+  const d = await seedDraft(s, 12);
   await seedOrder(s.db, { draft_id: d.id, uploads: [{ path: `drafts/${d.id}/0.jpg` }] });
   s.db.objects.add(`drafts/${d.id}/0.jpg`);
   const r = await run(s);
@@ -297,4 +297,43 @@ Deno.test('reminders are paced 600 ms apart, a 429 is retried once, and a run se
   assertEquals(s.db.drafts.filter((d) => d.reminded_at).length, 49, 'the failed one is released, the deferred never claimed');
   const next = await run(s);
   assertEquals(next.body.steps.reminders.sent, 4);
+});
+
+Deno.test('orders stuck in fee_paid, or without their order email, an hour after payment: flagged once a day and the owner is emailed', async () => {
+  const s = setup({ env: { OWNER_EMAIL: 'owner@ninthwindow.app' } });
+  const ago = (h: number) => new Date(T0.getTime() - h * H).toISOString();
+  const stuck = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: ago(2) });
+  await seedOrder(s.db, { number: 1002, stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: ago(0.5) });
+  const noMail = await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held', created_at: ago(3) });
+  const fine = await seedOrder(s.db, { number: 1004, stage: 'submitted', payment_state: 'held', created_at: ago(3) });
+  for (const o of [stuck, fine]) s.db.orderEvents.push({ order_id: o.id, kind: 'email_order_received', detail: { sent_at: ago(2) }, at: ago(2) });
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.steps.stuck, { flagged: 2, emailed: 1, failed: 0 });
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'stuck_fee_paid').map((e) => e.order_id), [stuck.id]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'stuck_order_email').map((e) => e.order_id), [noMail.id]);
+  assertEquals(s.mail.length, 1);
+  assertEquals(s.mail[0].to, 'owner@ninthwindow.app');
+  assert(s.mail[0].body.includes('Order #1001: fee paid, but no hold on the card yet.'), s.mail[0].body);
+  assert(s.mail[0].body.includes('Order #1003: the order email has not gone out.'), s.mail[0].body);
+  assert(!s.mail[0].body.includes('ann@example.com') && !s.mail[0].body.includes(stuck.id), 'order numbers only');
+  // same UTC day: nothing new, no second email
+  assertEquals((await run(s)).body.steps.stuck, { flagged: 0, emailed: 0, failed: 0 });
+  assertEquals(s.mail.length, 1);
+  // next day: still stuck, told again (and #1002 is now over an hour old too)
+  s.setClock(new Date(T0.getTime() + DAY));
+  assertEquals((await run(s)).body.steps.stuck.flagged, 4);
+  assertEquals(s.mail.length, 2);
+});
+
+Deno.test('stuck orders with no OWNER_EMAIL, or a failed owner email, count as failed (ok:false) and log no data', async () => {
+  for (const opts of [{}, { env: { OWNER_EMAIL: 'owner@ninthwindow.app' }, resendStatus: 422 }] as Opts[]) {
+    const s = setup(opts);
+    await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: new Date(T0.getTime() - 2 * H).toISOString() });
+    const r = await run(s);
+    assertEquals(r.body.ok, false);
+    assertEquals(r.body.steps.stuck, { flagged: 2, emailed: 0, failed: 1 });
+    assert(/owner_alert_failed (no_owner_email|email_failed_422)/.test(r.logs), r.logs);
+    assert(!r.logs.includes('owner@') && !r.text.includes('owner@'));
+  }
 });

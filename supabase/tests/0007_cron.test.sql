@@ -22,7 +22,7 @@ insert into drafts(id, resume_hash, email, created_at, expires_at) values
   ('00000000-0000-0000-0000-0000000000d1', 'h1', 'a@b.co', now() - interval '6 days', now() + interval '1 day'),
   ('00000000-0000-0000-0000-0000000000d2', 'h2', 'a@b.co', now() - interval '4 days', now() + interval '3 days'),
   ('00000000-0000-0000-0000-0000000000d3', 'h3', null, now() - interval '6 days', now() + interval '1 day'),
-  ('00000000-0000-0000-0000-0000000000d4', 'h4', 'a@b.co', now() - interval '9 days', now() - interval '2 days'),
+  ('00000000-0000-0000-0000-0000000000d4', 'h4', 'a@b.co', now() - interval '12 days', now() - interval '5 days'),
   ('00000000-0000-0000-0000-0000000000d5', 'h5', 'a@b.co', now() - interval '7 days 12 hours', now() - interval '12 hours'),
   ('00000000-0000-0000-0000-0000000000d6', 'h6', 'a@b.co', now() - interval '10 days', now() - interval '3 days');
 -- d6 was paid for: an order still references it
@@ -42,7 +42,7 @@ select is(claim_draft_reminder('00000000-0000-0000-0000-0000000000d4', 'h4'), nu
 
 -- expiry
 select is(array(select expired_drafts()), array['00000000-0000-0000-0000-0000000000d4'::uuid],
-  'only drafts expired over a day ago and not referenced by an order are listed');
+  'only drafts past the grace period (4 days since 0010) and not referenced by an order are listed');
 select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d1'), false, 'a live draft is not deleted');
 select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d5'), false, 'grace day: a draft expired 12 h ago is not deleted');
 select is(delete_expired_draft('00000000-0000-0000-0000-0000000000d6'), false, 'a draft referenced by an order is not deleted');

@@ -157,6 +157,7 @@ On a computer with Node.js, in a terminal (each line once; replace the values; k
       STRIPE_WEBHOOK_SECRET='whsec_…' \
       RESEND_API_KEY='re_…' \
       EMAIL_FROM='NinthWindow <hello@ninthwindow.app>' \
+      OWNER_EMAIL='you@example.com' \
       TURNSTILE_SECRET='…' \
       ANTHROPIC_API_KEY='sk-ant-…' \
       ORDER_TOKEN_SECRET='…' \
@@ -171,6 +172,7 @@ time. Either way the result is the same.
 | `STRIPE_WEBHOOK_SECRET` | Proves that a payment message really came from Stripe | Stripe → your webhook endpoint → Signing secret (`whsec_…`) |
 | `RESEND_API_KEY` | Sends the emails (saved draft, reminder, order link, card check) | Resend → API Keys (`re_…`) |
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
+| `OWNER_EMAIL` | Where the daily job tells you about a paid order it could not finish (no hold yet, or its order email not sent). Order numbers only | Your own address (not secret, but set here) |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
 | `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |

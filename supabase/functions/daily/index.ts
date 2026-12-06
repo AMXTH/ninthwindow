@@ -1,5 +1,5 @@
 import { json } from '../_shared/http.ts';
-import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { dbFromEnv, type Deps, type StuckOrder } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
 import { draftToken, hasTokenSecret, MIN_SECRET } from '../_shared/orderToken.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -17,11 +17,15 @@ import { stripeReason } from '../_shared/orderAccess.ts';
  *   reminders  day-5 draft_reminder, once per draft: claim (reminded_at) before sending, release if the send fails.
  *              At most 50 a run, 600 ms apart (Resend's rate limit), one retry after a 429; the rest wait for tomorrow,
  *              so the run stays well inside pg_net's 60 s timeout.
- *   expire     drafts expired over a day ago and not referenced by an order: their drafts/<id>/ uploads, then the row.
+ *   expire     drafts expired over 4 days ago (0010: past Stripe's 3-day webhook retries) and not referenced by an order:
+ *              their drafts/<id>/ uploads, then the row.
  *   holds      hold_expiring event for held orders whose hold ends within 24 h (at most one per order per UTC day).
  *   keepalive  select 1, so the free project never pauses.
  *   rateHits   rate_hits windows older than 1 day.
  *   capturing  orders stuck in 'capturing' for 10+ minutes, settled from the hold PaymentIntent's status.
+ *   stuck      orders still in fee_paid (no hold) an hour after payment, or whose order email has not gone out
+ *              (migration 0010, at most once per order, reason and UTC day): one email to OWNER_EMAIL listing their
+ *              numbers. No OWNER_EMAIL, or a failed send, counts as failed (ok:false); the events are written anyway.
  */
 const MAX_REMINDERS = 50;
 const SEND_GAP_MS = 600;
@@ -40,6 +44,12 @@ async function secretMatches(given: string | null, expected: string | undefined)
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;
 }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const STUCK_LINE: Record<StuckOrder['reason'], string> = {
+  fee_paid: 'fee paid, but no hold on the card yet.',
+  order_email: 'the order email has not gone out.',
+};
 
 const reason = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,64}$/.test(e.message) ? e.message : 'error');
 
@@ -134,6 +144,28 @@ async function capturing(deps: Deps) {
   return c;
 }
 
+async function stuck(deps: Deps) {
+  const rows = await deps.db.flagStuckOrders();
+  const c = { flagged: rows.length, emailed: 0, failed: 0 };
+  if (rows.length === 0) return c;
+  const to = deps.env('OWNER_EMAIL');
+  if (!to || !EMAIL_RE.test(to)) {
+    c.failed++;
+    console.warn('owner_alert_failed', 'no_owner_email');
+    return c;
+  }
+  const orders = rows.map((r) => `Order #${r.number}: ${STUCK_LINE[r.reason]}`).join('\n');
+  try {
+    await sendEmail(to, 'owner_alert', { count: String(new Set(rows.map((r) => r.number)).size), orders },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
+    c.emailed = 1;
+  } catch (e) {
+    c.failed++;
+    console.warn('owner_alert_failed', reason(e));
+  }
+  return c;
+}
+
 const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [
   ['reminders', reminders],
   ['expire', expire],
@@ -141,6 +173,7 @@ const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unkno
   ['keepalive', async (deps) => (await deps.db.ping(), { ok: true })],
   ['rateHits', async (deps) => ({ deleted: await deps.db.purgeRateHits() })],
   ['capturing', capturing],
+  ['stuck', stuck],
 ];
 
 /** `sleep` is injectable so tests do not wait for the send pacing. */
