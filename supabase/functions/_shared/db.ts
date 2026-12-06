@@ -7,6 +7,7 @@ export interface DraftRow {
   answers: unknown;
   uploads: unknown;
   summary: unknown;
+  rewrite_rounds: number;
   plan: string | null;
   source: string | null;
   expires_at: string; // ISO
@@ -20,7 +21,7 @@ export interface Db {
   /** Atomically increments and returns the counter for (key, windowStart). */
   hitRate(key: string, windowStart: Date): Promise<number>;
   findDraftByHash(hash: string): Promise<DraftRow | null>;
-  insertDraft(row: Omit<DraftRow, 'id'>): Promise<void>;
+  insertDraft(row: Omit<DraftRow, 'id' | 'rewrite_rounds'>): Promise<void>;
   updateDraft(hash: string, patch: DraftPatch): Promise<void>;
   insertVisit(kind: VisitKind, source: string | null): Promise<void>;
   /** Atomically claims upload paths for a draft (server-owned `uploads`). Null when the 10-file cap would be exceeded. */
@@ -48,7 +49,7 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       return must(await sb.rpc('hit_rate', { p_key: key, p_window: windowStart.toISOString() })) as number;
     },
     async findDraftByHash(hash) {
-      const r = await sb.from('drafts').select('id,resume_hash,email,answers,uploads,summary,plan,source,expires_at')
+      const r = await sb.from('drafts').select('id,resume_hash,email,answers,uploads,summary,rewrite_rounds,plan,source,expires_at')
         .eq('resume_hash', hash).maybeSingle();
       return must(r) as DraftRow | null;
     },
@@ -91,7 +92,7 @@ export function createFakeDb(): Db & { drafts: DraftRow[]; visits: { kind: Visit
     },
     findDraftByHash: (h) => Promise.resolve(drafts.find((d) => d.resume_hash === h) ?? null),
     insertDraft(row) {
-      drafts.push({ id: crypto.randomUUID(), ...row });
+      drafts.push({ id: crypto.randomUUID(), rewrite_rounds: 0, ...row });
       return Promise.resolve();
     },
     updateDraft(h, patch) {
