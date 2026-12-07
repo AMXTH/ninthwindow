@@ -323,6 +323,18 @@ textarea.nw-answer__text { resize: vertical; }
   100% { opacity: 1; transform: none; }
 }
 
+/* ---------- the intro after Begin ---------- */
+.nw-intro { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; padding: 32px 28px calc(32px + env(safe-area-inset-bottom)); text-align: center;
+  background: radial-gradient(120% 80% at 50% 35%, #fbfbfc, var(--bg, #eef0f2) 70%); animation: nw-fade .2s ease-out; }
+.nw-intro__cube { perspective: 600px; }
+.nw-intro__cube svg { animation: nw-spin-in .6s cubic-bezier(.2, .8, .3, 1.2) both; }
+.nw-intro__title { font-family: Urbanist, system-ui, sans-serif; font-size: 30px; line-height: 1.1; margin: 6px 0 0;
+  animation: nw-rise .4s .25s ease-out both; }
+.nw-intro__text { max-width: 300px; margin: 0; animation: nw-rise .4s .4s ease-out both; }
+.nw-intro__go { width: 100%; max-width: 330px; margin-top: 18px; animation: nw-rise .4s .55s ease-out both; }
+@keyframes nw-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; }
   /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */

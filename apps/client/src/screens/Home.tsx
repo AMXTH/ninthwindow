@@ -6,6 +6,7 @@ import { isFresh, pickUpRoute } from '../flow.ts';
 import { Factory } from '../art/Factory.tsx';
 import { Slogan } from '../ui/Slogan.tsx';
 import { Pill } from '../ui/Pill.tsx';
+import { useIntro } from './Intro.tsx';
 
 /** Counted once per page load, so React's double effects in development and Back to Home do not inflate the funnel. */
 let opened = false;
@@ -20,7 +21,10 @@ export function Home() {
 
   const begin = () => {
     const { answers, source } = useFlow.getState();
-    if (isFresh(answers)) api.track('start', source); // a client picking up again is not a new start
+    if (isFresh(answers)) { // a client picking up again is not a new start, and has seen the intro
+      api.track('start', source);
+      useIntro.getState().show();
+    }
     go(pickUpRoute(answers));
   };
 

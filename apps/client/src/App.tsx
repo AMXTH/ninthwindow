@@ -18,6 +18,7 @@ import { Summary } from './screens/Summary.tsx';
 import { Plan } from './screens/Plan.tsx';
 import { Paid } from './screens/Paid.tsx';
 import { Order } from './screens/Order.tsx';
+import { Intro, useIntro } from './screens/Intro.tsx';
 
 const FIRST_QUESTION = QUESTIONS[0]!.id;
 
@@ -42,6 +43,7 @@ export function App() {
   const href = hrefOf(route);
   const first = useRef(true);
   const answers = useFlow((s) => s.answers);
+  const introOpen = useIntro((s) => s.open);
   const heroStep = route.name === 'q' ? stepOf(route.id, answers).step : route.name === 'refs' ? stepOf('refs', answers).step : null;
 
   // Unknown or invalid links become #home in the URL bar too (replace: Back does not return to them).
@@ -55,7 +57,10 @@ export function App() {
   useEffect(() => {
     if (route.name !== 'start') return;
     setSource(route.app);
-    if (isFresh(useFlow.getState().answers)) api.track('start', route.app);
+    if (isFresh(useFlow.getState().answers)) {
+      api.track('start', route.app);
+      useIntro.getState().show();
+    }
     go({ name: 'q', id: FIRST_QUESTION }, { replace: true });
   }, [route, setSource]);
 
@@ -81,6 +86,7 @@ export function App() {
       <main className="nw-screen">
         <Screen route={route} />
       </main>
+      {introOpen && <Intro />}
     </div>
   );
 }
