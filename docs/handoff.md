@@ -36,7 +36,7 @@ Read this first in a new session. It is the bridge between sessions. Everything 
     - M-6: drop `hold_pending`;
     - M-8: orphaned upload files;
     - the stale `stripe_payment_method` after hold-confirm.
-  - Owner request: a reminder on the Floor to renew the Supabase deploy token, due 2027-03-02. See "Owner requests for Plan 2" in `docs/decisions.md`.
+  - Owner request: reminders on the Floor to renew keys. The Supabase deploy token is due 2027-03-02 and the Anthropic key 2027-12-02. See "Owner requests for Plan 2" in `docs/decisions.md`.
 - **Plan 3:** the /studio mod, the usage meter, and Skill Scout.
 - **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor.
 
@@ -50,7 +50,12 @@ How to start Plan 2: brainstorm it against the design brief with the owner (the 
 - [ ] GitHub Pages: **Enforce HTTPS**, once the certificate is ready (it was still being made on 2026-12-07). Optionally, verify the domain on the account.
 - [x] `ninthwindow.com` forwards to `https://ninthwindow.app`. The owner confirmed it works (2026-12-07).
 - [x] Supabase (setup.md §3): the project is made, sign-ups are off, and the values are in the owner's notes. The `github-deploy` access token was made on 2026-12-07 and expires in 90 days. Renew it by 2027-03-02.
-- [ ] Stripe (test mode), Resend, Turnstile and Anthropic accounts, then secrets, then first deploy: setup.md §4–9.
+- [x] Stripe sandbox (§4): keys and the webhook (Snapshot, `2025-08-27.basil`, the four events). The public name waits for activation.
+- [x] Resend (§5): domain verified (autoconfigured at GoDaddy, DMARC added by hand). `EMAIL_FROM` is `NinthWindow <team@ninthwindow.app>`.
+- [x] Turnstile (§6).
+- [x] Anthropic (§7): API key `ninthwindow`, made 2026-12-07, expires 2027-12-07.
+- [ ] Secrets and variables (§8), then first deploy (§9).
+- [ ] Decide how replies to `team@ninthwindow.app` reach the owner (GoDaddy forwarding, or a reply-to in Plan 2).
 - [ ] Owner test session: setup.md §10. Going live: §11.
 - Business admin, on the owner's side: the LLC registration is pending; then the EIN, the bank (Relay or Mercury suggested), and D-U-N-S.
 

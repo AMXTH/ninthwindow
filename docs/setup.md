@@ -34,7 +34,8 @@ Log in to GoDaddy → **My Products** → next to `ninthwindow.app` click **DNS*
 
 3. **Add one `CNAME` record:** Type `CNAME`, Name `www`, Value `AMXTH.github.io`, TTL 1 hour.
 
-You will add the email records in step 5. GoDaddy adds `.ninthwindow.app` to every Name by itself, so type only the
+You will add the email records in step 5. Throughout this guide, `sk_test_…` and the like mean "a value that starts
+with `sk_test_`": the name to type is only the part before the brackets, for example `STRIPE_SECRET_KEY`. GoDaddy adds `.ninthwindow.app` to every Name by itself, so type only the
 short part (`@`, `www`, `send`, `_dmarc`), never the full name.
 
 ## 2. GitHub Pages: switch the site on
@@ -80,27 +81,38 @@ Do not add schemas to **Data API → Exposed schemas**. It must stay `public` an
 
 ## 4. Stripe, test mode first
 
-1. Sign up at **stripe.com**. At first, stay in **Test mode** (the toggle at the top right of the dashboard). Nothing
-   real is charged in test mode.
+1. Sign up at **stripe.com**. At first, work in a **sandbox**. Stripe offers one after sign-up, and the account switcher
+   at the top left lists it. (Stripe used to call this **Test mode**, with a toggle at the top right.) Nothing real is
+   charged in a sandbox, and its keys start with `pk_test_` and `sk_test_`. Stripe may offer its own business banking or
+   "connect to a platform": choose neither. Skip the bank for now; your own bank goes in when you activate the account
+   (step 11).
 2. **Developers → API keys:** copy the **Publishable key** (`pk_test_…`) as `VITE_STRIPE_PUBLISHABLE_KEY` and the
    **Secret key** (`sk_test_…`) as `STRIPE_SECRET_KEY`.
-3. **Developers → Webhooks → Add endpoint** (in Workbench it is **Webhooks → Create an event destination**, choose
-   **Your account** and **Webhook endpoint**):
+3. **Workbench → Webhooks → Create an event destination** (older dashboards: **Developers → Webhooks → Add
+   endpoint**). First screen: **Events from** *Your account*, **Payload style** *Snapshot* (not Thin), the API version,
+   and the four events below. **Continue**, then **Destination type** *Webhook endpoint*. **Continue**, then the URL and
+   any name (for example `ninthwindow`):
    - **Endpoint URL:** `https://<ref>.supabase.co/functions/v1/stripe-webhook`
-   - **API version:** `2025-03-31.basil` (the server pins the same version on every call)
+   - **API version:** `2025-03-31.basil` if Stripe offers it; otherwise the newest `….basil` version it lists (the
+     sandbox uses `2025-08-27.basil`). Versions within basil are compatible (decisions.md). Do not choose a version
+     from a later family (for example `….clover`) without your developer.
    - **Events to send:** exactly these four, no more:
      - `checkout.session.completed`
      - `payment_intent.canceled`
      - `payment_intent.amount_capturable_updated`
      - `payment_intent.succeeded`
    - Save, then reveal the **Signing secret** (`whsec_…`) and save it as `STRIPE_WEBHOOK_SECRET`.
-4. **Settings → Business → Public details:** set the name your clients will see on the card statement and on
-   Checkout (for example "NinthWindow").
+4. The name clients see on Checkout and on their card statement (public business name and statement descriptor, for
+   example "NinthWindow" and `NINTHWINDOW`) can only be set once the account is activated. Stripe asks for both when
+   you activate it in step 11. The sandbox's own account name (for example "Ninth Window Sandbox") is only a label for
+   you.
 
 ## 5. Resend: sending email from ninthwindow.app
 
 1. Sign up at **resend.com** → **Domains → Add domain** → `ninthwindow.app`.
-2. Resend shows a short list of DNS records (an `MX` and a `TXT` record for SPF, usually on the name `send`, and a
+2. If Resend offers to **autoconfigure** your DNS at GoDaddy, use it: it adds only its own records, and GoDaddy asks
+   you to approve them. Afterwards, check that the four `A @` records and the `www` CNAME from step 1 are still there.
+   Otherwise: Resend shows a short list of DNS records (an `MX` and a `TXT` record for SPF, usually on the name `send`, and a
    `TXT` record for DKIM named like `resend._domainkey`). **Copy them from the Resend page exactly**, one by one, into
    GoDaddy's DNS (step 1's page). Type only the short Name as Resend shows it, and set any Priority Resend gives you.
    Do not guess these values: they are made for your account.
@@ -110,7 +122,10 @@ Do not add schemas to **Data API → Exposed schemas**. It must stay `public` an
 4. Back in Resend, click **Verify DNS records**. It turns green within minutes to a few hours.
 5. **API Keys → Create API key**: name `ninthwindow`, permission **Sending access**, domain `ninthwindow.app`. Save it
    as `RESEND_API_KEY` (`re_…`).
-6. Decide the sender line clients see, and save it as `EMAIL_FROM`, for example: `NinthWindow <hello@ninthwindow.app>`.
+6. Decide the sender line clients see, and save it as `EMAIL_FROM`, for example: `NinthWindow <team@ninthwindow.app>`.
+   Resend has no setting for it: the server sends it with every email, and any address ending `@ninthwindow.app` works
+   once the domain is verified. Leave Resend's open and click tracking off (it rewrites the private order links). Note:
+   nobody receives mail at that address yet, so a client's reply is lost until forwarding is set up.
 
 ## 6. Cloudflare Turnstile: the invisible bot check
 
@@ -121,9 +136,12 @@ Do not add schemas to **Data API → Exposed schemas**. It must stay `public` an
 
 ## 7. Anthropic: the AI that tidies the answers into a summary
 
-1. Go to **console.anthropic.com**, sign in, add a payment method, and set a monthly **spend limit** under
-   **Settings → Limits** (a few dollars covers many summaries).
-2. **API Keys → Create Key**, name `ninthwindow`. Save it as `ANTHROPIC_API_KEY` (`sk-ant-…`).
+1. Go to **console.anthropic.com**, sign in, add a payment method and a few dollars of credit, and set a monthly
+   **spend limit** under **Settings → Limits** (a few dollars covers many summaries). A Claude Pro plan does not cover
+   this: API use is billed separately, here.
+2. **API Keys → Create Key**, name `ninthwindow`. If asked where it will run, it runs on a server (Supabase Edge
+   Functions). Choose an expiry (for example one year) and note the date: the business app will remind you (Plan 2).
+   Save it as `ANTHROPIC_API_KEY`. The key itself starts with `sk-ant-`.
 
 The site uses the model `claude-haiku-5-5`. If Claude is unreachable, clients still see their own answers as the
 summary, so nothing breaks; you just lose the tidy wording.
@@ -313,8 +331,8 @@ Write down anything odd and send it as a Dev tools note from `/dev/`.
 
 ## 11. Going live
 
-1. **Stripe:** complete **Activate account** (business details and bank account). Switch the dashboard to **Live
-   mode** and repeat step 4 there: new live keys (`pk_live_…`, `sk_live_…`), and a new live webhook endpoint with the
+1. **Stripe:** complete **Activate account** (business details, bank account, and the public business name and statement
+   descriptor from step 4.4). Switch from the sandbox to the **live** account and repeat step 4 there: new live keys (`pk_live_…`, `sk_live_…`), and a new live webhook endpoint with the
    **same URL, the same four events and the same API version `2025-03-31.basil`**, which gives a new `whsec_…`.
 2. Replace the two Stripe function secrets:
 
