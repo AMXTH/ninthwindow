@@ -438,3 +438,16 @@ test('no intro for a client picking up where they left off', async ({ page }) =>
   await page.waitForTimeout(200);
   await expect(intro(page)).toHaveCount(0);
 });
+
+test('while the intro is open the page behind is inert; closing it puts focus on the question', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(intro(page)).toBeVisible();
+  await expect(page.locator('main')).toHaveAttribute('inert', '');
+  await expect(page.locator('header')).toHaveAttribute('inert', '');
+  await page.keyboard.press('Enter');
+  await expect(intro(page)).toHaveCount(0);
+  await expect(page.locator('main')).not.toHaveAttribute('inert', '');
+  await expect(h1(page)).toBeFocused();
+});

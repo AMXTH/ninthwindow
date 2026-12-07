@@ -27,7 +27,16 @@ export function Intro() {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') hide(); };
     addEventListener('keydown', onKey);
     requestAnimationFrame(() => go.current?.querySelector('button')?.focus());
-    return () => { window.clearTimeout(t); removeEventListener('keydown', onKey); };
+    // the page behind is out of reach while the intro shows (aria-modal alone does not stop Tab)
+    const behind = [...document.querySelectorAll<HTMLElement>('.nw-app > header, .nw-app > main, .nw-app > .nw-hero')];
+    behind.forEach((el) => el.setAttribute('inert', ''));
+    return () => {
+      window.clearTimeout(t);
+      removeEventListener('keydown', onKey);
+      behind.forEach((el) => el.removeAttribute('inert'));
+      // focus lands where every new screen puts it: the question's heading
+      document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true });
+    };
   }, [hide]);
   return (
     <div className="nw-intro" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={hide}>

@@ -72,3 +72,8 @@ Deno.test('emailCards prefers the summary cards, falls back to the answers, and 
   // an answer to a question the answers hide is left out
   assertEquals(emailCards(null, { remembers: 'no', remembers_what: 'secret' }).map((c) => c.text), ['no']);
 });
+
+Deno.test('emailCards skips answers that are not text (a number, object or true) instead of throwing', () => {
+  assertEquals(emailCards(null, { purpose: 5, users: { a: 1 }, frequency: true, look: 'Calm', must_haves: ['x', 3] }),
+    [{ title: 'How should it look and feel?', text: 'Calm' }, { title: 'What absolutely must be in it?', text: 'x' }]);
+});

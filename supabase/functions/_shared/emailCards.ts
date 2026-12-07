@@ -17,5 +17,11 @@ export function emailCards(summary: unknown, answers: unknown): EmailCard[] {
     .filter((c) => c.text.trim());
   if (fromSummary.length) return fromSummary;
   if (!isObj(answers)) return [];
-  return cardsFromAnswers(visibleAnswers(answers as Answers)).map((c) => ({ title: c.title, text: c.text }));
+  // only text answers (and lists of text): draft-save stores whatever object the client sent
+  const text: Answers = {};
+  for (const [k, v] of Object.entries(answers)) {
+    if (typeof v === 'string') text[k] = v;
+    else if (Array.isArray(v)) text[k] = v.filter((x): x is string => typeof x === 'string');
+  }
+  return cardsFromAnswers(visibleAnswers(text)).map((c) => ({ title: c.title, text: c.text }));
 }
