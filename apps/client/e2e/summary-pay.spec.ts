@@ -529,5 +529,8 @@ test('Summary: Tick all ticks every card, and leaves a card with an unapplied no
   await page.getByLabel('Note for What it remembers').fill('');
   await page.getByRole('button', { name: 'Tick all' }).click();
   await expect(page.getByRole('button', { name: 'Mark What it remembers as right' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('button', { name: 'All ticked' })).toBeDisabled();
+  // changed their mind: one tap unticks every card again
+  await page.getByRole('button', { name: 'Untick all' }).click();
+  for (const c of CARDS) await expect(page.getByRole('button', { name: `Mark ${c.title} as right` })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: 'Tick all' })).toBeEnabled();
 });

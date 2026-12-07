@@ -147,6 +147,12 @@ export function Summary() {
       cards: s.cards.map((c) => (held.includes(c.key) ? c : { ...c, flagged: false })),
     }));
   };
+  /** Untick all: the client changed their mind; flags and notes stay as they are. */
+  const untickAll = () => {
+    setDropAsk(null);
+    setHeldBack(0);
+    update((s) => ({ ...s, ticked: [] }));
+  };
   /** Drop it: the note goes and the card is ticked (never unticked). */
   const dropNote = (k: string) => {
     setDropAsk(null);
@@ -282,8 +288,8 @@ export function Summary() {
       </div>
 
       <div className="nw-row nw-sumall">
-        <Key className="nw-pill nw-sumall__key" act="click" disabled={allTicked || !!updating} onPress={tickAll}>
-          {allTicked ? 'All ticked' : 'Tick all'}
+        <Key className="nw-pill nw-sumall__key" act="click" disabled={!!updating} onPress={allTicked ? untickAll : tickAll}>
+          {allTicked ? 'Untick all' : 'Tick all'}
         </Key>
         <p className="nw-sm nw-grow" role="status">{heldBack ? `${heldBack} ${heldBack === 1 ? 'card still has a note' : 'cards still have a note'} — update it or drop it.` : ''}</p>
       </div>
