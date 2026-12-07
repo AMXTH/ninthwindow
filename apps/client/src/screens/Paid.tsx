@@ -110,7 +110,7 @@ export function Paid({ sessionId: fromRoute }: { sessionId?: string }) {
         {phase === 'waiting' && (
           <p className="nw-row nw-body" role="status"><span className="nw-spin" aria-hidden="true" />Getting your order page ready…</p>
         )}
-        {phase === 'ready' && <p className="nw-body" role="status">Your order page is ready. Your brief arrives within 72 hours.</p>}
+        {phase === 'ready' && <p className="nw-body" role="status">Your order page is ready. Your brief arrives in up to 72 hours, often sooner.</p>}
         {phase === 'inbox' && (
           <div className="nw-paid__inbox">
             <p className="nw-body" role="status">Check your inbox — it can take a minute.</p>
