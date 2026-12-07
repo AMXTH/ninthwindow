@@ -399,6 +399,8 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sumfoot__line { display: flex; justify-content: center; align-items: center; margin-top: -4px; white-space: pre; }
 
 /* ---------- plan ---------- */
+.nw-plan__line { text-align: center; margin: 0; }
+.nw-plan__round { text-align: center; margin: 0; color: var(--ink-2); }
 .nw-plan { gap: 14px; }
 .nw-plan__device { display: grid; gap: 12px; }
 /* the readout: a recessed glass window in the table under the dial; only it and the LEDs give off light */

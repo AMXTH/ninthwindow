@@ -235,6 +235,27 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await expect(page.getByText('Founding price')).toHaveCount(0);
 });
 
+test('Plan: each plan explains itself in one line, also while prices load', async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const mock = await mockBackend(page);
+  mock.on('prices', async () => { await held; return { json: STANDARD_PRICES }; });
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false } });
+  await page.goto('/#plan');
+  await expect(page.getByText("Getting today's prices…")).toBeVisible();
+  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toBeVisible(); // the default plan
+  release();
+  await expect(page.getByTestId('plan-total')).toHaveText('$149');
+  const dial = page.getByRole('slider', { name: 'Plan' });
+  await dial.focus();
+  await page.keyboard.press('Home');
+  await expect(page.getByText('3 rounds of changes within 72 hours.')).toBeVisible();
+  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toHaveCount(0);
+  await page.keyboard.press('End');
+  await expect(page.getByText('Changes any day for 30 days, up to 3 rounds a day.')).toBeVisible();
+  await expect(page.getByText('A round is one list of fixes and tweaks you send from your app. Changes refine the app in your brief, not a new idea.')).toHaveCount(1);
+});
+
 test('Plan: prices changed since the client looked (409 price_changed): new amounts shown, Continue needed again', async ({ page }) => {
   const mock = await atPlan(page);
   let changed = false;
