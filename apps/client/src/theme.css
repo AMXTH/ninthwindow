@@ -387,6 +387,8 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sumcard__edit { padding: 10px 12px; resize: vertical; }
 .nw-sumcard__update { min-height: 44px; }
 .nw-sumcard__done { color: var(--ink); font-weight: 600; margin: 0; }
+/* empty live regions stay in the accessibility tree (so their text is announced) but take no room */
+.nw-sumcard__done:empty, .nw-sumfoot__warn:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .nw-sumcard__ask { display: grid; gap: 8px; }
 .nw-sumcard__ask .nw-row { gap: 8px; }
 .nw-sumcard__ask .nw-pill { flex: 1; }

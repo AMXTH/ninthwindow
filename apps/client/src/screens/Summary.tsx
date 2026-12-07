@@ -119,7 +119,7 @@ export function Summary() {
   };
   const patchCard = (k: string, patch: Partial<SummaryCard>) =>
     update((s) => ({ ...s, cards: s.cards.map((c) => (c.key === k ? { ...c, ...patch } : c)) }));
-  const tickNow = (k: string) => update((s) => {
+  const tickNow = (k: string) => { setDropAsk(null); update((s) => {
     const on = !(s.ticked ?? []).includes(k);
     return {
       ...s,
@@ -127,17 +127,21 @@ export function Summary() {
       // marking a card right takes its flag off
       cards: on ? s.cards.map((c) => (c.key === k ? { ...c, flagged: false } : c)) : s.cards,
     };
-  });
+  }); };
   /** Ticking a flagged card with a note asks first: ticking takes the flag off, and the note would not be applied. */
   const tick = (k: string) => {
     const card = useFlow.getState().summary?.cards.find((c) => c.key === k);
     if (card?.flagged && card.note.trim()) return setDropAsk(k);
     tickNow(k);
   };
+  /** Drop it: the note goes and the card is ticked (never unticked). */
   const dropNote = (k: string) => {
     setDropAsk(null);
-    patchCard(k, { flagged: false, note: '' });
-    tickNow(k);
+    update((s) => ({
+      ...s,
+      ticked: (s.ticked ?? []).includes(k) ? s.ticked : [...(s.ticked ?? []), k],
+      cards: s.cards.map((c) => (c.key === k ? { ...c, flagged: false, note: '' } : c)),
+    }));
     saveCards();
   };
   const flag = (k: string) => update((s) => {
@@ -154,6 +158,8 @@ export function Summary() {
   const cards = summary?.cards ?? [];
   const fallback = !!summary?.fallback;
   const pendingNote = cards.some((c) => c.flagged && c.note.trim());
+  // the warning is about the notes waiting now: once none is, a later note warns again
+  useEffect(() => { if (!pendingNote) setWarned(false); }, [pendingNote]);
 
   /** Rewrites card `k` from its note: saves this phone's cards first (summarize reads the stored summary), then
    * merges only that card back. */
@@ -272,9 +278,9 @@ export function Summary() {
       </ul>
 
       <div className="nw-foot nw-sumfoot">
-        {warned && pendingNote && (
-          <p className="nw-sm nw-sumfoot__warn" role="status">A note isn't applied yet — we'll still read it with your request.</p>
-        )}
+        <p className="nw-sm nw-sumfoot__warn" role="status">
+          {warned && pendingNote ? "A note isn't applied yet — we'll still read it with your request." : ''}
+        </p>
         <Pill tone="dark" wide disabled={!!updating} onPress={onContinue}>Looks right <span aria-hidden="true">→</span></Pill>
         <p className="nw-sm nw-sumfoot__line">
           <span>{roundsLeft} {roundsLeft === 1 ? 'card update' : 'card updates'} left</span>
@@ -314,6 +320,14 @@ type CardProps = {
 function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText, onNote, onBlurEdit, noteRef,
   updating, canUpdate, onUpdate, error, asking, onKeep, onDrop }: CardProps) {
   const titleId = useId();
+  const askRef = useRef<HTMLDivElement>(null);
+  // the prompt takes the focus (on Keep editing), so keyboard and screen-reader users land on it
+  // one frame later: the ✓ press that opened it would otherwise take the focus back as the press ends
+  useEffect(() => {
+    if (!asking) return;
+    const f = requestAnimationFrame(() => askRef.current?.querySelector('button')?.focus());
+    return () => cancelAnimationFrame(f);
+  }, [asking]);
   return (
     <li>
       <Card tone={card.flagged ? 'flag' : 'white'} className="nw-sumcard" data-fresh={fresh || undefined} aria-labelledby={titleId} role="group">
@@ -329,8 +343,8 @@ function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText
             )}
           </div>
           <div className="nw-sumcard__keys">
-            <Key tone={ticked ? 'mint' : 'light'} down={ticked} label={`Mark ${card.title} as right`} onPress={onTick}><TickGlyph /></Key>
-            <Key tone={card.flagged ? 'flag' : 'light'} down={card.flagged} label={`Flag ${card.title}`} onPress={onFlag}><PenGlyph /></Key>
+            <Key tone={ticked ? 'mint' : 'light'} down={ticked} label={`Mark ${card.title} as right`} onPress={onTick} disabled={updating}><TickGlyph /></Key>
+            <Key tone={card.flagged ? 'flag' : 'light'} down={card.flagged} label={`Flag ${card.title}`} onPress={onFlag} disabled={updating}><PenGlyph /></Key>
           </div>
         </div>
         {card.flagged && (
@@ -338,18 +352,17 @@ function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText
             <textarea ref={noteRef} className="nw-field nw-sumcard__note" aria-label={`Note for ${card.title}`}
               placeholder="What should change?" value={card.note} maxLength={MAX_NOTE} readOnly={updating}
               onChange={(e) => onNote(e.target.value)} onBlur={onBlurEdit} />
-            {!editable && (
-              <Pill wide className="nw-sumcard__update" label={`Update ${card.title}`} aria-busy={updating || undefined}
-                disabled={updating || !canUpdate || !card.note.trim()} onPress={onUpdate}>
-                {updating ? 'Updating…' : 'Update this card'}
-              </Pill>
-            )}
+            <Pill wide className="nw-sumcard__update" label={`${updating ? 'Updating' : 'Update'} ${card.title}`} aria-busy={updating || undefined}
+              disabled={updating || !canUpdate || !card.note.trim()} onPress={onUpdate}>
+              {updating ? 'Updating…' : 'Update this card'}
+            </Pill>
           </>
         )}
-        {fresh && <p className="nw-sm nw-sumcard__done" role="status">Updated ✓</p>}
+        {/* mounted empty, so screen readers announce the text when it appears */}
+        <p className="nw-sm nw-sumcard__done" role="status">{fresh ? 'Updated ✓' : ''}</p>
         {error && <p className="nw-error" role="alert">{error}</p>}
-        {asking && (
-          <div className="nw-sumcard__ask" role="group" aria-label="Drop your note?">
+        {asking && card.flagged && (
+          <div className="nw-sumcard__ask" role="group" aria-label="Drop your note?" ref={askRef}>
             <p className="nw-body">Drop your note?</p>
             <div className="nw-row">
               <Key className="nw-pill" act="click" onPress={onKeep}>Keep editing</Key>

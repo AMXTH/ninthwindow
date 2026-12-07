@@ -8,6 +8,7 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - Plan: `docs/superpowers/plans/2026-12-06-plan-1-foundation-client-site.md`.
   - Every ruling and deferral: `docs/decisions.md`. The "Deferred after final review" section is the to-do list for later plans.
   - Owner setup guide: `docs/setup.md`.
+- **First deploy and live fixes (2026-12-07).** Setup §3–9 is done, and the site is live in Stripe's sandbox. On the first test, every save failed with a 500: new Supabase projects don't give `service_role` table access, which migration 0011 fixed. The owner then reviewed the summary and plan screens, which led to the per-card summary updates and the plan lines (migration 0012, design and plan dated 2026-12-07). The owner test session (setup.md §10) continues from step 1.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Source of truth for what to build

@@ -66,6 +66,17 @@ const EMPTY: FlowData = {
   paidSession: null,
 };
 
+/** The card-update cap before 2026-12-07 (3 batch rewrites); phones saved then are on persist version 1. */
+const OLD_MAX_ROUNDS = 3;
+
+/** Saved state from an older version: version 1 counted against a cap of 3, so it gets the difference to 10. */
+export function migrateFlow(saved: unknown, version: number): Partial<FlowData> {
+  const s = (saved ?? {}) as Partial<FlowData>;
+  if (version >= 2) return s;
+  const left = typeof s.roundsLeft === 'number' ? s.roundsLeft : OLD_MAX_ROUNDS;
+  return { ...s, roundsLeft: Math.min(MAX_ROUNDS, Math.max(0, left) + (MAX_ROUNDS - OLD_MAX_ROUNDS)) };
+}
+
 /** localStorage, or memory when it is blocked (private mode, storage full, sandboxed iframe). */
 export function safeStorage(): StateStorage {
   try {
@@ -101,7 +112,8 @@ export const useFlow = create<Flow>()(
     }),
     {
       name: 'nw-flow',
-      version: 1,
+      version: 2,
+      migrate: (saved, version) => migrateFlow(saved, version) as Flow,
       storage: createJSONStorage(safeStorage),
       partialize: ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }): FlowData =>
         ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }),

@@ -80,7 +80,10 @@ test('Summary: two updates do not overlap; a card flagged meanwhile keeps its fl
   await page.getByRole('button', { name: 'Flag What it remembers' }).click();
   await page.getByLabel('Note for What it remembers').fill('Add photos');
   await page.getByRole('button', { name: 'Update What it remembers' }).click();
-  await expect(page.getByRole('button', { name: 'Update What it remembers' })).toHaveText('Updating…');
+  await expect(page.getByRole('button', { name: 'Updating What it remembers' })).toHaveText('Updating…');
+  // review M-4: the card being updated cannot be ticked or unflagged meanwhile
+  await expect(page.getByRole('button', { name: 'Mark What it remembers as right' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toBeDisabled();
   await page.getByRole('button', { name: 'Flag Who uses it' }).click();
   await page.getByLabel('Note for Who uses it').fill('It is for my whole family');
   await expect(page.getByRole('button', { name: 'Update Who uses it' })).toBeDisabled();
@@ -147,6 +150,51 @@ test('Summary: ticking a flagged card with a note asks "Drop your note?"', async
   // a flagged card with an empty note ticks at once
   await tick.click();
   await expect(tick).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Summary: the drop prompt takes the focus, closes when the card is ticked another way, and Drop it always ticks', async ({ page }) => {
+  await atSummary(page, updating());
+  const tick = page.getByRole('button', { name: 'Mark Who uses it as right' });
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await tick.click();
+  await expect(page.getByRole('button', { name: 'Keep editing' })).toBeFocused(); // review M-6
+  // review M-3: emptying the note and ticking again ticks the card and closes the prompt
+  await page.getByLabel('Note for Who uses it').fill('');
+  await tick.click();
+  await expect(tick).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Drop your note?')).toHaveCount(0);
+});
+
+test('Summary: the not-applied warning comes back for a new note', async ({ page }) => {
+  await atSummary(page, updating());
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  const go = page.getByRole('button', { name: 'Looks right', exact: true });
+  const warn = page.getByRole('status').filter({ hasText: "A note isn't applied yet" });
+  await go.click();
+  await expect(warn).toBeVisible();
+  await page.getByRole('button', { name: 'Mark Who uses it as right' }).click();
+  await page.getByRole('button', { name: 'Drop it' }).click();
+  await expect(warn).toHaveCount(0);
+  // review M-7: a new note later warns again instead of going straight on
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Add photos');
+  await expect(warn).toHaveCount(0);
+  await go.click();
+  await expect(warn).toBeVisible();
+  await expect(page).toHaveURL(/#summary$/);
+});
+
+test('Summary: in fallback mode a flagged card can still be updated', async ({ page }) => {
+  await atSummary(page, (b) => b.mode === 'initial'
+    ? { json: { cards: CARDS, roundsLeft: 10, fallback: true } }
+    : { json: { cards: CARDS.map((c) => c.key === 'users' ? { ...c, text: 'You and your partner.' } : c), roundsLeft: 9, fallback: false } });
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await page.getByRole('button', { name: 'Update Who uses it' }).click(); // review M-2
+  await expect(page.getByLabel('Edit Who uses it')).toHaveValue('You and your partner.');
+  await expect(page.getByText('9 card updates left')).toBeVisible();
 });
 
 test('Summary: an unapplied note warns once on Looks right, then carries on', async ({ page }) => {
