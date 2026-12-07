@@ -247,8 +247,9 @@ export const api = {
     }
     if (!res.ok) throw new ApiError(res.status, 'upload_failed');
   },
-  summarize: (resumeToken: string, mode: 'initial' | 'rewrite') =>
-    guarded<SummaryResult>('summarize', { resumeToken, mode }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
+  /** `key` (rewrite only): update just that card; the server leaves every other card as stored. */
+  summarize: (resumeToken: string, mode: 'initial' | 'rewrite', key?: string) =>
+    guarded<SummaryResult>('summarize', { resumeToken, mode, ...(key === undefined ? {} : { key }) }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   /** `quote` is what the client was shown for this plan (from `prices`): checkout answers 409 price_changed, and
    * makes no payment page, when today's price differs. */
   checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote }) => guarded<{ url: string }>('checkout', c),

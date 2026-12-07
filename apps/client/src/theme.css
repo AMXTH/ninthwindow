@@ -385,6 +385,14 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sumcard__keys .nw-key { width: 44px; padding: 0; }
 .nw-sumcard__note, .nw-sumcard__edit { font-size: 15px; }
 .nw-sumcard__edit { padding: 10px 12px; resize: vertical; }
+.nw-sumcard__update { min-height: 44px; }
+.nw-sumcard__done { color: var(--ink); font-weight: 600; margin: 0; }
+/* empty live regions stay in the accessibility tree (so their text is announced) but take no room */
+.nw-sumcard__done:empty, .nw-sumfoot__warn:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.nw-sumcard__ask { display: grid; gap: 8px; }
+.nw-sumcard__ask .nw-row { gap: 8px; }
+.nw-sumcard__ask .nw-pill { flex: 1; }
+.nw-sumfoot__warn { text-align: center; margin: 0; }
 /* a card that came back rewritten glows mint for a moment */
 .nw-sumcard[data-fresh] { box-shadow: 0 0 0 2px var(--acc), 0 0 24px rgba(60, 207, 154, .45), var(--lift-card); transition: none; }
 .nw-sumwait { padding: 18px 16px; }
@@ -393,6 +401,8 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sumfoot__line { display: flex; justify-content: center; align-items: center; margin-top: -4px; white-space: pre; }
 
 /* ---------- plan ---------- */
+.nw-plan__line { text-align: center; margin: 0; }
+.nw-plan__round { text-align: center; margin: 0; color: var(--ink-2); }
 .nw-plan { gap: 14px; }
 .nw-plan__device { display: grid; gap: 12px; }
 /* the readout: a recessed glass window in the table under the dial; only it and the LEDs give off light */

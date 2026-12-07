@@ -467,7 +467,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     claimRewriteRound(hash) {
       const d = drafts.find((x) => x.resume_hash === hash);
-      if (!d || d.rewrite_rounds >= 3) return Promise.resolve(null);
+      if (!d || d.rewrite_rounds >= 10) return Promise.resolve(null); // SQL claim_rewrite_round (0012)
       return Promise.resolve(++d.rewrite_rounds);
     },
     releaseRewriteRound(hash) {

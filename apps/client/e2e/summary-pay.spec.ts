@@ -24,94 +24,193 @@ async function atSummary(page: Page, summarize: Parameters<Awaited<ReturnType<ty
   return mock;
 }
 
-test('Summary: flag one card with a note, rewrite; only that card changes and the line reads "2 rewrites left"', async ({ page }) => {
-  const mock = await atSummary(page, (b) => b.mode === 'initial'
-    ? { json: { cards: CARDS, roundsLeft: 3, fallback: false } }
-    : { json: { cards: CARDS.map((c) => c.key === 'remembers'
-      ? { ...c, text: 'Plant names, last watering date, a photo of each plant and when it was repotted.' } : c), roundsLeft: 2, fallback: false } });
+const REWRITTEN = 'Plant names, last watering date, a photo of each plant and when it was repotted.';
+/** summarize: the initial summary, then each card update answered with that card rewritten. */
+const updating = (roundsLeft = 10) => (b: Record<string, unknown>) => b.mode === 'initial'
+  ? { json: { cards: CARDS, roundsLeft, fallback: false } }
+  : { json: { cards: CARDS.map((c) => c.key === b.key ? { ...c, text: REWRITTEN } : c), roundsLeft: roundsLeft - 1, fallback: false } };
+
+test('Summary: Update this card rewrites only that card; "Updated ✓" shows; line reads "9 card updates left"', async ({ page }) => {
+  const mock = await atSummary(page, updating());
   await expect(h1(page)).toHaveText("Here's your app, in brief");
   await expect(page.locator('main h1')).toHaveCount(1);
   await expect(page.getByText('Plant names and last watering date.')).toBeVisible();
   await expect.poll(() => mock.named('track').map((c) => c.body.kind)).toContain('summary');
-
-  const rewrite = page.getByRole('button', { name: /^Rewrite flagged/ });
-  await expect(rewrite).toHaveText('Rewrite flagged · 0');
-  await expect(rewrite).toBeDisabled();
-  await expect(page.getByText('3 rewrites left')).toBeVisible();
+  await expect(page.getByText('10 card updates left')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Rewrite flagged/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Update / })).toHaveCount(0); // no card is flagged yet
 
   await page.getByRole('button', { name: "Mark What it's for as right" }).click();
   await expect(page.getByRole('button', { name: "Mark What it's for as right" })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  const update = page.getByRole('button', { name: 'Update What it remembers' });
+  await expect(update).toHaveText('Update this card');
+  await expect(update).toBeDisabled(); // empty note
   await page.getByLabel('Note for What it remembers').fill('Also photos of each plant, and when I repotted it.');
-  await expect(rewrite).toHaveText('Rewrite flagged · 1');
-  await rewrite.click();
+  await update.click();
 
-  await expect(page.getByText('Plant names, last watering date, a photo of each plant and when it was repotted.')).toBeVisible();
-  await expect(page.getByText('2 rewrites left')).toBeVisible();
+  await expect(page.getByText(REWRITTEN)).toBeVisible();
+  await expect(page.getByText('Updated ✓')).toBeVisible();
+  await expect(page.getByText('9 card updates left')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toHaveAttribute('aria-pressed', 'false');
   for (const c of CARDS.slice(0, 2)) await expect(page.getByText(c.text)).toBeVisible();
   await expect(page.locator('[data-fresh]')).toHaveCount(1);
   await expect(page.locator('[data-fresh]')).toContainText('repotted');
-  await expect(page.locator('[data-fresh]')).toHaveCount(0, { timeout: 3000 }); // the mint glow lasts 1.2 s
+  await expect(page.getByText('Updated ✓')).toHaveCount(0, { timeout: 4000 });
 
-  // the flags and note reached the server before the rewrite (summarize reads the stored summary)
-  const order = mock.calls.map((c) => c.name);
-  const rewriteAt = mock.calls.findIndex((c) => c.name === 'summarize' && c.body.mode === 'rewrite');
-  const lastSave = order.slice(0, rewriteAt).lastIndexOf('draft-save');
+  // the flag and note reached the server before the update (summarize reads the stored summary)
+  const at = mock.calls.findIndex((c) => c.name === 'summarize' && c.body.mode === 'rewrite');
+  expect(mock.calls[at]!.body.key).toBe('remembers');
+  const lastSave = mock.calls.map((c) => c.name).slice(0, at).lastIndexOf('draft-save');
   expect(lastSave).toBeGreaterThan(-1);
   const saved = mock.calls[lastSave]!.body.summary as { cards: typeof CARDS };
   expect(saved.cards.find((c) => c.key === 'remembers')).toMatchObject({ flagged: true, note: 'Also photos of each plant, and when I repotted it.' });
-  expect(saved.cards.filter((c) => c.flagged)).toHaveLength(1);
   expect(Object.keys(saved)).toEqual(['cards']);
   expect(mock.named('summarize').map((c) => c.body.mode)).toEqual(['initial', 'rewrite']);
 });
 
-test('Summary: a card flagged while a rewrite is in flight keeps its flag and note, and is saved after', async ({ page }) => {
+test('Summary: two updates do not overlap; a card flagged meanwhile keeps its flag and note and is saved after', async ({ page }) => {
   let release!: () => void;
   const answered = new Promise<void>((r) => { release = r; });
   const mock = await atSummary(page, async (b) => {
-    if (b.mode === 'initial') return { json: { cards: CARDS, roundsLeft: 3, fallback: false } };
+    if (b.mode === 'initial') return { json: { cards: CARDS, roundsLeft: 10, fallback: false } };
     await answered;
-    // the server's copy: the rewritten card, the others as they were stored when the rewrite began
-    return { json: { cards: CARDS.map((c) => c.key === 'remembers' ? { ...c, text: 'Plant names, watering dates and photos.' } : c),
-      roundsLeft: 2, fallback: false } };
+    return { json: { cards: CARDS.map((c) => c.key === 'remembers' ? { ...c, text: REWRITTEN } : c), roundsLeft: 9, fallback: false } };
   });
   await page.getByRole('button', { name: 'Flag What it remembers' }).click();
   await page.getByLabel('Note for What it remembers').fill('Add photos');
-  await page.getByRole('button', { name: /^Rewrite flagged/ }).click();
-  await expect(page.getByRole('button', { name: 'Rewriting…' })).toBeVisible();
+  await page.getByRole('button', { name: 'Update What it remembers' }).click();
+  await expect(page.getByRole('button', { name: 'Updating What it remembers' })).toHaveText('Updating…');
+  // review M-4: the card being updated cannot be ticked or unflagged meanwhile
+  await expect(page.getByRole('button', { name: 'Mark What it remembers as right' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toBeDisabled();
   await page.getByRole('button', { name: 'Flag Who uses it' }).click();
   await page.getByLabel('Note for Who uses it').fill('It is for my whole family');
-  await page.getByLabel('Note for What it remembers').focus().catch(() => {}); // blur the note: no save mid-rewrite
+  await expect(page.getByRole('button', { name: 'Update Who uses it' })).toBeDisabled();
+  await page.getByLabel('Note for What it remembers').focus().catch(() => {}); // blur: no save mid-update
   const savesBefore = mock.named('draft-save').length;
   release();
-  await expect(page.getByText('Plant names, watering dates and photos.')).toBeVisible();
+  await expect(page.getByText(REWRITTEN)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Flag Who uses it' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Note for Who uses it')).toHaveValue('It is for my whole family');
-  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByRole('button', { name: /^Rewrite flagged/ })).toHaveText('Rewrite flagged · 1');
-  // the merged cards were saved once, after the rewrite answered
+  await expect(page.getByRole('button', { name: 'Update Who uses it' })).toBeEnabled();
   await expect.poll(() => mock.named('draft-save').length).toBe(savesBefore + 1);
   const saved = mock.named('draft-save').at(-1)!.body.summary as { cards: typeof CARDS };
   expect(saved.cards.find((c) => c.key === 'users')).toMatchObject({ flagged: true, note: 'It is for my whole family' });
-  expect(saved.cards.find((c) => c.key === 'remembers')).toMatchObject({ flagged: false, text: 'Plant names, watering dates and photos.' });
+  expect(saved.cards.find((c) => c.key === 'remembers')).toMatchObject({ flagged: false, text: REWRITTEN });
+  expect(mock.named('summarize').filter((c) => c.body.mode === 'rewrite')).toHaveLength(1);
 });
 
-test('Summary: no rounds left (429) disables Rewrite and says so; too_large gets a friendly message', async ({ page }) => {
+test('Summary: Update is disabled for a blank note', async ({ page }) => {
+  const mock = await atSummary(page, updating());
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('   ');
+  await expect(page.getByRole('button', { name: 'Update Who uses it' })).toBeDisabled();
+  expect(mock.named('summarize')).toHaveLength(1);
+});
+
+test('Summary: no updates left (429 no_rounds) disables every Update and says so; too_large gets a friendly message', async ({ page }) => {
   let reply: { status: number; json: unknown } = { status: 400, json: { error: 'too_large' } };
   await atSummary(page, (b) => b.mode === 'initial' ? { json: { cards: CARDS, roundsLeft: 1, fallback: false } } : reply);
+  await expect(page.getByText('1 card update left')).toBeVisible();
   await page.getByRole('button', { name: 'Flag Who uses it' }).click();
-  const rewrite = page.getByRole('button', { name: /^Rewrite flagged/ });
-  await rewrite.click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Add photos');
+  const update = page.getByRole('button', { name: 'Update Who uses it' });
+  await update.click();
   await expect(page.getByRole('alert')).toContainText('too long');
   reply = { status: 429, json: { error: 'no_rounds' } };
-  await rewrite.click();
-  await expect(page.getByRole('alert')).toContainText('used all 3 rewrites');
-  await expect(rewrite).toBeDisabled();
-  await expect(page.getByText('0 rewrites left')).toBeVisible();
+  await update.click();
+  await expect(page.getByRole('alert')).toContainText('used all 10 card updates');
+  await expect(update).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Update What it remembers' })).toBeDisabled();
+  await expect(page.getByText('0 card updates left')).toBeVisible();
+  await expect(page.getByLabel('Note for Who uses it')).toHaveValue('My partner too');
+});
+
+test('Summary: ticking a flagged card with a note asks "Drop your note?"', async ({ page }) => {
+  await atSummary(page, updating());
+  const tick = page.getByRole('button', { name: 'Mark Who uses it as right' });
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await tick.click();
+  await expect(page.getByText('Drop your note?')).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByText('Drop your note?')).toHaveCount(0);
+  await expect(page.getByLabel('Note for Who uses it')).toHaveValue('My partner too');
+  await expect(tick).toHaveAttribute('aria-pressed', 'false');
+  await tick.click();
+  await page.getByRole('button', { name: 'Drop it' }).click();
+  await expect(tick).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Note for Who uses it')).toHaveCount(0);
+  // flagged again, the note box is empty: the note was dropped, not hidden
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await expect(page.getByLabel('Note for Who uses it')).toHaveValue('');
+  // a flagged card with an empty note ticks at once
+  await tick.click();
+  await expect(tick).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Summary: the drop prompt takes the focus, closes when the card is ticked another way, and Drop it always ticks', async ({ page }) => {
+  await atSummary(page, updating());
+  const tick = page.getByRole('button', { name: 'Mark Who uses it as right' });
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await tick.click();
+  await expect(page.getByRole('button', { name: 'Keep editing' })).toBeFocused(); // review M-6
+  // review M-3: emptying the note and ticking again ticks the card and closes the prompt
+  await page.getByLabel('Note for Who uses it').fill('');
+  await tick.click();
+  await expect(tick).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Drop your note?')).toHaveCount(0);
+});
+
+test('Summary: the not-applied warning comes back for a new note', async ({ page }) => {
+  await atSummary(page, updating());
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  const go = page.getByRole('button', { name: 'Looks right', exact: true });
+  const warn = page.getByRole('status').filter({ hasText: "A note isn't applied yet" });
+  await go.click();
+  await expect(warn).toBeVisible();
+  await page.getByRole('button', { name: 'Mark Who uses it as right' }).click();
+  await page.getByRole('button', { name: 'Drop it' }).click();
+  await expect(warn).toHaveCount(0);
+  // review M-7: a new note later warns again instead of going straight on
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Add photos');
+  await expect(warn).toHaveCount(0);
+  await go.click();
+  await expect(warn).toBeVisible();
+  await expect(page).toHaveURL(/#summary$/);
+});
+
+test('Summary: in fallback mode a flagged card can still be updated', async ({ page }) => {
+  await atSummary(page, (b) => b.mode === 'initial'
+    ? { json: { cards: CARDS, roundsLeft: 10, fallback: true } }
+    : { json: { cards: CARDS.map((c) => c.key === 'users' ? { ...c, text: 'You and your partner.' } : c), roundsLeft: 9, fallback: false } });
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  await page.getByRole('button', { name: 'Update Who uses it' }).click(); // review M-2
+  await expect(page.getByLabel('Edit Who uses it')).toHaveValue('You and your partner.');
+  await expect(page.getByText('9 card updates left')).toBeVisible();
+});
+
+test('Summary: an unapplied note warns once on Looks right, then carries on', async ({ page }) => {
+  await atSummary(page, updating());
+  await page.getByRole('button', { name: 'Flag Who uses it' }).click();
+  await page.getByLabel('Note for Who uses it').fill('My partner too');
+  const go = page.getByRole('button', { name: 'Looks right', exact: true });
+  await go.click();
+  await expect(page.getByRole('status').filter({ hasText: "A note isn't applied yet — we'll still read it with your request." })).toBeVisible();
+  await expect(page).toHaveURL(/#summary$/);
+  await go.click();
+  await expect(page).toHaveURL(/#plan$/);
 });
 
 test('Summary: when summarize falls back, the cards are editable, edits are saved and Continue still works', async ({ page }) => {
-  const mock = await atSummary(page, () => ({ json: { cards: CARDS, roundsLeft: 3, fallback: true } }));
+  const mock = await atSummary(page, () => ({ json: { cards: CARDS, roundsLeft: 10, fallback: true } }));
   await expect(page.getByText("We couldn't tidy this automatically — your answers are below; edit any card.")).toBeVisible();
   const field = page.getByLabel('Edit Who uses it');
   await expect(field).toHaveValue('Just you, on your own phone.');
@@ -127,7 +226,7 @@ test('Summary: when summarize falls back, the cards are editable, edits are save
 });
 
 test('Summary: Save for later opens the save sheet', async ({ page }) => {
-  await atSummary(page, () => ({ json: { cards: CARDS, roundsLeft: 3, fallback: false } }));
+  await atSummary(page, () => ({ json: { cards: CARDS, roundsLeft: 10, fallback: false } }));
   await page.getByRole('button', { name: 'Save for later' }).click();
   await expect(page.getByRole('dialog', { name: 'Save for later' })).toBeVisible();
 });
@@ -182,6 +281,27 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await expect(page.getByTestId('plan-total')).toHaveText('$199');
   await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $180 · Brief within 72 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
+});
+
+test('Plan: each plan explains itself in one line, also while prices load', async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const mock = await mockBackend(page);
+  mock.on('prices', async () => { await held; return { json: STANDARD_PRICES }; });
+  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false } });
+  await page.goto('/#plan');
+  await expect(page.getByText("Getting today's prices…")).toBeVisible();
+  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toBeVisible(); // the default plan
+  release();
+  await expect(page.getByTestId('plan-total')).toHaveText('$149');
+  const dial = page.getByRole('slider', { name: 'Plan' });
+  await dial.focus();
+  await page.keyboard.press('Home');
+  await expect(page.getByText('3 rounds of changes within 72 hours.')).toBeVisible();
+  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toHaveCount(0);
+  await page.keyboard.press('End');
+  await expect(page.getByText('Changes any day for 30 days, up to 3 rounds a day.')).toBeVisible();
+  await expect(page.getByText('A round is one list of fixes and tweaks you send from your app. Changes refine the app in your brief, not a new idea.')).toHaveCount(1);
 });
 
 test('Plan: prices changed since the client looked (409 price_changed): new amounts shown, Continue needed again', async ({ page }) => {
@@ -332,7 +452,7 @@ test('Paid: the confirmed order clears the paid mark with the rest of the draft'
 
 test('Summary, Plan and Paid fit 360×640 and 640×360 with no sideways scroll', async ({ page }) => {
   const mock = await mockBackend(page);
-  mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 3, fallback: false } }));
+  mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 10, fallback: false } }));
   mock.on('order-link', () => ({ json: { orderToken: ORDER_TOKEN } }));
   await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, firstName: 'Ann' });
   for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {

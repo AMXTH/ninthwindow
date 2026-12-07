@@ -4,6 +4,14 @@ import { Key } from './Key.tsx';
 
 export const PLAN_ORDER: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
 export const PLAN_NAME: Record<PlanId, string> = { starter: 'Starter', two_weeks: '2 weeks', thirty_days: '30 days' };
+/** What each plan gives, in one line (the owner's revision model, docs/spec/business-plan.html). */
+export const PLAN_LINE: Record<PlanId, string> = {
+  starter: '3 rounds of changes within 72 hours.',
+  two_weeks: 'Up to 14 rounds of changes over 2 weeks.',
+  thirty_days: 'Changes any day for 30 days, up to 3 rounds a day.',
+};
+/** What a round is, under all three plans. */
+export const ROUND_LINE = 'A round is one list of fixes and tweaks you send from your app. Changes refine the app in your brief, not a new idea.';
 
 /** The knob's angle at each detent (0° = indicator straight up, clockwise). */
 const STEP = 60;

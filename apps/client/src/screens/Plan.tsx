@@ -7,7 +7,7 @@ import { isOffline, syncDraft } from '../sync.ts';
 import { Card } from '../ui/Card.tsx';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
-import { PlanDial, PLAN_NAME } from '../ui/PlanDial.tsx';
+import { PlanDial, PLAN_LINE, PLAN_NAME, ROUND_LINE } from '../ui/PlanDial.tsx';
 import { Chevron } from './parts.tsx';
 
 /** Same rule as draft-save and checkout (EMAIL_RE). */
@@ -150,6 +150,7 @@ export function Plan() {
             </div>
           )}
         </div>
+        <p className="nw-body nw-plan__line" aria-live="polite">{PLAN_LINE[plan]}</p>
         {prices && q && (
           <p className="nw-sm nw-plan__breakdown">
             {/* each clause stays on one line */}
@@ -157,6 +158,7 @@ export function Plan() {
             {' · '}<span>Brief within {BRIEF_HOURS} hours</span>
           </p>
         )}
+        <p className="nw-sm nw-plan__round">{ROUND_LINE}</p>
       </div>
 
       <Card className="nw-plan__form">
