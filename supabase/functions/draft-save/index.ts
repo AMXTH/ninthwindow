@@ -4,6 +4,7 @@ import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { sendEmail } from '../_shared/email.ts';
+import { emailCards } from '../_shared/emailCards.ts';
 import { resumeLink } from '../_shared/orders.ts';
 import { validRefLinks } from '../_shared/refs.ts';
 
@@ -39,6 +40,8 @@ export function makeHandler(deps: Deps) {
       return typeof h === 'string' ? { ...rest, answersHash: h } : rest;
     };
 
+    /** The summary this save keeps, for the save-for-later email (null when the client has none yet). */
+    let savedSummary: unknown = null;
     let token = typeof b.resumeToken === 'string' ? b.resumeToken : '';
     let expiresAt: string;
     let emailIsNew = false;
@@ -49,6 +52,7 @@ export function makeHandler(deps: Deps) {
       if (!d) return json({ error: 'not_found' }, 404, origin);
       if (new Date(d.expires_at) <= deps.now()) return json({ error: 'expired' }, 410, origin);
       emailIsNew = !!email && d.email !== email;
+      savedSummary = 'summary' in b ? withHash(d.summary) : d.summary;
       await deps.db.updateDraft(hash, {
         answers: b.answers,
         ...('summary' in b ? { summary: withHash(d.summary) } : {}),
@@ -69,6 +73,7 @@ export function makeHandler(deps: Deps) {
       token = await draftToken(secret, id);
       expiresAt = new Date(deps.now().getTime() + 7 * DAY).toISOString();
       emailIsNew = !!email;
+      savedSummary = withHash(null);
       await deps.db.insertDraft({
         id, resume_hash: await hashToken(token), email, answers: b.answers, uploads: [], // uploads are server-owned (upload-url)
         summary: withHash(null), plan, source, expires_at: expiresAt,
@@ -81,7 +86,8 @@ export function makeHandler(deps: Deps) {
         console.warn('draft_email_skipped_rate_limit');
       } else try {
         await sendEmail(email, 'draft_saved', { link: resumeLink(token) },
-          { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
+          { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch,
+          emailCards(savedSummary, b.answers));
       } catch { console.warn('draft_email_failed'); } // draft is saved; never log the address
     }
     return json({ resumeToken: token, expiresAt }, 200, origin);

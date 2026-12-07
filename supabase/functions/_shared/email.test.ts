@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { EMAIL_CUBE, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { emailCards } from './emailCards.ts';
 
 const opts = { apiKey: 'k', from: 'NinthWindow <team@ninthwindow.app>' };
 async function sentBody(template: Parameters<typeof sendEmail>[1]) {
@@ -59,4 +60,15 @@ Deno.test('cards are escaped, cut at 600 characters, and at most 20', () => {
   const m = renderEmail('draft_saved', { link: 'x' }, many).text;
   assertStringIncludes(m, 'Card 20.');
   assert(!m.includes('Card 21.'));
+});
+
+Deno.test('emailCards prefers the summary cards, falls back to the answers, and ignores junk', () => {
+  const summary = { cards: [{ key: 'purpose', title: 'What it is for', text: 'Plants', flagged: false, note: '' }, { title: 'Empty', text: ' ' }, 7] };
+  assertEquals(emailCards(summary, { purpose: 'raw' }), [{ title: 'What it is for', text: 'Plants' }]);
+  assertEquals(emailCards(null, { purpose: 'Track my plants', ref_links: [] }),
+    [{ title: 'What would you like your app to do for you?', text: 'Track my plants' }]);
+  assertEquals(emailCards({ cards: [] }, { users: 'Just me' }), [{ title: 'Who will use it?', text: 'Just me' }]);
+  assertEquals(emailCards('x', 'y'), []);
+  // an answer to a question the answers hide is left out
+  assertEquals(emailCards(null, { remembers: 'no', remembers_what: 'secret' }).map((c) => c.text), ['no']);
 });
