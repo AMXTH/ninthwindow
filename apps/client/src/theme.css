@@ -467,6 +467,15 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-paid__card .nw-row { gap: 12px; }
 .nw-paid__inbox { display: grid; gap: 12px; justify-items: start; }
 
+/* ---------- inspiration links, Tick all, the no-references note ---------- */
+.nw-inspire { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.nw-inspire__link { justify-content: center; text-decoration: none; color: var(--ink); width: 100%; min-width: 0; padding-inline: 10px; }
+.nw-inspire__keys { display: grid; gap: 10px; padding-top: 4px; }
+.nw-sumall { gap: 12px; }
+.nw-sumall__key { flex: none; padding-inline: 18px; }
+.nw-sumrefs { padding: 14px 16px; display: grid; gap: 6px; justify-items: start; }
+.nw-sumrefs__add { margin-top: 4px; }
+
 /* ---------- order page ---------- */
 .nw-order { gap: 12px; }
 .nw-order__part { display: grid; gap: 8px; margin-top: 10px; }

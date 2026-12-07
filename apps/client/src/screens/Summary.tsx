@@ -62,6 +62,8 @@ export function Summary() {
   const [msg, setMsg] = useState<{ key: string; text: string } | null>(null);
   /** The card asking "Drop your note?". */
   const [dropAsk, setDropAsk] = useState<string | null>(null);
+  /** How many cards Tick all left unticked because their note isn't applied yet. */
+  const [heldBack, setHeldBack] = useState(0);
   /** Looks right was tapped once with a note not applied yet. */
   const [warned, setWarned] = useState(false);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
@@ -133,6 +135,17 @@ export function Summary() {
     const card = useFlow.getState().summary?.cards.find((c) => c.key === k);
     if (card?.flagged && card.note.trim()) return setDropAsk(k);
     tickNow(k);
+  };
+  /** Tick all: every card is ticked, except a flagged one whose note isn't applied yet (that would drop the note). */
+  const tickAll = () => {
+    setDropAsk(null);
+    const held = cards.filter((c) => c.flagged && c.note.trim()).map((c) => c.key);
+    setHeldBack(held.length);
+    update((s) => ({
+      ...s,
+      ticked: s.cards.map((c) => c.key).filter((k) => !held.includes(k)),
+      cards: s.cards.map((c) => (held.includes(c.key) ? c : { ...c, flagged: false })),
+    }));
   };
   /** Drop it: the note goes and the card is ticked (never unticked). */
   const dropNote = (k: string) => {
@@ -255,6 +268,9 @@ export function Summary() {
   }
 
   const ticked = new Set(summary.ticked ?? []);
+  const flow = useFlow.getState();
+  const noRefs = !flow.uploads.length && !(Array.isArray(flow.answers.ref_links) && flow.answers.ref_links.length);
+  const allTicked = cards.every((c) => ticked.has(c.key));
   return (
     <section className="nw-screen nw-summary">
       {top}
@@ -264,6 +280,21 @@ export function Summary() {
           {fallback ? "We couldn't tidy this automatically — your answers are below; edit any card." : "Tick what's right. Flag anything that's off."}
         </p>
       </div>
+
+      <div className="nw-row nw-sumall">
+        <Key className="nw-pill nw-sumall__key" act="click" disabled={allTicked || !!updating} onPress={tickAll}>
+          {allTicked ? 'All ticked' : 'Tick all'}
+        </Key>
+        <p className="nw-sm nw-grow" role="status">{heldBack ? `${heldBack} ${heldBack === 1 ? 'card still has a note' : 'cards still have a note'} — update it or drop it.` : ''}</p>
+      </div>
+
+      {noRefs && (
+        <Card className="nw-sumrefs" role="note">
+          <p className="nw-body">No photos or links yet. They help, and usually mean fewer rounds of changes.</p>
+          <p className="nw-sm">You can also leave the design to us, within what you've told us.</p>
+          <Key className="nw-pill nw-sumrefs__add" act="click" onPress={() => go({ name: 'refs' })}>Add some</Key>
+        </Card>
+      )}
 
       <ul className="nw-sumcards">
         {cards.map((c) => (

@@ -475,3 +475,35 @@ test('while the intro is open the page behind is inert; closing it puts focus on
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
   await expect(h1(page)).toBeFocused();
 });
+
+test('References: Next with no photo or link suggests one, with inspiration links; the client may leave the design to us', async ({ page }) => {
+  await mockBackend(page);
+  await seedFlow(page, { resumeToken: TOKEN, answers: { purpose: 'A plant tracker' } });
+  await page.goto('/#refs');
+  await next(page).click();
+  const ask = page.getByRole('dialog', { name: 'A picture helps us get it right' });
+  await expect(ask).toBeVisible();
+  await expect(ask).toContainText('fewer rounds of changes');
+  // it fits the phone: nothing runs off to the side
+  const rightmost = await ask.evaluate((d) => Math.max(...[...d.querySelectorAll('*')].map((e) => e.getBoundingClientRect().right)));
+  expect(rightmost).toBeLessThanOrEqual(page.viewportSize()!.width);
+  const pin = ask.getByRole('link', { name: /Pinterest/ });
+  await expect(pin).toHaveAttribute('href', /^https:\/\/www\.pinterest\.com\//);
+  await expect(pin).toHaveAttribute('target', '_blank');
+  await expect(pin).toHaveAttribute('rel', 'noopener noreferrer');
+  for (const site of [/Instagram/, /Dribbble/, /Google Images/]) await expect(ask.getByRole('link', { name: site })).toBeVisible();
+  await ask.getByRole('button', { name: 'Add a photo or link' }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(page).toHaveURL(/#refs$/);
+  await next(page).click();
+  await page.getByRole('button', { name: 'Leave the design to you' }).click();
+  await expect(page).toHaveURL(/#summary$/);
+});
+
+test('References: with a link, Next goes straight on', async ({ page }) => {
+  await mockBackend(page);
+  await seedFlow(page, { resumeToken: TOKEN, answers: { purpose: 'A plant tracker', ref_links: [{ url: 'https://x.co/', note: '' }] } });
+  await page.goto('/#refs');
+  await next(page).click();
+  await expect(page).toHaveURL(/#summary$/);
+});

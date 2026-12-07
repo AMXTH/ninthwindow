@@ -12,6 +12,8 @@ import { Pill } from '../ui/Pill.tsx';
 import { HoldButton } from '../ui/HoldButton.tsx';
 import { Chevron, FlowFoot, StepBar } from './parts.tsx';
 import { SaveSheet } from './SaveSheet.tsx';
+import { Sheet } from '../ui/Sheet.tsx';
+import { INSPIRATION } from './inspiration.ts';
 
 const MAX_PHOTOS = 10;
 
@@ -46,6 +48,8 @@ export function References() {
   const [note, setNote] = useState('');
   const [linkErr, setLinkErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  /** Next was tapped with no photo and no link: suggest one (the client may still go on). */
+  const [asking, setAsking] = useState(false);
   const [hint, setHint] = useState(0); // > 0 while the "hold to remove" hint shows
   useEffect(() => {
     if (!hint) return;
@@ -146,9 +150,13 @@ export function References() {
   };
   const removeLink = (i: number) => setAnswer('ref_links', links.filter((_, j) => j !== i));
 
-  const onNext = () => {
+  const goOn = () => {
     void syncDraft();
     go({ name: 'summary' });
+  };
+  const onNext = () => {
+    if (!photos.length && !links.length) return setAsking(true);
+    goOn();
   };
 
   return (
@@ -240,6 +248,26 @@ export function References() {
         <Pill tone="dark" className="nw-flowfoot__next" disabled={busy > 0} onPress={onNext}>Next <Chevron dir="right" /></Pill>
       </FlowFoot>
       {saving && <SaveSheet onClose={() => setSaving(false)} />}
+      {asking && (
+        <Sheet title="A picture helps us get it right"
+          description="One photo or link of an app, site or style you like usually means fewer rounds of changes. You can find one in a minute:"
+          onClose={() => setAsking(false)}>
+          <ul className="nw-inspire">
+            {INSPIRATION.map((s) => (
+              <li key={s.name}>
+                <a className="nw-key nw-pill nw-inspire__link" href={s.url} target="_blank" rel="noopener noreferrer">
+                  {s.name}<span className="nw-sr"> (opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <p className="nw-sm">Save a picture you like to your phone, then add it here. Or skip this, and we'll design it for you within what you've told us.</p>
+          <div className="nw-inspire__keys">
+            <Pill tone="dark" wide data-autofocus onPress={() => setAsking(false)}>Add a photo or link</Pill>
+            <Key className="nw-pill nw-pill--wide" act="click" onPress={() => { setAsking(false); goOn(); }}>Leave the design to you</Key>
+          </div>
+        </Sheet>
+      )}
     </section>
   );
 }

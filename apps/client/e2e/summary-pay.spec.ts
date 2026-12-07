@@ -495,3 +495,39 @@ test('Summary, Plan and Paid fit 360×640 and 640×360 with no sideways scroll',
     }
   }
 });
+
+test('Summary: with no photos or links, a gentle note says they help; with one, no note', async ({ page }) => {
+  await atSummary(page, updating());
+  await expect(page.getByText("Here's your app")).toBeVisible();
+  const note = page.getByRole('note');
+  await expect(note).toContainText('No photos or links yet');
+  await expect(note).toContainText('fewer rounds of changes');
+  await expect(note).toContainText("leave the design to us");
+  await note.getByRole('button', { name: 'Add some' }).click();
+  await expect(page).toHaveURL(/#refs$/);
+});
+
+test('Summary: no note when the client added a link', async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.on('summarize', updating());
+  await seedFlow(page, { resumeToken: TOKEN, answers: { ...ANSWERS, ref_links: [{ url: 'https://x.co/', note: '' }] } });
+  await page.goto('/#summary');
+  await expect(page.getByText(CARDS[0]!.text)).toBeVisible();
+  await expect(page.getByRole('note')).toHaveCount(0);
+});
+
+test('Summary: Tick all ticks every card, and leaves a card with an unapplied note alone', async ({ page }) => {
+  await atSummary(page, updating());
+  await page.getByRole('button', { name: 'Flag What it remembers' }).click();
+  await page.getByLabel('Note for What it remembers').fill('Also photos.');
+  await page.getByRole('button', { name: 'Tick all' }).click();
+  await expect(page.getByRole('button', { name: "Mark What it's for as right" })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Mark Who uses it as right' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Mark What it remembers as right' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: 'Flag What it remembers' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('1 card still has a note — update it or drop it.')).toBeVisible();
+  await page.getByLabel('Note for What it remembers').fill('');
+  await page.getByRole('button', { name: 'Tick all' }).click();
+  await expect(page.getByRole('button', { name: 'Mark What it remembers as right' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'All ticked' })).toBeDisabled();
+});
