@@ -37,8 +37,10 @@ Read this first in a new session. It is the bridge between sessions. Everything 
     - M-8: orphaned upload files;
     - the stale `stripe_payment_method` after hold-confirm.
   - Owner request: reminders on the Floor to renew keys. The Supabase deploy token is due 2027-03-02 and the Anthropic key 2027-12-02. See "Owner requests for Plan 2" in `docs/decisions.md`.
-- **Plan 3:** the /studio mod, the usage meter, and Skill Scout.
-- **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor.
+- **Plan 3:** the /studio mod, the usage meter, and Skill Scout. The usage meter must split client-order usage into build and revision work (owner request: "Owner requests for Plans 3 and 4" in `docs/decisions.md`).
+- **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor. Revision costs are weighed against the price, labor and expenses (same request).
+- **Brainstorm with the owner:** what else each tier could include, without piling on options (owner request, 2026-12-07). Today the tiers differ only in revisions.
+- **Revision model, for Plan 2 and later:** the business plan's offer section ("How revisions work"). Starter: 3 rounds within 72 hours. 2 weeks: up to 14 rounds. 30 days: changes any day, up to 3 rounds a day.
 
 How to start Plan 2: brainstorm it against the design brief with the owner (the chop-it-up and brainstorming skills). Then write the plan into `docs/superpowers/plans/`, then build it with subagent-driven development, as in Plan 1.
 
