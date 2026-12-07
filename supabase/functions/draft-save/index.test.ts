@@ -192,3 +192,23 @@ Deno.test('answers.ref_links: valid links are saved; anything else is 400 and wr
   assertEquals(fresh.db.drafts.length, 0);
   assertEquals((await save(s.deps)(post({ ...base, resumeToken, answers: { a: 3, ref_links: Array(10).fill(ok) } }))).status, 200);
 });
+
+Deno.test('the save-for-later email lists the answers so far', async () => {
+  const s = setup();
+  const res = await save(s.deps)(post({ ...base, answers: { purpose: 'Track my plants' }, email: 'a@b.co' }));
+  assertEquals(res.status, 200);
+  const mail = s.calls.filter((c) => c.url.includes('resend'));
+  assertEquals(mail.length, 1);
+  const b = JSON.parse(mail[0].body!);
+  assert(b.text.includes("Here's what you've told us so far"));
+  assert(b.text.includes('Track my plants'));
+});
+
+Deno.test('the save-for-later email uses the summary cards when the client has them', async () => {
+  const s = setup();
+  const summary = { cards: [{ key: 'purpose', title: 'What it is for', text: 'A plant tracker', flagged: false, note: '' }] };
+  await save(s.deps)(post({ ...base, answers: { purpose: 'raw words' }, summary, email: 'a@b.co' }));
+  const b = JSON.parse(s.calls.filter((c) => c.url.includes('resend'))[0].body!);
+  assert(b.text.includes('A plant tracker'));
+  assert(!b.text.includes('raw words'));
+});

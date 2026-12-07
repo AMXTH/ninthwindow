@@ -40,6 +40,8 @@ export interface OrderRow {
   source: string | null;
   summary: unknown;
   uploads: unknown;
+  /** The client's answers, copied from the draft (0008); answers.ref_links are their link references. */
+  answers?: unknown;
   /** Object path in the private `briefs` bucket (set by the owner, Plan 2). */
   brief_path?: string | null;
   approved_at?: string | null; // ISO
@@ -198,7 +200,7 @@ export interface Db {
 export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' };
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
-  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,'
+  + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
   + 'brief_path,approved_at,created_at';
 
 function must<T>(r: { data: T; error: unknown }): T {
@@ -514,7 +516,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         stripe_session_id: o.sessionId, draft_id: o.draftId, id: crypto.randomUUID(), number: 1001 + orders.length, token_hash: o.tokenHash, client_email: o.email,
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
-        hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [],
+        hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [], answers: d.answers ?? {},
         created_at: now().toISOString(),
       };
       orders.push(row);

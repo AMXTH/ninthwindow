@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockBackend, TOKEN } from './mock.ts';
+import { mockBackend, seedFlow, TOKEN } from './mock.ts';
 
 const h1 = (page: Page) => page.locator('main h1');
 const next = (page: Page) => page.getByRole('button', { name: 'Next', exact: true });
@@ -366,4 +366,88 @@ test('the remove key explains itself on a tap', async ({ page }) => {
   await page.getByRole('button', { name: 'Remove link 1' }).click();
   await expect(page.getByText('Hold to remove')).toBeVisible();
   await expect(page.getByText('example.com', { exact: true })).toBeVisible();
+});
+
+test('the pearl cube sits above the step bar on questions, not on Home, and hops forward on Next', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await expect(page.locator('.nw-hero')).toHaveCount(0);
+  await page.goto('/#q-purpose');
+  await expect(page.locator('.nw-hero svg')).toBeVisible();
+  await page.getByRole('textbox').fill('Something');
+  await next(page).click();
+  await expect(h1(page)).toHaveText('Who will use it?');
+  await expect(page.locator('.nw-hero')).toHaveClass(/nw-hero--fwd/);
+  await back(page).click();
+  await expect(page.locator('.nw-hero')).toHaveClass(/nw-hero--back/);
+});
+
+test('Paid shows the pearl cube, not the old stamp', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#paid');
+  await expect(page.locator('.nw-paid__stamp')).toHaveCount(0);
+  await expect(page.locator('.nw-paid__cube svg')).toBeVisible();
+});
+
+const intro = (page: Page) => page.getByRole('dialog', { name: 'A few quick questions.' });
+
+test('the intro shows after Begin on a fresh start, Let\'s go opens question 1, and it does not come back', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(intro(page)).toBeVisible();
+  await expect(intro(page)).toContainText("Answer as best you can — you'll review and edit everything with us before you submit.");
+  await expect(page.getByRole('button', { name: "Let's go" })).toBeFocused();
+  await page.getByRole('button', { name: "Let's go" }).click();
+  await expect(intro(page)).toHaveCount(0);
+  await expect(h1(page)).toHaveText('What would you like your app to do for you?');
+  await page.getByRole('textbox').fill('Something');
+  await back(page).click();
+  await expect(page).toHaveURL(/#home$/);
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(h1(page)).toHaveText('Who will use it?');
+  await page.waitForTimeout(200);
+  await expect(intro(page)).toHaveCount(0);
+});
+
+test('the intro moves on by itself, and Escape closes it', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(intro(page)).toBeVisible();
+  await expect(intro(page)).toHaveCount(0, { timeout: 5000 });
+  await back(page).click();
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(intro(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(intro(page)).toHaveCount(0);
+});
+
+test('a widget link shows the intro on a fresh start', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#start-eight-windows');
+  await expect(intro(page)).toBeVisible();
+});
+
+test('no intro for a client picking up where they left off', async ({ page }) => {
+  await mockBackend(page);
+  await seedFlow(page, { answers: { purpose: 'A plant tracker' } });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(page).toHaveURL(/#q-users$/);
+  await page.waitForTimeout(200);
+  await expect(intro(page)).toHaveCount(0);
+});
+
+test('while the intro is open the page behind is inert; closing it puts focus on the question', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(intro(page)).toBeVisible();
+  await expect(page.locator('main')).toHaveAttribute('inert', '');
+  await expect(page.locator('header')).toHaveAttribute('inert', '');
+  await page.keyboard.press('Enter');
+  await expect(intro(page)).toHaveCount(0);
+  await expect(page.locator('main')).not.toHaveAttribute('inert', '');
+  await expect(h1(page)).toBeFocused();
 });

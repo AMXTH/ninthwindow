@@ -7,6 +7,8 @@ import { syncWhenOnline } from './sync.ts';
 import { isFresh } from './flow.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
 import { Cube } from './ui/Cube.tsx';
+import { PearlHero } from './ui/PearlHero.tsx';
+import { stepOf } from './flow.ts';
 import { Home } from './screens/Home.tsx';
 import { Question } from './screens/Question.tsx';
 import { References } from './screens/References.tsx';
@@ -16,6 +18,7 @@ import { Summary } from './screens/Summary.tsx';
 import { Plan } from './screens/Plan.tsx';
 import { Paid } from './screens/Paid.tsx';
 import { Order } from './screens/Order.tsx';
+import { Intro, useIntro } from './screens/Intro.tsx';
 
 const FIRST_QUESTION = QUESTIONS[0]!.id;
 
@@ -39,6 +42,9 @@ export function App() {
   const setSource = useFlow((s) => s.setSource);
   const href = hrefOf(route);
   const first = useRef(true);
+  const answers = useFlow((s) => s.answers);
+  const introOpen = useIntro((s) => s.open);
+  const heroStep = route.name === 'q' ? stepOf(route.id, answers).step : route.name === 'refs' ? stepOf('refs', answers).step : null;
 
   // Unknown or invalid links become #home in the URL bar too (replace: Back does not return to them).
   useEffect(() => {
@@ -51,7 +57,10 @@ export function App() {
   useEffect(() => {
     if (route.name !== 'start') return;
     setSource(route.app);
-    if (isFresh(useFlow.getState().answers)) api.track('start', route.app);
+    if (isFresh(useFlow.getState().answers)) {
+      api.track('start', route.app);
+      useIntro.getState().show();
+    }
     go({ name: 'q', id: FIRST_QUESTION }, { replace: true });
   }, [route, setSource]);
 
@@ -72,10 +81,12 @@ export function App() {
           <Cube variant="line" size={28} /><Wordmark />
         </a>
       </header>
+      {heroStep !== null && <PearlHero step={heroStep} />}
       <SyncBanner />
       <main className="nw-screen">
         <Screen route={route} />
       </main>
+      {introOpen && <Intro />}
     </div>
   );
 }

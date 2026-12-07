@@ -2,6 +2,7 @@ import { hashToken } from '../_shared/tokens.ts';
 import { orderToken } from '../_shared/orderToken.ts';
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Db, type Deps, type OrderRow } from '../_shared/db.ts';
+import { emailCards } from '../_shared/emailCards.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
@@ -143,7 +144,8 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
   }
   try {
     const vars = { link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
-    await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch);
+    const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
+    await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch, cards);
   } catch (e) {
     await deps.db.releaseOrderEmail(o.id, kind).catch(() => {});
     throw e;

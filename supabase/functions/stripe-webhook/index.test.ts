@@ -620,3 +620,23 @@ Deno.test('amount_capturable_updated: a Stripe outage reading capture_before is 
   assertEquals([o.payment_state, o.hold_expires_at], ['held', '2026-12-13T10:00:00.000Z']);
   assert(logs.includes('hold_expiry_fallback'), logs);
 });
+
+Deno.test('the order_received email shows what the client asked for (the summary cards)', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  s.db.drafts[0].summary = { cards: [{ key: 'purpose', title: 'What it is for', text: 'A plant tracker', flagged: false, note: '' }] };
+  await captureLogs(async () => void await deliver(s.deps, event('evt_c1', 'checkout.session.completed', session())));
+  assertEquals(s.emails.length, 1);
+  assert(s.emails[0].text.includes('What it is for'), s.emails[0].text);
+  assert(s.emails[0].text.includes('A plant tracker'));
+});
+
+Deno.test('with no summary, the order_received email lists the answers instead', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  s.db.drafts[0].summary = null;
+  s.db.drafts[0].answers = { purpose: 'Track my plants', ref_links: [{ url: 'https://x.co/', note: '' }] };
+  await captureLogs(async () => void await deliver(s.deps, event('evt_c2', 'checkout.session.completed', session())));
+  assertEquals(s.emails.length, 1);
+  assert(s.emails[0].text.includes('Track my plants'), s.emails[0].text);
+});

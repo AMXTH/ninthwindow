@@ -304,6 +304,37 @@ textarea.nw-answer__text { resize: vertical; }
   box-shadow: var(--lift-dark); animation: nw-fade .15s ease-out; }
 .nw-linkform__add { justify-self: start; margin-top: 4px; }
 
+/* ---------- the pearl cube: above the questionnaire's step bar, on Paid and in the intro ---------- */
+.nw-hero { display: flex; justify-content: center; margin: 4px 0 -6px; perspective: 600px; }
+.nw-hero--fwd .nw-hero__cube { animation: nw-hop-fwd .45s cubic-bezier(.3, .7, .4, 1) both; }
+.nw-hero--back .nw-hero__cube { animation: nw-hop-back .45s cubic-bezier(.3, .7, .4, 1) both; }
+@keyframes nw-hop-fwd {
+  0% { transform: translateY(0) rotateY(0); filter: none; }
+  45% { transform: translateY(-8px) rotateY(180deg); filter: drop-shadow(0 0 10px rgba(60, 207, 154, .55)); }
+  100% { transform: translateY(0) rotateY(360deg); filter: none; }
+}
+@keyframes nw-hop-back {
+  0% { transform: translateY(0) rotateY(0); filter: none; }
+  45% { transform: translateY(-8px) rotateY(-180deg); filter: drop-shadow(0 0 10px rgba(60, 207, 154, .55)); }
+  100% { transform: translateY(0) rotateY(-360deg); filter: none; }
+}
+@keyframes nw-spin-in {
+  0% { opacity: 0; transform: translateY(10px) scale(.85) rotateY(-270deg); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* ---------- the intro after Begin ---------- */
+.nw-intro { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; padding: 32px 28px calc(32px + env(safe-area-inset-bottom)); text-align: center;
+  background: radial-gradient(120% 80% at 50% 35%, #fbfbfc, var(--bg, #eef0f2) 70%); animation: nw-fade .2s ease-out; }
+.nw-intro__cube { perspective: 600px; }
+.nw-intro__cube svg { animation: nw-spin-in .6s cubic-bezier(.2, .8, .3, 1.2) both; }
+.nw-intro__title { font-size: 30px; line-height: 1.1; margin: 6px 0 0;
+  animation: nw-rise .4s .25s ease-out both; }
+.nw-intro__text { max-width: 300px; margin: 0; animation: nw-rise .4s .4s ease-out both; }
+.nw-intro__go { width: 100%; max-width: 330px; margin-top: 18px; animation: nw-rise .4s .55s ease-out both; }
+@keyframes nw-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; }
   /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */
@@ -429,18 +460,21 @@ textarea.nw-answer__text { resize: vertical; }
 
 /* ---------- paid ---------- */
 .nw-paid { gap: 16px; padding-top: 4vh; }
-.nw-paid__stamp {
-  width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
-  background: radial-gradient(130% 120% at 30% 15%, #fff, #eceef1 60%, #dfe2e6);
-  box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--lift-key);
-}
-.nw-paid__stamp .nw-led { width: 16px; height: 16px; }
+.nw-paid__cube { display: flex; justify-content: center; perspective: 600px; }
+.nw-paid__cube svg { animation: nw-spin-in .5s cubic-bezier(.2, .8, .3, 1.2) both; }
 .nw-paid__card { padding: 18px 16px; }
 .nw-paid__card .nw-row { gap: 12px; }
 .nw-paid__inbox { display: grid; gap: 12px; justify-items: start; }
 
 /* ---------- order page ---------- */
 .nw-order { gap: 12px; }
+.nw-order__part { display: grid; gap: 8px; margin-top: 10px; }
+.nw-order__h2 { font-size: 17px; margin: 0; }
+.nw-order__steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; line-height: 1.5; }
+.nw-order__ask { padding: 12px 14px; display: grid; gap: 2px; }
+.nw-order__ask-title { font-weight: 600; color: var(--ink); }
+.nw-order__links { margin: 0; padding-left: 18px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.nw-order__part a { color: var(--ink); text-decoration-color: var(--acc); text-underline-offset: 3px; }
 .nw-belt[data-quiet] .nw-led--on { background: radial-gradient(#6b6f77, #3b3e44); box-shadow: inset 0 1px 1px rgba(255, 255, 255, .2); }
 .nw-belt[data-quiet] .nw-belt__now { animation: none; }
 .nw-belt[data-quiet] .nw-belt__wire:not(.nw-belt__wire--on) {
