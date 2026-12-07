@@ -40,14 +40,14 @@ const echo: Claude = (body) => {
   return toolOk(data.map((c: { key: string }) => ({ key: c.key, title: `T-${c.key}`, text: `Claude text for ${c.key}` })));
 };
 
-Deno.test('initial: valid tool response gives cards, fallback false, roundsLeft 3, saved to drafts.summary', async () => {
+Deno.test('initial: valid tool response gives cards, fallback false, roundsLeft 10, saved to drafts.summary', async () => {
   const s = setup(echo);
   await seed(s.db);
   const res = await summarize(s.deps)(post(req('initial')));
   assertEquals(res.status, 200);
   const j = await res.json();
   assertEquals(j.fallback, false);
-  assertEquals(j.roundsLeft, 3);
+  assertEquals(j.roundsLeft, 10);
   assertEquals(j.cards.map((c: { key: string }) => c.key), ['purpose', 'users', 'must_haves']);
   assertEquals(j.cards[0], { key: 'purpose', title: 'T-purpose', text: 'Claude text for purpose', flagged: false, note: '' });
   assertEquals((s.db.drafts[0].summary as { cards: unknown[] }).cards, j.cards);
@@ -111,7 +111,7 @@ Deno.test('rewrite: one flagged card changes, others identical, round 0 -> 1', a
   await seed(s.db, { summary: flaggedSummary() });
   const j = await (await summarize(s.deps)(post(req('rewrite')))).json();
   assertEquals(j.fallback, false);
-  assertEquals(j.roundsLeft, 2);
+  assertEquals(j.roundsLeft, 9);
   assertEquals(j.cards[0], { key: 'purpose', title: 'P', text: 'Shorter plant tracker', flagged: false, note: '' });
   assertEquals(j.cards.slice(1), flaggedSummary().cards.slice(1));
   assertEquals(s.db.drafts[0].rewrite_rounds, 1);
@@ -125,21 +125,21 @@ Deno.test('rewrite missing a flagged key falls back without using a round', asyn
   await seed(s.db, { summary: flaggedSummary() });
   const j = await (await summarize(s.deps)(post(req('rewrite')))).json();
   assertEquals(j.fallback, true);
-  assertEquals(j.roundsLeft, 3);
+  assertEquals(j.roundsLeft, 10);
   assertEquals(j.cards, flaggedSummary().cards);
   assertEquals(s.db.drafts[0].rewrite_rounds, 0);
 });
 
-Deno.test('4th rewrite is 429 no_rounds and does not call Claude', async () => {
+Deno.test('11th rewrite is 429 no_rounds and does not call Claude', async () => {
   const s = setup(() => toolOk([{ key: 'purpose', title: 't', text: 'new' }]));
   await seed(s.db, { summary: flaggedSummary() });
-  for (let i = 0; i < 3; i++) {
-    assertEquals((await summarize(s.deps)(post(req('rewrite')))).status, 200);
+  for (let i = 0; i < 10; i++) { // one IP each: the 10-a-minute IP limit is not what this test checks
+    assertEquals((await summarize(s.deps)(post(req('rewrite'), `3.3.3.${i}`))).status, 200);
     s.db.drafts[0].summary = flaggedSummary(); // client flags again
   }
-  assertEquals(s.db.drafts[0].rewrite_rounds, 3);
+  assertEquals(s.db.drafts[0].rewrite_rounds, 10);
   const calls = s.sent.length;
-  const res = await summarize(s.deps)(post(req('rewrite')));
+  const res = await summarize(s.deps)(post(req('rewrite'), '3.3.3.99'));
   assertEquals(res.status, 429);
   assertEquals(await res.json(), { error: 'no_rounds' });
   assertEquals(s.sent.length, calls);
@@ -158,7 +158,7 @@ Deno.test('Claude 500, timeout and malformed output fall back and never consume 
     await seed(s.db);
     const j = await (await summarize(s.deps)(post(req('initial')))).json();
     assertEquals(j.fallback, true);
-    assertEquals(j.roundsLeft, 3);
+    assertEquals(j.roundsLeft, 10);
     assertEquals(j.cards, cardsFromAnswers(ANSWERS));
     assertEquals(s.db.drafts[0].rewrite_rounds, 0);
 
@@ -276,15 +276,15 @@ Deno.test('rewrite with unknown/duplicate keys or too many cards is rejected bef
   }
 });
 
-Deno.test('concurrent rewrites cannot exceed 3 Claude calls (round claimed before the call)', async () => {
+Deno.test('concurrent rewrites cannot exceed 10 Claude calls (round claimed before the call)', async () => {
   // Claude answers slowly, so all 8 requests have read the draft before any finishes
   const s = setup(() => new Promise<Response>((r) => setTimeout(() => r(toolOk([{ key: 'purpose', title: 't', text: 'new' }])), 20)));
   await seed(s.db, { summary: flaggedSummary() });
-  const statuses = await Promise.all(Array.from({ length: 8 }, (_, i) => summarize(s.deps)(post(req('rewrite'), `2.2.2.${i}`)).then((r) => r.status)));
-  assertEquals(statuses.filter((x) => x === 200).length, 3);
-  assertEquals(statuses.filter((x) => x === 429).length, 5);
-  assertEquals(s.sent.length, 3);
-  assertEquals(s.db.drafts[0].rewrite_rounds, 3);
+  const statuses = await Promise.all(Array.from({ length: 14 }, (_, i) => summarize(s.deps)(post(req('rewrite'), `2.2.2.${i}`)).then((r) => r.status)));
+  assertEquals(statuses.filter((x) => x === 200).length, 10);
+  assertEquals(statuses.filter((x) => x === 429).length, 4);
+  assertEquals(s.sent.length, 10);
+  assertEquals(s.db.drafts[0].rewrite_rounds, 10);
 });
 
 Deno.test('failed Claude call releases the claimed round', async () => {
@@ -292,7 +292,7 @@ Deno.test('failed Claude call releases the claimed round', async () => {
   await seed(s.db, { summary: flaggedSummary(), rewrite_rounds: 0 });
   const j = await (await summarize(s.deps)(post(req('rewrite')))).json();
   assertEquals(j.fallback, true);
-  assertEquals(j.roundsLeft, 3);
+  assertEquals(j.roundsLeft, 10);
   assertEquals(s.db.drafts[0].rewrite_rounds, 0);
 });
 
@@ -304,4 +304,71 @@ Deno.test('answers to questions the client branched away from never reach Claude
   assertEquals(j.cards.map((c: { key: string }) => c.key), ['purpose', 'remembers']);
   const all = s.sent.join('\n');
   assert(!all.includes('stale-hidden-answer') && !all.includes('also-stale'));
+});
+
+// ---------- card updates: rewrite one card by key ----------
+const twoFlagged = () => ({
+  cards: [
+    { key: 'purpose', title: 'P', text: 'Track my plants', flagged: true, note: 'make it shorter' },
+    { key: 'users', title: 'U', text: 'Just me', flagged: true, note: 'my partner too' },
+    { key: 'must_haves', title: 'M', text: 'Watering alerts', flagged: false, note: '' },
+  ],
+});
+const reqKey = (key: unknown) => ({ ...req('rewrite'), key });
+
+Deno.test('rewrite with key: only that card changes; round 0 -> 1; roundsLeft 9', async () => {
+  const s = setup(echo);
+  await seed(s.db, { summary: twoFlagged() });
+  const res = await summarize(s.deps)(post(reqKey('purpose')));
+  assertEquals(res.status, 200);
+  const j = await res.json();
+  assertEquals(j.fallback, false);
+  assertEquals(j.roundsLeft, 9);
+  assertEquals(j.cards[0], { key: 'purpose', title: 'P', text: 'Claude text for purpose', flagged: false, note: '' });
+  assertEquals(s.db.drafts[0].rewrite_rounds, 1);
+  assertEquals((s.db.drafts[0].summary as { cards: unknown[] }).cards, j.cards);
+});
+
+Deno.test('rewrite with key leaves other flagged cards untouched', async () => {
+  const s = setup(echo);
+  await seed(s.db, { summary: twoFlagged() });
+  const j = await (await summarize(s.deps)(post(reqKey('purpose')))).json();
+  assertEquals(j.cards.slice(1), twoFlagged().cards.slice(1)); // 'users' keeps its flag and note
+  assertEquals(s.sent.length, 1);
+  const user = JSON.parse(s.sent[0]).messages[0].content as string;
+  const sentCards = JSON.parse(user.split('<client_data>')[1].split('</client_data>')[0]);
+  assertEquals(sentCards.map((c: { key: string }) => c.key), ['purpose']);
+  assert(!user.includes('my partner too'));
+});
+
+Deno.test('rewrite with an unknown key is 400 bad_key and calls no Claude', async () => {
+  for (const key of ['nope', 5]) {
+    const s = setup(echo);
+    await seed(s.db, { summary: twoFlagged() });
+    const res = await summarize(s.deps)(post(reqKey(key)));
+    assertEquals(res.status, 400);
+    assertEquals(await res.json(), { error: 'bad_key' });
+    assertEquals(s.sent.length, 0);
+    assertEquals(s.db.drafts[0].rewrite_rounds, 0);
+  }
+});
+
+Deno.test('rewrite with key on an unflagged card is 400 no_flagged; blank note is 400 no_note', async () => {
+  const s = setup(echo);
+  await seed(s.db, { summary: twoFlagged() });
+  const a = await summarize(s.deps)(post(reqKey('must_haves')));
+  assertEquals([a.status, await a.json()], [400, { error: 'no_flagged' }]);
+  s.db.drafts[0].summary = { cards: twoFlagged().cards.map((c) => (c.key === 'purpose' ? { ...c, note: '   ' } : c)) };
+  const b = await summarize(s.deps)(post(reqKey('purpose')));
+  assertEquals([b.status, await b.json()], [400, { error: 'no_note' }]);
+  assertEquals(s.sent.length, 0);
+  assertEquals(s.db.drafts[0].rewrite_rounds, 0);
+});
+
+Deno.test('11th card update is 429 no_rounds', async () => {
+  const s = setup(echo);
+  await seed(s.db, { summary: twoFlagged(), rewrite_rounds: 10 });
+  const res = await summarize(s.deps)(post(reqKey('purpose')));
+  assertEquals([res.status, await res.json()], [429, { error: 'no_rounds' }]);
+  assertEquals(s.sent.length, 0);
 });

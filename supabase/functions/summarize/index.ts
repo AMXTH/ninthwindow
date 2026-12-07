@@ -7,7 +7,8 @@ import { QUESTIONS, visibleQuestions } from '../_shared/questions.ts';
 import type { Answers } from '../_shared/types.ts';
 import { cardsFromAnswers, type SummaryCard } from '../_shared/summary.ts';
 
-const MAX_ROUNDS = 3;
+/** Card updates per draft (SQL claim_rewrite_round caps the same, migration 0012). */
+const MAX_ROUNDS = 10;
 const MAX_TITLE = 120;
 const MAX_TEXT = 1500;
 const MAX_ANSWER = 1500;
@@ -186,10 +187,19 @@ export function makeHandler(deps: Deps) {
       return json({ cards, roundsLeft: MAX_ROUNDS - rounds, fallback: true }, 200, origin);
     }
 
-    // rewrite
+    // rewrite: with `key`, only that card (a card update); without it, every flagged card
+    const one = 'key' in b;
+    if (one && typeof b.key !== 'string') return json({ error: 'bad_key' }, 400, origin);
     if (rounds >= MAX_ROUNDS) return json({ error: 'no_rounds' }, 429, origin);
     if (!stored) return json({ error: 'no_summary' }, 409, origin);
-    const flagged = stored.cards.filter((c) => c.flagged);
+    let flagged = stored.cards.filter((c) => c.flagged);
+    if (one) {
+      const card = stored.cards.find((c) => c.key === b.key);
+      if (!card) return json({ error: 'bad_key' }, 400, origin);
+      if (!card.flagged) return json({ error: 'no_flagged' }, 400, origin);
+      if (!card.note.trim()) return json({ error: 'no_note' }, 400, origin);
+      flagged = [card];
+    }
     if (flagged.length === 0) return json({ error: 'no_flagged' }, 400, origin);
     const user = wrap(
       flagged.map((c) => ({
@@ -198,7 +208,8 @@ export function makeHandler(deps: Deps) {
         text: scrub(c.text, MAX_TEXT),
         note: scrub(c.note, MAX_NOTE),
       })),
-      'Rewrite each flagged card below so it follows the client note. Return exactly these keys.',
+      one ? 'Rewrite the flagged card below so it follows the client note. Return exactly this key.'
+        : 'Rewrite each flagged card below so it follows the client note. Return exactly these keys.',
     );
     if (user.length > MAX_PROMPT) return json({ error: 'too_large' }, 400, origin);
 
