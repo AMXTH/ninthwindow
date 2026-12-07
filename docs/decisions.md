@@ -238,7 +238,7 @@ The final whole-branch review's fix wave fixed I-1, I-2, I-3, M-1 to M-6, M-9, M
 - **Photos and links are encouraged, never required; Tick all (2026-12-07, owner).**
   - Next on the references step with no photo and no link opens a sheet: "A picture helps us get it right". It explains that one picture usually means fewer rounds of changes, and links to searches for app designs on Pinterest, Instagram, Dribbble and Google Images (`screens/inspiration.ts`; Claude's pick of sites most people already use, in place of Flickr). The buttons are **Add a photo or link** and **Leave the design to you**.
   - The summary shows the same reminder as a note while both are empty, with **Add some**, and says the client can leave the design to us within what they've told us.
-  - **Tick all** at the top of the summary ticks every card. It skips a flagged card whose note isn't applied yet, because ticking would drop the note, and says how many it skipped. The label is "Tick all", not "Check all", to match the screen's "Tick what's right" (Claude's call).
+  - **Tick all** at the top of the summary ticks every card; once all are ticked it becomes **Untick all** (owner: a change of mind should be one tap). It skips a flagged card whose note isn't applied yet, because ticking would drop the note, and says how many it skipped. The label is "Tick all", not "Check all", to match the screen's "Tick what's right" (Claude's call).
 - **Starter is 3 rounds within 72 hours (2026-12-07, owner).** It was 2 rounds. The 2-week plan has up to 14 rounds, and the 30-day plan allows changes any day, up to 3 rounds a day. The full revision model is in the business plan's offer section.
 
 ## Owner requests for Plans 3 and 4 (2026-12-07)
