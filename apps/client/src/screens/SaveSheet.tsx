@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api.ts';
 import { useFlow } from '../state.ts';
 import { isOffline, syncDraft } from '../sync.ts';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
+import { SeeYouSoon } from './SeeYouSoon.tsx';
 
 /** Same rule as draft-save (EMAIL_RE): something@something.something, no spaces. */
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -29,11 +30,8 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const body = useRef<HTMLDivElement>(null);
   const fieldId = useId();
   const errId = useId();
-
-  useEffect(() => { if (sentTo) body.current?.querySelector<HTMLButtonElement>('[data-done]')?.focus(); }, [sentTo]);
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -55,48 +53,39 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
     } else setError(errorText(r.error));
   };
 
+  // the link is on its way: the sheet gives way to a thank-you over the whole screen
+  if (sentTo) return <SeeYouSoon sentTo={sentTo} onClose={onClose} />;
+
   return (
     <Sheet title="Save for later" onClose={onClose}>
-      <div ref={body} style={{ display: 'contents' }}>
-        {sentTo ? (
-          <>
-            <p className="nw-body" aria-live="polite">
-              We've sent a link to <b>{sentTo}</b>. Open it on any phone to pick up where you left off.
-            </p>
-            <p className="nw-sm">We'll keep this for 7 days.</p>
-            <Pill tone="dark" wide data-done onPress={onClose}>Done</Pill>
-          </>
-        ) : (
-          <form className="nw-sheet__form" onSubmit={submit} noValidate>
-            <p className="nw-body">We'll email you a link back to your answers.</p>
-            <label className="nw-label" htmlFor={fieldId}>Email</label>
-            <input
-              ref={input}
-              id={fieldId}
-              data-autofocus
-              className="nw-field"
-              type="email"
-              inputMode="email"
-              autoComplete="email"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={email}
-              onChange={(e) => { setEmail(e.target.value); setError(null); }}
-              aria-invalid={!!error || undefined}
-              aria-describedby={error ? errId : undefined}
-              maxLength={254}
-            />
-            {error && <p id={errId} className="nw-error" role="alert">{error}</p>}
-            <p className="nw-sm">We'll keep this for 7 days.</p>
-            <div className="nw-row nw-sheet__keys">
-              <Key className="nw-pill" act="click" onPress={onClose}>Not now</Key>
-              <Pill tone="dark" className="nw-grow" disabled={busy} onPress={() => void submit()}>
-                {busy ? 'Sending…' : 'Send me the link'}
-              </Pill>
-            </div>
-          </form>
-        )}
-      </div>
+      <form className="nw-sheet__form" onSubmit={submit} noValidate>
+        <p className="nw-body">We'll email you a link back to your answers.</p>
+        <label className="nw-label" htmlFor={fieldId}>Email</label>
+        <input
+          ref={input}
+          id={fieldId}
+          data-autofocus
+          className="nw-field"
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={email}
+          onChange={(e) => { setEmail(e.target.value); setError(null); }}
+          aria-invalid={!!error || undefined}
+          aria-describedby={error ? errId : undefined}
+          maxLength={254}
+        />
+        {error && <p id={errId} className="nw-error" role="alert">{error}</p>}
+        <p className="nw-sm">We'll keep this for 7 days.</p>
+        <div className="nw-row nw-sheet__keys">
+          <Key className="nw-pill" act="click" onPress={onClose}>Not now</Key>
+          <Pill tone="dark" className="nw-grow" disabled={busy} onPress={() => void submit()}>
+            {busy ? 'Sending…' : 'Send me the link'}
+          </Pill>
+        </div>
+      </form>
     </Sheet>
   );
 }

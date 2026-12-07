@@ -11,7 +11,7 @@ export const useIntro = create<{ open: boolean; show(): void; hide(): void }>((s
 }));
 
 /** How long the intro stays before it moves on by itself. */
-export const INTRO_MS = 3500;
+export const INTRO_MS = 5000;
 
 /**
  * Shown once over the first question when a client starts fresh (Begin, or a widget link): the questions are short,

@@ -152,14 +152,35 @@ test('Save for later: checks the email, saves it with the draft and counts a sav
   expect(mock.named('draft-save')).toHaveLength(0);
   await email.fill('bee@example.com');
   await sheet.getByRole('button', { name: 'Send me the link' }).click();
-  await expect(sheet).toContainText('bee@example.com');
+  await expect(page.getByRole('dialog', { name: /answers are saved/ })).toContainText('bee@example.com');
   const save = mock.named('draft-save').at(-1)!;
   expect(save.body).toMatchObject({ email: 'bee@example.com', answers: { purpose: 'An app for my bees' } });
   await expect.poll(() => mock.named('track').map((c) => c.body.kind)).toContain('save');
-  await sheet.getByRole('button', { name: 'Done' }).click();
+  const bye = page.getByRole('dialog', { name: 'Thank you — your answers are saved.' });
+  await expect(bye).toBeVisible();
   await expect(sheet).toHaveCount(0);
+  await expect(bye).toContainText("We've sent a link to bee@example.com");
+  await expect(bye).toContainText('We look forward to seeing you soon.');
+  await expect(bye.getByRole('heading')).toBeFocused();
   // the resume token is never shown on screen
   await expect(page.locator('body')).not.toContainText(TOKEN);
+  await bye.getByRole('button', { name: 'Keep going now' }).click();
+  await expect(bye).toHaveCount(0);
+  await expect(h1(page)).toHaveText('What would you like your app to do for you?');
+});
+
+test('after Save for later, See you soon goes back to the start and Begin picks up where they left off', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#q-purpose');
+  await page.getByRole('textbox').fill('An app for my bees');
+  await page.getByRole('button', { name: 'Save for later' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Save for later' });
+  await sheet.getByLabel('Email').fill('bee@example.com');
+  await sheet.getByRole('button', { name: 'Send me the link' }).click();
+  await page.getByRole('button', { name: 'See you soon' }).click();
+  await expect(page).toHaveURL(/#home$/);
+  await page.getByRole('button', { name: 'Begin' }).click();
+  await expect(page).toHaveURL(/#q-users$/);
 });
 
 test('References: photos upload through signed URLs and a hold really removes one; links are checked and saved', async ({ page }) => {
@@ -269,7 +290,7 @@ test('Save for later waits for a save in flight, so there is only ever one draft
   await page.waitForTimeout(150);
   expect(mock.named('draft-save')).toHaveLength(1); // the email save is queued behind it
   release();
-  await expect(sheet).toContainText('bee@example.com');
+  await expect(page.getByRole('dialog', { name: /answers are saved/ })).toContainText('bee@example.com');
   const saves = mock.named('draft-save');
   expect(saves).toHaveLength(2);
   expect(saves[0]!.body.resumeToken).toBeUndefined();
@@ -291,7 +312,7 @@ test('Save for later recovers a draft the server no longer has', async ({ page }
   const sheet = page.getByRole('dialog', { name: 'Save for later' });
   await sheet.getByLabel('Email').fill('old@example.com');
   await sheet.getByRole('button', { name: 'Send me the link' }).click();
-  await expect(sheet).toContainText('old@example.com');
+  await expect(page.getByRole('dialog', { name: /answers are saved/ })).toContainText('old@example.com');
   const saves = mock.named('draft-save');
   expect(saves.map((c) => c.body.resumeToken ?? null)).toEqual(['stale-token', null]);
   expect(saves[1]!.body).toMatchObject({ email: 'old@example.com', answers: { purpose: 'Old' } });
@@ -415,7 +436,10 @@ test('the intro moves on by itself, and Escape closes it', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Begin' }).click();
   await expect(intro(page)).toBeVisible();
-  await expect(intro(page)).toHaveCount(0, { timeout: 5000 });
+  await expect(intro(page)).toBeVisible();
+  await page.waitForTimeout(4000);
+  await expect(intro(page)).toBeVisible(); // still there at 4 s: slow readers get 5
+  await expect(intro(page)).toHaveCount(0, { timeout: 3000 });
   await back(page).click();
   await page.getByRole('button', { name: 'Begin' }).click();
   await expect(intro(page)).toBeVisible();
