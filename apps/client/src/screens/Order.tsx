@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api, ApiError, type OrderView } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { Belt } from '../ui/Belt.tsx';
@@ -8,6 +8,13 @@ import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
+import { PLAN_LINE, PLAN_NAME } from '../ui/PlanDial.tsx';
+
+/** Where a client reaches a person (ImprovMX forwards it to the owner). */
+const TEAM_EMAIL = 'team@ninthwindow.app';
+
+/** A link as the page names it: the client's note, else the address without https:// and a trailing slash. */
+const linkName = (l: { url: string; note: string }) => l.note.trim() || l.url.replace(/^https:\/\//, '').replace(/\/$/, '');
 
 /** How often the page asks order-view while it is visible, and while a payment is being confirmed (for 2 minutes). */
 const POLL_MS = 60_000;
@@ -452,6 +459,8 @@ export function Order({ token }: { token: string }) {
         </Card>
       )}
 
+      <OrderDetails view={view} />
+
       {message && <p className="nw-error nw-order__message" role="alert">{message}</p>}
 
       <div className="nw-foot">
@@ -488,5 +497,69 @@ export function Order({ token }: { token: string }) {
         </Sheet>
       )}
     </section>
+  );
+}
+
+/** A titled part of the order page (a region named by its heading). */
+function Part({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="nw-order__part" aria-labelledby={id}>
+      <h2 id={id} className="nw-order__h2">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * The receipt under the stage cards: what happens next (until the client approves or declines), what they asked
+ * for (the summary cards, their photo count and links), their plan and payment, and who to ask.
+ */
+function OrderDetails({ view }: { view: OrderView }) {
+  const hold = dollars(view.holdCents);
+  const links = view.refLinks ?? [];
+  const photos = view.photos ?? 0;
+  const cards = view.summary.filter((c) => c.text.trim());
+  const ps = view.paymentState;
+  return (
+    <>
+      {(view.stage === 'submitted' || view.stage === 'brief') && (
+        <Part title="What happens next">
+          <ol className="nw-order__steps">
+            <li>{view.stage === 'submitted' ? `We write your brief: a plan of your app, ${dueBy(view.createdAt)}.` : 'We write your brief: a plan of your app. Done.'}</li>
+            <li>You read it here. Approve, and we charge the {hold} we're holding; decline, and the hold is released and you keep the brief.</li>
+            <li>We build it, you test it with your plan's rounds of changes, and you get your app and its code.</li>
+          </ol>
+        </Part>
+      )}
+      {(cards.length > 0 || links.length > 0 || photos > 0) && (
+        <Part title="What you asked for">
+          {cards.map((c) => (
+            <Card key={c.key} className="nw-order__ask">
+              <p className="nw-sm nw-order__ask-title">{c.title}</p>
+              <p className="nw-body">{c.text}</p>
+            </Card>
+          ))}
+          {photos > 0 && <p className="nw-sm">{photos === 1 ? '1 photo' : `${photos} photos`}</p>}
+          {links.length > 0 && (
+            <ul className="nw-order__links">
+              {links.map((l) => (
+                <li key={l.url}><a href={l.url} target="_blank" rel="noopener noreferrer">{linkName(l)}<span className="nw-sr"> (opens in a new tab)</span></a></li>
+              ))}
+            </ul>
+          )}
+        </Part>
+      )}
+      <Part title="Your plan and payment">
+        <p className="nw-body"><b>{PLAN_NAME[view.plan] ?? view.plan}</b> — {PLAN_LINE[view.plan] ?? ''}</p>
+        <p className="nw-sm">{dollars(view.feeCents)} paid, credited to your total.</p>
+        {view.stage === 'submitted' && (ps === 'held' || ps === 'capturing') && (
+          <p className="nw-sm">{hold} held on your card, not charged until you approve.</p>
+        )}
+      </Part>
+      <Part title="Questions?">
+        <p className="nw-body">Email <a href={`mailto:${TEAM_EMAIL}`}>{TEAM_EMAIL}</a>, or reply to any email from us.</p>
+      </Part>
+    </>
   );
 }

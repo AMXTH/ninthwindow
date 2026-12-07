@@ -201,6 +201,10 @@ export type OrderView = {
   /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
   confirmable?: boolean;
   briefUrl?: string;
+  /** The links the client added (https only). Missing on an older server: treated as none. */
+  refLinks?: { url: string; note: string }[];
+  /** How many photos the client added. */
+  photos?: number;
 };
 export type OrderAction = { stage: Stage; paymentState: PaymentState | null };
 

@@ -1,6 +1,7 @@
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
+import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
 
 /** The stored summary's cards, field by field (never answersHash or anything else stored beside them). */
 function cards(summary: unknown) {
@@ -11,6 +12,25 @@ function cards(summary: unknown) {
     note: typeof c.note === 'string' ? c.note : '',
   }));
 }
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The client's link references (answers.ref_links): https links only, as the URL parser stores them, at most 10. */
+function refLinks(answers: unknown): RefLink[] {
+  const list = isObj(answers) && Array.isArray(answers.ref_links) ? answers.ref_links : [];
+  const out: RefLink[] = [];
+  for (const l of list) {
+    if (out.length >= MAX_REF_LINKS) break;
+    if (!isObj(l) || typeof l.url !== 'string') continue;
+    const url = normaliseRefUrl(l.url);
+    if (url) out.push({ url, note: typeof l.note === 'string' ? l.note.slice(0, MAX_REF_NOTE) : '' });
+  }
+  return out;
+}
+
+/** How many photos the order has (never their storage paths). */
+const photoCount = (uploads: unknown) =>
+  Array.isArray(uploads) ? uploads.filter((u) => isObj(u) && typeof u.path === 'string').length : 0;
 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
@@ -26,6 +46,9 @@ export function makeHandler(deps: Deps) {
       summary: cards(o.summary),
       // a failed hold the client can finish with Confirm your card (hold-confirm needs the intent); never the id itself
       confirmable: o.hold_intent != null,
+      // what the client asked for, beside the summary: their links and how many photos they added
+      refLinks: refLinks(o.answers),
+      photos: photoCount(o.uploads),
     };
     if (o.brief_path) {
       // a storage hiccup must not hide the order: the page shows it without the download link

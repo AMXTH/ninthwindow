@@ -55,7 +55,7 @@ test('submitted: the brief is being written, due 72 hours after the order', asyn
   // never the email or the token on the page, and the token is never stored
   const text = await page.locator('body').innerText();
   expect(text).not.toContain(ORDER_TOKEN);
-  expect(text).not.toContain('@');
+  expect(text.replaceAll('team@ninthwindow.app', '')).not.toContain('@');
   const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
   expect(stored).not.toContain(ORDER_TOKEN);
 });
@@ -381,3 +381,50 @@ for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+const section = (page: Page, name: string) => page.getByRole('region', { name });
+
+test('submitted: what happens next, what you asked for, plan and payment, and who to ask', async ({ page }) => {
+  await openOrder(page, () => ({
+    ...VIEW, stage: 'submitted', briefUrl: undefined, photos: 2,
+    refLinks: [{ url: 'https://dribbble.com/shots/1', note: 'this look' }, { url: 'https://example.com/app', note: '' }],
+  }));
+  const steps = section(page, 'What happens next');
+  await expect(steps.getByRole('listitem')).toHaveCount(3);
+  await expect(steps.getByRole('listitem').nth(0)).toContainText('at the latest by Wednesday, Dec 9');
+  await expect(steps.getByRole('listitem').nth(1)).toContainText("Approve, and we charge the $84 we're holding");
+
+  const asked = section(page, 'What you asked for');
+  await expect(asked).toContainText("What it's for");
+  await expect(asked).toContainText('A plant-care tracker');
+  await expect(asked).toContainText('2 photos');
+  const look = asked.getByRole('link', { name: /this look/ });
+  await expect(look).toHaveAttribute('href', 'https://dribbble.com/shots/1');
+  await expect(look).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(asked.getByRole('link', { name: /example\.com\/app/ })).toBeVisible();
+
+  const money = section(page, 'Your plan and payment');
+  await expect(money).toContainText('2 weeks');
+  await expect(money).toContainText('Up to 14 rounds of changes over 2 weeks.');
+  await expect(money).toContainText('$15 paid');
+  await expect(money).toContainText('$84 held on your card, not charged until you approve');
+
+  const ask = section(page, 'Questions?');
+  await expect(ask.getByRole('link', { name: 'team@ninthwindow.app' })).toHaveAttribute('href', 'mailto:team@ninthwindow.app');
+  await expect(ask).toContainText('or reply to any email from us.');
+});
+
+test('building: no next steps; an order with nothing to show has no request section', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'building', paymentState: 'captured', summary: [], refLinks: [], photos: 0, briefUrl: undefined }));
+  await expect(h1(page)).toHaveText('Your app is in the works');
+  await expect(section(page, 'What happens next')).toHaveCount(0);
+  await expect(section(page, 'What you asked for')).toHaveCount(0);
+  await expect(section(page, 'Your plan and payment')).toBeVisible();
+  await expect(section(page, 'Questions?')).toBeVisible();
+});
+
+test('1 photo reads as "1 photo"; an old order view without the new fields still opens', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'submitted', briefUrl: undefined, photos: 1 }));
+  await expect(section(page, 'What you asked for')).toContainText('1 photo');
+  await expect(section(page, 'What you asked for')).not.toContainText('1 photos');
+});

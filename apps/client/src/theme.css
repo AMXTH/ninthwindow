@@ -329,7 +329,7 @@ textarea.nw-answer__text { resize: vertical; }
   background: radial-gradient(120% 80% at 50% 35%, #fbfbfc, var(--bg, #eef0f2) 70%); animation: nw-fade .2s ease-out; }
 .nw-intro__cube { perspective: 600px; }
 .nw-intro__cube svg { animation: nw-spin-in .6s cubic-bezier(.2, .8, .3, 1.2) both; }
-.nw-intro__title { font-family: Urbanist, system-ui, sans-serif; font-size: 30px; line-height: 1.1; margin: 6px 0 0;
+.nw-intro__title { font-size: 30px; line-height: 1.1; margin: 6px 0 0;
   animation: nw-rise .4s .25s ease-out both; }
 .nw-intro__text { max-width: 300px; margin: 0; animation: nw-rise .4s .4s ease-out both; }
 .nw-intro__go { width: 100%; max-width: 330px; margin-top: 18px; animation: nw-rise .4s .55s ease-out both; }
@@ -468,6 +468,13 @@ textarea.nw-answer__text { resize: vertical; }
 
 /* ---------- order page ---------- */
 .nw-order { gap: 12px; }
+.nw-order__part { display: grid; gap: 8px; margin-top: 10px; }
+.nw-order__h2 { font-size: 17px; margin: 0; }
+.nw-order__steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; line-height: 1.5; }
+.nw-order__ask { padding: 12px 14px; display: grid; gap: 2px; }
+.nw-order__ask-title { font-weight: 600; color: var(--ink); }
+.nw-order__links { margin: 0; padding-left: 18px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.nw-order__part a { color: var(--ink); text-decoration-color: var(--acc); text-underline-offset: 3px; }
 .nw-belt[data-quiet] .nw-led--on { background: radial-gradient(#6b6f77, #3b3e44); box-shadow: inset 0 1px 1px rgba(255, 255, 255, .2); }
 .nw-belt[data-quiet] .nw-belt__now { animation: none; }
 .nw-belt[data-quiet] .nw-belt__wire:not(.nw-belt__wire--on) {

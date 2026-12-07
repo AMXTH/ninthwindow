@@ -3,7 +3,7 @@ import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
 
-const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable'];
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -16,7 +16,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
-    confirmable: true,
+    confirmable: true, refLinks: [], photos: 0,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
@@ -77,4 +77,30 @@ Deno.test('order-view: confirmable says whether a failed hold has an intent the 
   const body = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
   assertEquals([body.paymentState, body.confirmable], ['hold_failed', false]);
   assert(!JSON.stringify(body).includes('pi_'));
+});
+
+Deno.test('order-view returns the client\'s links and a photo count, never the photo paths', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, {
+    answers: { purpose: 'x', ref_links: [{ url: 'https://dribbble.com/shots/1', note: 'this look' }, { url: 'https://x.co/', note: '' }] },
+    uploads: [{ path: 'orders/a/0.jpg' }, { path: 'orders/a/1.jpg' }, { nope: 1 }],
+  });
+  const body = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals(body.refLinks, [{ url: 'https://dribbble.com/shots/1', note: 'this look' }, { url: 'https://x.co/', note: '' }]);
+  assertEquals(body.photos, 2);
+  assert(!JSON.stringify(body).includes('orders/a/'), 'no storage paths');
+  assert(o.id);
+});
+
+Deno.test('order-view drops links that are not https, malformed, or past the 10th', async () => {
+  const s = setupOrder();
+  const many = Array.from({ length: 12 }, (_, i) => ({ url: `https://site${i}.com/`, note: '' }));
+  await seedOrder(s.db, {
+    answers: { ref_links: [{ url: 'javascript:alert(1)', note: '' }, { url: 'http://x.com/', note: '' }, { url: 7 }, 'junk',
+      { url: 'https://ok.com/', note: 5 }, ...many] },
+  });
+  const body = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals(body.refLinks.length, 10);
+  assertEquals(body.refLinks[0], { url: 'https://ok.com/', note: '' });
+  assert(body.refLinks.every((l: { url: string }) => l.url.startsWith('https://')));
 });
