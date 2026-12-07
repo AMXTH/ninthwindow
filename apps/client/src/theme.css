@@ -259,6 +259,7 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sheet__keys { gap: 10px; padding-top: 4px; }
 .nw-sheet__keys .nw-pill:first-child { padding: 0 18px; }
 @keyframes nw-fade { from { opacity: 0; } }
+.nw-bye__keys { display: grid; gap: 10px; }
 @keyframes nw-rise { from { transform: translateY(40px); opacity: 0; } }
 
 /* ---------- references ---------- */
