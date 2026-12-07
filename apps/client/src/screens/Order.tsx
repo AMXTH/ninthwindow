@@ -25,8 +25,9 @@ const isBuilding = (stage: string) => stage !== 'submitted' && stage !== 'brief'
 
 function dueBy(createdAt: string | null): string {
   const t = createdAt ? Date.parse(createdAt) : NaN;
-  if (Number.isNaN(t)) return 'within 72 hours';
-  return `by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
+  // the promise is the latest time, not the usual one (owner: under-promise, over-deliver)
+  if (Number.isNaN(t)) return 'in up to 72 hours';
+  return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
 }
 const weekday = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { weekday: 'short' }) : '—');
 const fullDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');

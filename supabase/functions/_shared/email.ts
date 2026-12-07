@@ -18,7 +18,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   }),
   order_received: (v) => ({
     subject: `We have your order${v.number ? ` #${v.number}` : ''}`,
-    lines: [`Thank you${v.name ? `, ${v.name}` : ''}. Your brief will be ready within 72 hours.`],
+    lines: [`Thank you${v.name ? `, ${v.name}` : ''}. Your brief will be ready in up to 72 hours, often sooner.`],
     cta: { label: 'View your order', urlVar: 'link' },
   }),
   order_moved: (v) => ({

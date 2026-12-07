@@ -311,7 +311,7 @@ textarea.nw-answer__text { resize: vertical; }
 }
 
 /* ---------- plan dial: a knurled rubber knob in a recessed collar, three detents, its scale lit in mint ---------- */
-.nw-dial { position: relative; height: 210px; margin: 0 auto; width: 100%; max-width: 330px; }
+.nw-dial { position: relative; height: 210px; margin: 0 auto; width: 100%; max-width: 330px; user-select: none; -webkit-user-select: none; }
 /* the knob's centre: 50% across, 130px down */
 .nw-dial__scale { position: absolute; left: 50%; top: 30px; width: 200px; height: 200px; margin-left: -100px; overflow: visible; pointer-events: none; }
 .nw-dial__tick { stroke: #c9cdd3; stroke-width: 2; stroke-linecap: round; }
@@ -401,7 +401,7 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-sumfoot__line { display: flex; justify-content: center; align-items: center; margin-top: -4px; white-space: pre; }
 
 /* ---------- plan ---------- */
-.nw-plan__line { text-align: center; margin: 0; }
+.nw-plan__line { text-align: center; margin: 0; font-weight: 600; }
 .nw-plan__round { text-align: center; margin: 0; color: var(--ink-2); }
 .nw-plan { gap: 14px; }
 .nw-plan__device { display: grid; gap: 12px; }

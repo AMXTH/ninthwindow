@@ -47,7 +47,7 @@ async function hold(page: Page, name = 'Hold to approve') {
 test('submitted: the brief is being written, due 72 hours after the order', async ({ page }) => {
   const mock = await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'held', briefUrl: undefined }));
   await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
-  await expect(page.getByText('Your brief is being written — by Wednesday, Dec 9')).toBeVisible();
+  await expect(page.getByText('Your brief is being written — at the latest by Wednesday, Dec 9')).toBeVisible();
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Submitted, step 1 of 5');
   await expect(approveKey(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);

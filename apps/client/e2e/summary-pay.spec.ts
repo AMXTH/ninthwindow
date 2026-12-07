@@ -253,7 +253,7 @@ test('Plan: the dial shows live prices; Continue sends checkout with the plan, e
   await page.keyboard.press('ArrowRight');
   await expect(dial).toHaveAttribute('aria-valuenow', '1');
   await expect(page.getByTestId('plan-total')).toHaveText('$99');
-  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief within 72 hours')).toBeVisible();
+  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief in up to 72 hours')).toBeVisible();
 
   await page.getByLabel('First name').fill('Ann');
   await page.getByLabel('Email').fill('ann@example.com');
@@ -279,8 +279,31 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await dial.focus();
   await page.keyboard.press('End');
   await expect(page.getByTestId('plan-total')).toHaveText('$199');
-  await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $180 · Brief within 72 hours')).toBeVisible();
+  await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $180 · Brief in up to 72 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
+});
+
+test.describe('desktop mouse', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });
+  test('Plan: the dial turns with the mouse both ways, drag after drag (no native drag or text selection takes over)', async ({ page }) => {
+    await atPlan(page);
+    const knob = page.getByRole('slider', { name: 'Plan' });
+    const b = (await knob.boundingBox())!;
+    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+    const drag = async (fromDx: number, toDx: number) => {
+      await page.mouse.move(cx + fromDx, cy - 30);
+      await page.mouse.down();
+      await page.mouse.move(cx + toDx, cy - 30, { steps: 10 });
+      await page.mouse.up();
+    };
+    for (let round = 0; round < 3; round++) {
+      await drag(0, -60);
+      await expect(knob).toHaveAttribute('aria-valuetext', 'Starter');
+      await drag(-40, 60);
+      await expect(knob).toHaveAttribute('aria-valuetext', '30 days');
+    }
+    expect(await page.evaluate(() => String(getSelection()))).toBe('');
+  });
 });
 
 test('Plan: each plan explains itself in one line, also while prices load', async ({ page }) => {
@@ -301,6 +324,8 @@ test('Plan: each plan explains itself in one line, also while prices load', asyn
   await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toHaveCount(0);
   await page.keyboard.press('End');
   await expect(page.getByText('Changes any day for 30 days, up to 3 rounds a day.')).toBeVisible();
+  // the owner asked for the plan line in a slightly bolder weight
+  expect(Number(await page.getByText('Changes any day for 30 days, up to 3 rounds a day.').evaluate((e) => getComputedStyle(e).fontWeight))).toBeGreaterThanOrEqual(600);
   await expect(page.getByText('A round is one list of fixes and tweaks you send from your app. Changes refine the app in your brief, not a new idea.')).toHaveCount(1);
 });
 

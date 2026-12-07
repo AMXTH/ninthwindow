@@ -72,6 +72,9 @@ export function PlanDial({ value, onChange, label = 'Plan' }: Props) {
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || drag.current !== null) return;
+    // a mouse press would also start the browser's text selection or drag-and-drop, which cancels this pointer
+    // mid-turn (pointercancel): the dial is ours to drag. Touch already has touch-action: none.
+    if (e.pointerType === 'mouse') e.preventDefault();
     drag.current = e.pointerId;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic or already gone */ }
     e.currentTarget.focus({ preventScroll: true });
@@ -121,6 +124,7 @@ export function PlanDial({ value, onChange, label = 'Plan' }: Props) {
         onPointerUp={end}
         onPointerCancel={end}
         onLostPointerCapture={end}
+        onDragStart={(e) => e.preventDefault()}
       >
         <span className="nw-dial__cap" style={{ transform: `rotate(${angleOf(i)}deg)` }}>
           <span className="nw-dial__knurl" />

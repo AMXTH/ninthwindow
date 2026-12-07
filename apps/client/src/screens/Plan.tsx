@@ -155,7 +155,7 @@ export function Plan() {
           <p className="nw-sm nw-plan__breakdown">
             {/* each clause stays on one line */}
             <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
-            {' · '}<span>Brief within {BRIEF_HOURS} hours</span>
+            {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
           </p>
         )}
         <p className="nw-sm nw-plan__round">{ROUND_LINE}</p>
