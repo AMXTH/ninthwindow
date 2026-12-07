@@ -7,6 +7,8 @@ import { syncWhenOnline } from './sync.ts';
 import { isFresh } from './flow.ts';
 import { Wordmark } from './ui/Wordmark.tsx';
 import { Cube } from './ui/Cube.tsx';
+import { PearlHero } from './ui/PearlHero.tsx';
+import { stepOf } from './flow.ts';
 import { Home } from './screens/Home.tsx';
 import { Question } from './screens/Question.tsx';
 import { References } from './screens/References.tsx';
@@ -39,6 +41,8 @@ export function App() {
   const setSource = useFlow((s) => s.setSource);
   const href = hrefOf(route);
   const first = useRef(true);
+  const answers = useFlow((s) => s.answers);
+  const heroStep = route.name === 'q' ? stepOf(route.id, answers).step : route.name === 'refs' ? stepOf('refs', answers).step : null;
 
   // Unknown or invalid links become #home in the URL bar too (replace: Back does not return to them).
   useEffect(() => {
@@ -72,6 +76,7 @@ export function App() {
           <Cube variant="line" size={28} /><Wordmark />
         </a>
       </header>
+      {heroStep !== null && <PearlHero step={heroStep} />}
       <SyncBanner />
       <main className="nw-screen">
         <Screen route={route} />

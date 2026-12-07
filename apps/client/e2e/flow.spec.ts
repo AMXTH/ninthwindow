@@ -367,3 +367,24 @@ test('the remove key explains itself on a tap', async ({ page }) => {
   await expect(page.getByText('Hold to remove')).toBeVisible();
   await expect(page.getByText('example.com', { exact: true })).toBeVisible();
 });
+
+test('the pearl cube sits above the step bar on questions, not on Home, and hops forward on Next', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await expect(page.locator('.nw-hero')).toHaveCount(0);
+  await page.goto('/#q-purpose');
+  await expect(page.locator('.nw-hero svg')).toBeVisible();
+  await page.getByRole('textbox').fill('Something');
+  await next(page).click();
+  await expect(h1(page)).toHaveText('Who will use it?');
+  await expect(page.locator('.nw-hero')).toHaveClass(/nw-hero--fwd/);
+  await back(page).click();
+  await expect(page.locator('.nw-hero')).toHaveClass(/nw-hero--back/);
+});
+
+test('Paid shows the pearl cube, not the old stamp', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/#paid');
+  await expect(page.locator('.nw-paid__stamp')).toHaveCount(0);
+  await expect(page.locator('.nw-paid__cube svg')).toBeVisible();
+});

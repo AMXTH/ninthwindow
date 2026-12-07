@@ -7,6 +7,7 @@ import { Card } from '../ui/Card.tsx';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Belt } from '../ui/Belt.tsx';
+import { Cube } from '../ui/Cube.tsx';
 
 /** How often to ask for the order link, and for how long, before pointing at the inbox. */
 const POLL_MS = 2000;
@@ -100,7 +101,7 @@ export function Paid({ sessionId: fromRoute }: { sessionId?: string }) {
 
   return (
     <section className="nw-screen nw-paid">
-      <div className="nw-paid__stamp" aria-hidden="true"><span className="nw-led nw-led--on" /></div>
+      <div className="nw-paid__cube" aria-hidden="true"><Cube variant="pearl" size={150} /></div>
       <div className="nw-question__head">
         <h1 tabIndex={-1}>{firstName ? `Thank you, ${firstName}.` : 'Thank you.'}</h1>
         <p className="nw-body">Your order link is in your inbox.</p>

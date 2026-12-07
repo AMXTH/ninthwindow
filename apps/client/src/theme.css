@@ -304,6 +304,25 @@ textarea.nw-answer__text { resize: vertical; }
   box-shadow: var(--lift-dark); animation: nw-fade .15s ease-out; }
 .nw-linkform__add { justify-self: start; margin-top: 4px; }
 
+/* ---------- the pearl cube: above the questionnaire's step bar, on Paid and in the intro ---------- */
+.nw-hero { display: flex; justify-content: center; margin: 4px 0 -6px; perspective: 600px; }
+.nw-hero--fwd .nw-hero__cube { animation: nw-hop-fwd .45s cubic-bezier(.3, .7, .4, 1) both; }
+.nw-hero--back .nw-hero__cube { animation: nw-hop-back .45s cubic-bezier(.3, .7, .4, 1) both; }
+@keyframes nw-hop-fwd {
+  0% { transform: translateY(0) rotateY(0); filter: none; }
+  45% { transform: translateY(-8px) rotateY(180deg); filter: drop-shadow(0 0 10px rgba(60, 207, 154, .55)); }
+  100% { transform: translateY(0) rotateY(360deg); filter: none; }
+}
+@keyframes nw-hop-back {
+  0% { transform: translateY(0) rotateY(0); filter: none; }
+  45% { transform: translateY(-8px) rotateY(-180deg); filter: drop-shadow(0 0 10px rgba(60, 207, 154, .55)); }
+  100% { transform: translateY(0) rotateY(-360deg); filter: none; }
+}
+@keyframes nw-spin-in {
+  0% { opacity: 0; transform: translateY(10px) scale(.85) rotateY(-270deg); }
+  100% { opacity: 1; transform: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; }
   /* the hold ring is the feedback for a hold, so it still fills, just without easing flourishes */
@@ -429,12 +448,8 @@ textarea.nw-answer__text { resize: vertical; }
 
 /* ---------- paid ---------- */
 .nw-paid { gap: 16px; padding-top: 4vh; }
-.nw-paid__stamp {
-  width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
-  background: radial-gradient(130% 120% at 30% 15%, #fff, #eceef1 60%, #dfe2e6);
-  box-shadow: inset 0 1.5px 0 #fff, inset 0 -3px 0 rgba(20, 21, 24, .08), var(--lift-key);
-}
-.nw-paid__stamp .nw-led { width: 16px; height: 16px; }
+.nw-paid__cube { display: flex; justify-content: center; perspective: 600px; }
+.nw-paid__cube svg { animation: nw-spin-in .5s cubic-bezier(.2, .8, .3, 1.2) both; }
 .nw-paid__card { padding: 18px 16px; }
 .nw-paid__card .nw-row { gap: 12px; }
 .nw-paid__inbox { display: grid; gap: 12px; justify-items: start; }
