@@ -1,0 +1,55 @@
+# Handoff: where NinthWindow stands
+
+Read this first in a new session. It is the bridge between sessions. Everything else it points to is in this repo.
+
+## Done
+
+- **Plan 1 (foundation + client site)** is complete, reviewed and merged to `main` (2026-12-06).
+  - Plan: `docs/superpowers/plans/2026-12-06-plan-1-foundation-client-site.md`.
+  - Every ruling and deferral: `docs/decisions.md`. The "Deferred after final review" section is the to-do list for later plans.
+  - Owner setup guide: `docs/setup.md`.
+- **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
+
+## Source of truth for what to build
+
+- `docs/spec/design-brief.html`: the approved design brief. Its mockups are in `docs/spec/mockups/`, and screenshots in `docs/spec/shots/`.
+- `docs/spec/business-plan.html`: the business plan.
+- `docs/backlog/studio-skill-scout.md`: the Skill Scout feature for the /studio mod (Plan 3), plus the "burger joint" positioning note. Market to everyone, not only people who can't build apps. That note still needs folding into the business plan.
+
+## Owner decisions since the brief
+
+- Slogan: "Your app. Your way.", with one phrase above the other.
+- Logo: the line-drawing cube beside the joined wordmark **Ninth**Window (bold "Ninth"). It appears in the app header, and it must not be dropped from any screen that shows the wordmark.
+- Main address: `ninthwindow.app`. `ninthwindow.com` forwards to it.
+
+## Next plans
+
+- **Plan 2: the business app (owner side).**
+  - The owner logs in by invitation, not sign-up.
+  - Owner RLS policies.
+  - The Floor shows orders, stages and payment states.
+  - The owner uploads the brief (`brief_path`).
+  - Approve and decline tools for the owner.
+  - Surface `checkout_rejected`, `hold_expiring` and stuck orders.
+  - Carry-overs in `docs/decisions.md` that are tagged Plan 2:
+    - N-1 and N-2: owner alerts;
+    - M-6: drop `hold_pending`;
+    - M-8: orphaned upload files;
+    - the stale `stripe_payment_method` after hold-confirm.
+- **Plan 3:** the /studio mod, the usage meter, and Skill Scout.
+- **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor.
+
+How to start Plan 2: brainstorm it against the design brief with the owner (the chop-it-up and brainstorming skills). Then write the plan into `docs/superpowers/plans/`, then build it with subagent-driven development, as in Plan 1.
+
+## Owner setup progress (`docs/setup.md`)
+
+- [x] GoDaddy two-step sign-in (authenticator app).
+- [x] `ninthwindow.app` DNS: four A records for GitHub Pages, plus the `www` CNAME. Re-added on 2026-12-07, after a forwarding rule had replaced them; waiting for the change to spread.
+- [x] GitHub Pages source set to GitHub Actions, with custom domain `ninthwindow.app`. The DNS check was waiting on the change above.
+- [ ] GitHub Pages: DNS check green, then **Enforce HTTPS**. Optionally, verify the domain on the account.
+- [ ] `ninthwindow.com` forwards to `https://ninthwindow.app` (301, not masked). Confirm.
+- [ ] Supabase, Stripe (test mode), Resend, Turnstile and Anthropic accounts, then secrets, then first deploy: setup.md §3–9.
+- [ ] Owner test session: setup.md §10. Going live: §11.
+- Business admin, on the owner's side: the LLC registration is pending; then the EIN, the bank (Relay or Mercury suggested), and D-U-N-S.
+
+Lesson learned: at GoDaddy, turning on forwarding replaces the `A @` records, and removing the forwarding does not bring them back.
