@@ -217,3 +217,8 @@ The final whole-branch review's fix wave fixed I-1, I-2, I-3, M-1 to M-6, M-9, M
 
 - **N-1 (final re-review):** the stuck-order owner alert uses the same Resend key and sender as the emails it reports on. If the whole Resend account fails, the backstops are Stripe's own "webhook endpoint failing" emails to the owner and `ok:false` in the daily run's response. Accepted for Plan 1; Plan 2's business app will show stuck orders on screen.
 - **N-2 (final re-review):** a `hold_orphaned` event with `cancelled:false` is not yet a reason in `flag_stuck_orders`; the authorization lapses on its own after about 7 days. Add it as a third alert reason in Plan 2.
+
+## Owner requests for Plan 2 (2026-12-07)
+
+- **Token renewal reminder in the business app.** The owner's Supabase access token `github-deploy` (GitHub secret `SUPABASE_ACCESS_TOKEN`) was made on 2026-12-07 with a 90-day expiry, so it runs out around 2027-03-07. The owner wants the business app to remind them on day 85, which is 2027-03-02. Supabase does not give the app a way to read a token's expiry, so the owner types the expiry date into a setting. The Floor shows a reminder from 5 days before that date until the owner enters a new one. The reminder links to setup.md §3.6, which says how to make the token, and §8d, which says where to put it. The same setting can later hold the Dev tools GitHub token's expiry. Until Plan 2 ships, a calendar reminder covers it.
+
