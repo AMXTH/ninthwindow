@@ -14,7 +14,7 @@ export type Upload = { path: string };
  */
 export type Summary = { cards: SummaryCard[]; fallback: boolean; answersKey?: string; ticked?: string[] };
 
-export const MAX_ROUNDS = 3;
+export const MAX_ROUNDS = 10;
 
 type FlowData = {
   resumeToken: string | null;

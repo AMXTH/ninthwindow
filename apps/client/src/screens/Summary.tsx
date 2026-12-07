@@ -14,8 +14,8 @@ import { SaveSheet } from './SaveSheet.tsx';
 /** summarize's caps (supabase/functions/summarize): a card's text and a note. */
 const MAX_TEXT = 1500;
 const MAX_NOTE = 500;
-/** How long a rewritten card glows mint. */
-const FRESH_MS = 1200;
+/** How long an updated card glows mint and says "Updated ✓". */
+const FRESH_MS = 2500;
 
 /** A short fingerprint of the answers a summary was made from (not a secret: it only says whether they changed). */
 export function answersKey(a: Answers): string {
@@ -30,8 +30,8 @@ type Phase = 'loading' | 'ready' | 'offline' | 'error' | 'empty';
 const err = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 
 function rewriteError(e: ApiError): string {
-  if (e.code === 'no_rounds') return "You've used all 3 rewrites. Your notes stay with your request, so we'll still see them.";
-  if (e.code === 'too_large') return 'Those notes are too long to rewrite in one go. Shorten them, or flag fewer cards at a time.';
+  if (e.code === 'no_rounds') return "You've used all 10 card updates. Your notes stay with your request, so we'll still see them.";
+  if (e.code === 'too_large') return 'That note is too long to apply in one go. Shorten it, then try again.';
   if (isOffline(e)) return "You're offline. Your notes are saved on this phone; rewrite when you're back.";
   if (e.status === 429) return 'Too many tries just now. Wait a minute, then try again.';
   return "We couldn't rewrite that just now. Your notes are kept; please try again in a moment.";
@@ -39,8 +39,9 @@ function rewriteError(e: ApiError): string {
 
 /**
  * "Here's your app, in brief": the AI summary of the answers as cards. ✓ marks a card right, ✎ flags it and opens a
- * note; **Rewrite flagged** sends the flagged cards and notes back (3 rounds). When the summary could not be made
- * automatically (`fallback`), the cards hold the client's own words and can be edited directly.
+ * note; **Update this card** rewrites that card at once (10 card updates per draft, one at a time). A note is never
+ * dropped without the client saying so. When the summary could not be made automatically (`fallback`), the cards
+ * hold the client's own words and can be edited directly.
  */
 export function Summary() {
   const answers = useFlow((s) => s.answers);
@@ -50,13 +51,19 @@ export function Summary() {
   const current = summary && summary.answersKey === key && summary.cards.length > 0;
   const [phase, setPhase] = useState<Phase>(current ? 'ready' : 'loading');
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
+  /** The card being updated, if any (one at a time). */
+  const [updating, setUpdating] = useState<string | null>(null);
   /** True while a rewrite runs: summary saves wait (one save follows the merge), so none can land between the
    * rewrite's save and its answer, or after it with stale cards. */
   const rewriting = useRef(false);
   /** A save was skipped while the rewrite ran. */
   const skipped = useRef(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  /** An update's error, shown in its card. */
+  const [msg, setMsg] = useState<{ key: string; text: string } | null>(null);
+  /** The card asking "Drop your note?". */
+  const [dropAsk, setDropAsk] = useState<string | null>(null);
+  /** Looks right was tapped once with a note not applied yet. */
+  const [warned, setWarned] = useState(false);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const noteRefs = useRef(new Map<string, HTMLTextAreaElement>());
@@ -112,7 +119,7 @@ export function Summary() {
   };
   const patchCard = (k: string, patch: Partial<SummaryCard>) =>
     update((s) => ({ ...s, cards: s.cards.map((c) => (c.key === k ? { ...c, ...patch } : c)) }));
-  const tick = (k: string) => update((s) => {
+  const tickNow = (k: string) => update((s) => {
     const on = !(s.ticked ?? []).includes(k);
     return {
       ...s,
@@ -121,6 +128,18 @@ export function Summary() {
       cards: on ? s.cards.map((c) => (c.key === k ? { ...c, flagged: false } : c)) : s.cards,
     };
   });
+  /** Ticking a flagged card with a note asks first: ticking takes the flag off, and the note would not be applied. */
+  const tick = (k: string) => {
+    const card = useFlow.getState().summary?.cards.find((c) => c.key === k);
+    if (card?.flagged && card.note.trim()) return setDropAsk(k);
+    tickNow(k);
+  };
+  const dropNote = (k: string) => {
+    setDropAsk(null);
+    patchCard(k, { flagged: false, note: '' });
+    tickNow(k);
+    saveCards();
+  };
   const flag = (k: string) => update((s) => {
     const card = s.cards.find((c) => c.key === k);
     const on = !card?.flagged;
@@ -133,45 +152,46 @@ export function Summary() {
   });
 
   const cards = summary?.cards ?? [];
-  const flagged = cards.filter((c) => c.flagged).length;
   const fallback = !!summary?.fallback;
+  const pendingNote = cards.some((c) => c.flagged && c.note.trim());
 
-  const rewrite = async () => {
-    if (busy || rewriting.current || !flagged || roundsLeft <= 0) return;
+  /** Rewrites card `k` from its note: saves this phone's cards first (summarize reads the stored summary), then
+   * merges only that card back. */
+  const updateCard = async (k: string) => {
+    const card = useFlow.getState().summary?.cards.find((c) => c.key === k);
+    if (updating || rewriting.current || roundsLeft <= 0 || !card?.flagged || !card.note.trim()) return;
     rewriting.current = true;
-    setBusy(true);
+    setUpdating(k);
     setMsg(null);
-    // only the cards flagged now are rewritten; anything the client changes meanwhile is kept
-    const sent = new Set((useFlow.getState().summary?.cards ?? []).filter((c) => c.flagged).map((c) => c.key));
+    setWarned(false);
     let merged = false;
+    const fail = (e: ApiError) => setMsg({ key: k, text: rewriteError(e) });
     try {
-      // summarize rewrites the STORED summary's flagged cards with their notes: store this phone's first
       const saved = await syncDraft({ summary: true });
-      if (!saved.ok) return setMsg(rewriteError(saved.error));
+      if (!saved.ok) return fail(saved.error);
       const token = useFlow.getState().resumeToken;
-      if (!token) return setMsg(rewriteError(new ApiError(0, 'network')));
+      if (!token) return fail(new ApiError(0, 'network'));
       let r;
       try {
-        r = await api.summarize(token, 'rewrite');
+        r = await api.summarize(token, 'rewrite', k);
       } catch (e) {
         const x = err(e);
         if (x.code === 'no_rounds') useFlow.getState().setRoundsLeft(0);
         if (isOffline(x)) useSync.setState({ status: 'offline' });
-        return setMsg(rewriteError(x));
+        return fail(x);
       }
       useFlow.getState().setRoundsLeft(r.roundsLeft);
-      // a fallback answer means nothing was rewritten (and no round was used): keep the cards, flags and notes
-      if (r.fallback) return setMsg(rewriteError(new ApiError(500, 'not_rewritten')));
-      const back = new Map(r.cards.map((c) => [c.key, c]));
-      const changed = [...sent].filter((k) => back.has(k) && !back.get(k)!.flagged);
-      // the server's card for each key that was sent flagged; this phone's card for every other key
-      update((s) => ({ ...s, cards: s.cards.map((c) => (sent.has(c.key) && back.has(c.key) ? back.get(c.key)! : c)) }));
-      setFresh(new Set(changed));
+      // a fallback answer means nothing was rewritten (and no update was used): keep the card, flag and note
+      if (r.fallback) return fail(new ApiError(500, 'not_rewritten'));
+      const back = r.cards.find((c) => c.key === k);
+      if (!back) return fail(new ApiError(500, 'not_rewritten'));
+      update((s) => ({ ...s, cards: s.cards.map((c) => (c.key === k ? back : c)) }));
+      if (!back.flagged) setFresh(new Set([k]));
       merged = true;
     } finally {
       rewriting.current = false;
-      setBusy(false);
-      // one save of the merged cards (flags or notes added during the rewrite go with it), or of a skipped save
+      setUpdating(null);
+      // one save of the merged cards (flags or notes added during the update go with it), or of a skipped save
       if (merged || skipped.current) void syncDraft({ summary: true });
       skipped.current = false;
     }
@@ -183,6 +203,8 @@ export function Summary() {
   };
 
   const onContinue = () => {
+    // a note not applied yet: say so once; the next tap carries on
+    if (pendingNote && !warned) return setWarned(true);
     // edits, flags and notes go with the request (the order keeps the summary)
     void syncDraft({ summary: true });
     go({ name: 'plan' });
@@ -240,21 +262,22 @@ export function Summary() {
       <ul className="nw-sumcards">
         {cards.map((c) => (
           <SummaryCardView key={c.key} card={c} ticked={ticked.has(c.key)} fresh={fresh.has(c.key)} editable={fallback}
-            onTick={() => tick(c.key)} onFlag={() => flag(c.key)} onText={(text) => patchCard(c.key, { text })}
+            onTick={() => tick(c.key)} onFlag={() => { setDropAsk(null); flag(c.key); }} onText={(text) => patchCard(c.key, { text })}
             onNote={(note) => patchCard(c.key, { note })} onBlurEdit={saveCards}
+            updating={updating === c.key} canUpdate={!updating && roundsLeft > 0} onUpdate={() => void updateCard(c.key)}
+            error={msg?.key === c.key ? msg.text : null} asking={dropAsk === c.key}
+            onKeep={() => setDropAsk(null)} onDrop={() => dropNote(c.key)}
             noteRef={(el) => { if (el) noteRefs.current.set(c.key, el); else noteRefs.current.delete(c.key); }} />
         ))}
       </ul>
 
-      {msg && <p className="nw-error" role="alert">{msg}</p>}
-
       <div className="nw-foot nw-sumfoot">
-        <Pill wide disabled={busy || flagged === 0 || roundsLeft <= 0} onPress={() => void rewrite()} aria-busy={busy || undefined}>
-          {busy ? 'Rewriting…' : `Rewrite flagged · ${flagged}`}
-        </Pill>
-        <Pill tone="dark" wide disabled={busy} onPress={onContinue}>Looks right <span aria-hidden="true">→</span></Pill>
+        {warned && pendingNote && (
+          <p className="nw-sm nw-sumfoot__warn" role="status">A note isn't applied yet — we'll still read it with your request.</p>
+        )}
+        <Pill tone="dark" wide disabled={!!updating} onPress={onContinue}>Looks right <span aria-hidden="true">→</span></Pill>
         <p className="nw-sm nw-sumfoot__line">
-          <span>{roundsLeft} {roundsLeft === 1 ? 'rewrite' : 'rewrites'} left</span>
+          <span>{roundsLeft} {roundsLeft === 1 ? 'card update' : 'card updates'} left</span>
           <span aria-hidden="true"> · </span>
           <button type="button" className="nw-textkey" aria-haspopup="dialog" onClick={openSave}>Save for later</button>
         </p>
@@ -275,9 +298,21 @@ type CardProps = {
   onNote: (t: string) => void;
   onBlurEdit: () => void;
   noteRef: (el: HTMLTextAreaElement | null) => void;
+  /** This card's update is running. */
+  updating: boolean;
+  /** No other update is running and updates are left. */
+  canUpdate: boolean;
+  onUpdate: () => void;
+  /** This card's update error. */
+  error: string | null;
+  /** Asking "Drop your note?" (the client ticked this card while its note was not applied). */
+  asking: boolean;
+  onKeep: () => void;
+  onDrop: () => void;
 };
 
-function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText, onNote, onBlurEdit, noteRef }: CardProps) {
+function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText, onNote, onBlurEdit, noteRef,
+  updating, canUpdate, onUpdate, error, asking, onKeep, onDrop }: CardProps) {
   const titleId = useId();
   return (
     <li>
@@ -299,9 +334,28 @@ function SummaryCardView({ card, ticked, fresh, editable, onTick, onFlag, onText
           </div>
         </div>
         {card.flagged && (
-          <textarea ref={noteRef} className="nw-field nw-sumcard__note" aria-label={`Note for ${card.title}`}
-            placeholder="What should change?" value={card.note} maxLength={MAX_NOTE}
-            onChange={(e) => onNote(e.target.value)} onBlur={onBlurEdit} />
+          <>
+            <textarea ref={noteRef} className="nw-field nw-sumcard__note" aria-label={`Note for ${card.title}`}
+              placeholder="What should change?" value={card.note} maxLength={MAX_NOTE} readOnly={updating}
+              onChange={(e) => onNote(e.target.value)} onBlur={onBlurEdit} />
+            {!editable && (
+              <Pill wide className="nw-sumcard__update" label={`Update ${card.title}`} aria-busy={updating || undefined}
+                disabled={updating || !canUpdate || !card.note.trim()} onPress={onUpdate}>
+                {updating ? 'Updating…' : 'Update this card'}
+              </Pill>
+            )}
+          </>
+        )}
+        {fresh && <p className="nw-sm nw-sumcard__done" role="status">Updated ✓</p>}
+        {error && <p className="nw-error" role="alert">{error}</p>}
+        {asking && (
+          <div className="nw-sumcard__ask" role="group" aria-label="Drop your note?">
+            <p className="nw-body">Drop your note?</p>
+            <div className="nw-row">
+              <Key className="nw-pill" act="click" onPress={onKeep}>Keep editing</Key>
+              <Key className="nw-pill" act="click" onPress={onDrop}>Drop it</Key>
+            </div>
+          </div>
         )}
       </Card>
     </li>

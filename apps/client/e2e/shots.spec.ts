@@ -71,7 +71,7 @@ const ANSWERS = { purpose: 'A plant tracker', main_screen: 'A shelf of plants', 
 
 test('Summary with one card flagged and a note', async ({ page }) => {
   const mock = await mockBackend(page);
-  mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 2, fallback: false } }));
+  mock.on('summarize', () => ({ json: { cards: CARDS, roundsLeft: 9, fallback: false } }));
   await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS });
   await page.goto('/#summary');
   await page.getByRole('button', { name: "Mark What it's for as right" }).click();
