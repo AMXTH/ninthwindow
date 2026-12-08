@@ -21,10 +21,6 @@ import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
  *              so the run stays well inside pg_net's 60 s timeout.
  *   expire     drafts expired over 4 days ago (0010: past Stripe's 3-day webhook retries) and not referenced by an order:
  *              their drafts/<id>/ uploads, then the row.
- *   orphanUploads  drafts/<id>/ folders in the uploads bucket that have no draft row (and no order made from the draft)
- *              and whose newest object is over a day old: the objects are removed. Counts only, at most 200 folders a run.
- *   orphanBriefs   objects in the briefs bucket over a day old that no briefs row points at (a send that threw after
- *              the upload): removed. Counts only, at most 200 a run.
  *   holds      hold_expiring event for held orders whose hold ends within 24 h (at most one per order per UTC day).
  *   keepalive  select 1, so the free project never pauses.
  *   rateHits   rate_hits windows older than 1 day.
@@ -32,6 +28,12 @@ import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
  *   stuck      orders still in fee_paid (no hold) an hour after payment, or whose order email has not gone out
  *              (migration 0010, at most once per order, reason and UTC day): the events only. The hourly job raises the
  *              owner alerts from them.
+ *   orphanUploads  drafts/<id>/ folders in the uploads bucket that have no draft row (and no order made from the draft)
+ *              and whose newest object is over a day old: the objects are removed. Counts only, at most 200 folders a run.
+ *   orphanBriefs   objects in the briefs bucket over a day old that no briefs row (nor orders.brief_path) points at (a
+ *              send that threw after the upload): removed. Counts only, at most 200 a run.
+ *   The two sweeps are housekeeping, so they run last and stop 45 s after the run started (inside pg_net's 60 s): what
+ *   they did not reach, or what is past the 200 a run, is counted as `deferred` and waits for tomorrow.
  */
 const MAX_REMINDERS = 50;
 const SEND_GAP_MS = 600;
@@ -98,12 +100,21 @@ async function expire(deps: Deps) {
 
 const ORPHAN_AGE_MS = 24 * 3_600_000;
 const MAX_ORPHANS = 200;
+/** The sweeps stop this long after the run started (deps.now), inside pg_net's 60 s. */
+const BUDGET_MS = 45_000;
 
-async function orphanUploads(deps: Deps) {
-  const c = { folders: 0, objects: 0, failed: 0 };
+/** When the run started, for the sweeps' time budget. */
+interface Run { started: number }
+const overBudget = (deps: Deps, run: Run) => deps.now().getTime() - run.started >= BUDGET_MS;
+
+async function orphanUploads(deps: Deps, _sleep: Sleep, run: Run) {
+  const c = { folders: 0, objects: 0, failed: 0, deferred: 0 };
   const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
   for (const f of await deps.db.listDraftFolders()) {
-    if (c.folders >= MAX_ORPHANS) break;
+    if (c.folders >= MAX_ORPHANS || overBudget(deps, run)) {
+      c.deferred++; // not looked at: tomorrow's run does
+      continue;
+    }
     try {
       if (new Date(f.newest).getTime() >= cutoff || await deps.db.draftExists(f.draftId)) continue;
       c.objects += await deps.db.removeDraftObjects(f.draftId);
@@ -116,11 +127,14 @@ async function orphanUploads(deps: Deps) {
   return c;
 }
 
-async function orphanBriefs(deps: Deps) {
-  const c = { removed: 0, failed: 0 };
+async function orphanBriefs(deps: Deps, _sleep: Sleep, run: Run) {
+  const c = { removed: 0, failed: 0, deferred: 0 };
   const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
   for (const o of await deps.db.listBriefObjects()) {
-    if (c.removed >= MAX_ORPHANS) break;
+    if (c.removed >= MAX_ORPHANS || overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
     try {
       if (new Date(o.created).getTime() >= cutoff || await deps.db.briefPathReferenced(o.path)) continue;
       await deps.db.deleteBriefObject(o.path);
@@ -177,16 +191,17 @@ async function stuck(deps: Deps) {
   return { flagged: (await deps.db.flagStuckOrders()).length };
 }
 
-const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [
+const STEPS: [string, (deps: Deps, sleep: Sleep, run: Run) => Promise<Record<string, unknown>>][] = [
   ['reminders', reminders],
   ['expire', expire],
-  ['orphanUploads', orphanUploads],
-  ['orphanBriefs', orphanBriefs],
   ['holds', async (deps) => ({ flagged: await deps.db.flagExpiringHolds() })],
   ['keepalive', async (deps) => (await deps.db.ping(), { ok: true })],
   ['rateHits', async (deps) => ({ deleted: await deps.db.purgeRateHits() })],
   ['capturing', capturing],
   ['stuck', stuck],
+  // housekeeping last, under the time budget: the steps above must never wait on a large storage sweep
+  ['orphanUploads', orphanUploads],
+  ['orphanBriefs', orphanBriefs],
 ];
 
 /** `sleep` is injectable so tests do not wait for the send pacing. */
@@ -196,12 +211,13 @@ export function makeHandler(deps: Deps, sleep: Sleep = realSleep) {
     if (!(await secretMatches(req.headers.get('x-cron-secret'), deps.env('DAILY_CRON_SECRET')))) {
       return json({ error: 'unauthorized' }, 401);
     }
+    const run: Run = { started: deps.now().getTime() };
     const steps: Record<string, unknown> = {};
     let ok = true;
     let threw = false;
     for (const [name, step] of STEPS) {
       try {
-        const r = await step(deps, sleep);
+        const r = await step(deps, sleep, run);
         steps[name] = r;
         if (typeof r.failed === 'number' && r.failed > 0) ok = false;
       } catch (e) {

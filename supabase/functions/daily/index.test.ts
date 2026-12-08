@@ -359,16 +359,16 @@ Deno.test('orphanUploads removes a drafts/ folder with no draft row once its new
   put('orders/o1/0.jpg', 9 * DAY); // not a drafts/ object
   const r = await run(s);
   assertEquals(r.status, 200);
-  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 2, failed: 0 });
+  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 2, failed: 0, deferred: 0 });
   assertEquals([...s.db.objects].sort(), [
     `drafts/${live}/0.jpg`, `drafts/${ordered}/0.jpg`, `drafts/${fresh}/0.jpg`, `drafts/${mixed}/0.jpg`, `drafts/${mixed}/1.jpg`, 'orders/o1/0.jpg',
   ].sort());
   assert(!r.text.includes(orphan), 'counts only');
   const again = await run(s);
-  assertEquals(again.body.steps.orphanUploads, { folders: 0, objects: 0, failed: 0 });
+  assertEquals(again.body.steps.orphanUploads, { folders: 0, objects: 0, failed: 0, deferred: 0 });
 });
 
-Deno.test('orphanUploads removes at most 200 folders a run', async () => {
+Deno.test('orphanUploads removes at most 200 folders a run; the rest are deferred to tomorrow', async () => {
   const s = setup();
   for (let i = 0; i < 205; i++) {
     const p = `drafts/${crypto.randomUUID()}/0.jpg`;
@@ -376,7 +376,7 @@ Deno.test('orphanUploads removes at most 200 folders a run', async () => {
     s.db.objectTimes.set(p, agoD(3 * DAY));
   }
   const r = await run(s);
-  assertEquals(r.body.steps.orphanUploads, { folders: 200, objects: 200, failed: 0 });
+  assertEquals(r.body.steps.orphanUploads, { folders: 200, objects: 200, failed: 0, deferred: 5 });
   assertEquals(s.db.objects.size, 5);
 });
 
@@ -395,13 +395,13 @@ Deno.test('orphanBriefs removes a briefs/ object over a day old that no briefs r
   put(young, H); // an upload that is still being sent
   s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: null, pdf_path: kept, counted: false, created_at: agoD(5 * DAY) });
   const r = await run(s);
-  assertEquals(r.body.steps.orphanBriefs, { removed: 1, failed: 0 });
+  assertEquals(r.body.steps.orphanBriefs, { removed: 1, failed: 0, deferred: 0 });
   assertEquals([...s.db.briefObjects.keys()].sort(), [kept, young, legacy].sort());
   assert(!r.text.includes(o.id), 'counts only');
 
   for (let i = 0; i < 203; i++) put(`${o.id}/v9-${crypto.randomUUID()}.pdf`, 3 * DAY);
   const big = await run(s);
-  assertEquals(big.body.steps.orphanBriefs, { removed: 200, failed: 0 });
+  assertEquals(big.body.steps.orphanBriefs, { removed: 200, failed: 0, deferred: 3 });
   assertEquals(s.db.briefObjects.size, 3 + 3);
 });
 
@@ -416,7 +416,45 @@ Deno.test('orphanUploads and orphanBriefs: a storage failure on one folder is co
   const real = s.db.removeDraftObjects.bind(s.db);
   s.db.removeDraftObjects = (id) => id === a ? Promise.reject(new Error('storage_error')) : real(id);
   const r = await run(s);
-  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 1, failed: 1 });
+  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 1, failed: 1, deferred: 0 });
   assertEquals(r.body.ok, false);
   assert(r.logs.includes('orphan_uploads_failed'));
+});
+
+Deno.test('the orphan sweeps run last, after holds, capturing and stuck', async () => {
+  const r = await run(setup());
+  assertEquals(Object.keys(r.body.steps), ['reminders', 'expire', 'holds', 'keepalive', 'rateHits', 'capturing', 'stuck', 'orphanUploads', 'orphanBriefs']);
+});
+
+Deno.test('the orphan sweeps stop at the 45 s budget: the rest are deferred (counts only) and left for tomorrow', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, {});
+  for (let i = 0; i < 3; i++) {
+    const p = `drafts/${crypto.randomUUID()}/0.jpg`;
+    s.db.objects.add(p);
+    s.db.objectTimes.set(p, agoD(3 * DAY));
+    const b = `${o.id}/v9-${crypto.randomUUID()}.pdf`;
+    s.db.briefObjects.set(b, new Uint8Array([1]));
+    s.db.briefObjectTimes.set(b, agoD(3 * DAY));
+  }
+  // the earlier steps took 44 s; each folder removal takes 1.5 s more
+  const real = s.db.removeDraftObjects.bind(s.db);
+  s.db.purgeRateHits = () => (s.setClock(new Date(T0.getTime() + 44_000)), Promise.resolve(0));
+  s.db.removeDraftObjects = async (id) => {
+    const n = await real(id);
+    s.setClock(new Date(s.deps.now().getTime() + 1_500));
+    return n;
+  };
+  const r = await run(s);
+  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 1, failed: 0, deferred: 2 });
+  assertEquals(r.body.steps.orphanBriefs, { removed: 0, failed: 0, deferred: 3 });
+  assertEquals(r.body.ok, true, 'deferred is not a failure');
+  assertEquals(s.db.objects.size, 2);
+  assertEquals(s.db.briefObjects.size, 3);
+  assert(!r.text.includes(o.id), 'counts only');
+  s.setClock(new Date(T0.getTime() + DAY)); // tomorrow, a fresh budget
+  s.db.purgeRateHits = () => Promise.resolve(0);
+  const next = await run(s);
+  assertEquals(next.body.steps.orphanUploads.deferred + next.body.steps.orphanBriefs.deferred, 0);
+  assertEquals([s.db.objects.size, s.db.briefObjects.size], [0, 0]);
 });
