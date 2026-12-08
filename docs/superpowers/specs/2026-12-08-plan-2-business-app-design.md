@@ -66,8 +66,9 @@ Anti-goals:
 
 - `apps/floor`, built with `NW_BASE=/floor/` into the same Pages site by the existing deploy workflow. Title and
   home-screen name **NinthWindow Floor** (short name "Floor").
-- **Icon (owner request, 2026-12-08):** the pearl cube on a **dark tile** (the ink of the client's dark pills), so it
-  stands apart from the client site's pearl cube on a light tile. Same set as the client: `icon.svg`, 192 and 512
+- **Icon (owner request, 2026-12-08):** the home-screen icon is the **3D cube in black** (the pearl cube's
+  geometry and shading, in ink instead of pearl) on a **white tile**: black on white, the counterpart of the
+  client's line cube in white on black ("balance and duality"). Same set as the client: `icon.svg`, 192 and 512
   PNGs, maskable, Apple touch icon.
 - The public site's service worker must not answer `/floor/` navigations (as for `/dev/`, `lib/site.ts`).
 - The look follows the design brief and the Floor mockup: light grey background, big rounded cards, near-black pills,
@@ -116,7 +117,7 @@ Anti-goals:
 
 Top to bottom:
 - The belt and stage, order number, first name, plan, created date.
-- **Payment:** "$10 paid · $69 held · approve by Thu 10 Dec", or the current problem in plain words.
+- **Payment:** "$15 paid · $84 held · approve by Thu 10 Dec" (amounts from the order: the brief fee and the hold), or the current problem in plain words.
 - **What they asked for:** the summary cards (with any flagged notes), photos (viewable here only, through signed
   links that expire within minutes), links with their notes.
 - **Copy for Claude:** one Markdown block with the plan, the cards, the links with notes, the photo count, and the
