@@ -49,12 +49,19 @@ export function makeHandler(deps: Deps) {
       // what the client asked for, beside the summary: their links and how many photos they added
       refLinks: refLinks(o.answers),
       photos: photoCount(o.uploads),
+      briefChanges: o.brief_changes ?? 0,
+      briefChangesMax: 3,
     };
     if (o.brief_path) {
       // a storage hiccup must not hide the order: the page shows it without the download link
       const url = await deps.db.createBriefUrl(o.brief_path).catch(() => null);
-      if (url) body.briefUrl = url;
-      else console.warn('brief_url_failed');
+      if (url) {
+        body.briefUrl = url; // kept for one release: pages cached before `brief` read it
+        // the current version's text; a PDF-only brief (or an order from before versions) has none
+        const version = o.brief_version ?? 0;
+        const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => [])).find((r) => r.version === version) : undefined;
+        body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
+      } else console.warn('brief_url_failed');
     }
     return json(body, 200, origin);
   });

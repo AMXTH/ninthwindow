@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { parseMarkdown } from '@ninthwindow/shared';
 import { api, ApiError, type OrderView } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { Belt } from '../ui/Belt.tsx';
 import { Card } from '../ui/Card.tsx';
 import { HoldButton } from '../ui/HoldButton.tsx';
 import { Key } from '../ui/Key.tsx';
+import { Markdown } from '../ui/Markdown.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
@@ -37,6 +39,14 @@ function dueBy(createdAt: string | null): string {
   return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
 }
 const weekday = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { weekday: 'short' }) : '—');
+/** 'Thu 10 Dec' */
+const shortDate = (iso: string) => {
+  const p = Object.fromEntries(new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+    .replace(',', '').split(' ').map((w, i) => [['weekday', 'day', 'month'][i]!, w]));
+  return `${p.weekday} ${p.day} ${p.month}`;
+};
+/** The page's brief link: the new `brief`, or the older `briefUrl` a cached page's server still sends. */
+const pdfUrlOf = (v: OrderView | null | undefined) => v?.brief?.pdfUrl ?? v?.briefUrl;
 const fullDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
 function headline(v: OrderView): string {
@@ -295,12 +305,13 @@ export function Order({ token }: { token: string }) {
    */
   const readBrief = (e?: MouseEvent<HTMLAnchorElement>) => {
     setBriefError(null);
-    if (e && view?.briefUrl && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return;
+    if (e && pdfUrlOf(view) && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return;
     e?.preventDefault();
     const tab = window.open('about:blank', '_blank');
     if (tab) tab.opener = null;
     void refresh().then((v) => {
-      if (v?.briefUrl && tab) tab.location.replace(v.briefUrl);
+      const url = pdfUrlOf(v);
+      if (url && tab) tab.location.replace(url);
       else {
         tab?.close();
         if (live.current) setBriefError("We couldn't get the brief just now. Try again in a moment.");
@@ -359,12 +370,16 @@ export function Order({ token }: { token: string }) {
   const showHold = ps === 'held' || ps === 'capturing';
 
   const newTab = <span className="nw-sr"> (opens in a new tab)</span>;
-  const briefLink = view.briefUrl ? (
-    <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={view.briefUrl} target="_blank" rel="noopener noreferrer"
-      onClick={readBrief}>Read the brief{newTab}</a>
+  const pdfUrl = pdfUrlOf(view);
+  const briefLink = (label: string) => pdfUrl ? (
+    <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={pdfUrl} target="_blank" rel="noopener noreferrer"
+      onClick={readBrief}>{label}{newTab}</a>
   ) : (
-    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>Read the brief{newTab}</Key>
+    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>{label}{newTab}</Key>
   );
+  const briefMd = view.brief?.markdown ?? null;
+  const changesLeft = Math.max(0, (view.briefChangesMax ?? 3) - (view.briefChanges ?? 0));
+  const approveBy = ps === 'held' && view.holdExpiresAt && Date.parse(view.holdExpiresAt) > Date.now() ? shortDate(view.holdExpiresAt) : '';
 
   return (
     <section className="nw-screen nw-order">
@@ -394,8 +409,18 @@ export function Order({ token }: { token: string }) {
               <h2 className="nw-grow">Your brief</h2>
               <span className="nw-chip"><span aria-hidden="true">●</span> New</span>
             </div>
-            {view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>}
-            {briefLink}
+            {briefMd !== null ? <Markdown blocks={parseMarkdown(briefMd)} /> : (
+              view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>
+            )}
+            {briefLink(briefMd !== null ? 'Download a copy' : 'Read your brief')}
+            {(changesLeft > 0 ? (
+              <>
+                <p className="nw-sm">{changesLeft} of {view.briefChangesMax ?? 3} brief changes left{approveBy && ` · Approve by ${approveBy}`}</p>
+                <p className="nw-sm">Want something changed? Reply to the brief email.</p>
+              </>
+            ) : (
+              <p className="nw-sm">This is your final brief.</p>
+            ))}
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>
           <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
@@ -427,7 +452,7 @@ export function Order({ token }: { token: string }) {
           <p className="nw-body">You keep your brief. Thanks for trying NinthWindow.</p>
           {ps === 'released' && <p className="nw-sm">The {hold} hold on your card is released.</p>}
           {ps === 'releasing' && <p className="nw-sm">We're releasing the {hold} hold on your card.</p>}
-          {view.briefUrl && briefLink}
+          {pdfUrl && briefLink('Read your brief')}
           {briefError && <p className="nw-error" role="alert">{briefError}</p>}
         </Card>
       )}

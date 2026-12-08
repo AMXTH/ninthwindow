@@ -11,6 +11,8 @@ const VIEW = {
   holdExpiresAt: '2026-12-11T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z',
   summary: [{ key: 'purpose', title: "What it's for", text: 'A plant-care tracker that reminds me when each houseplant needs water.', flagged: false, note: '' }],
   briefUrl: BRIEF_URL,
+  brief: { markdown: null, pdfUrl: BRIEF_URL },
+  briefChanges: 0, briefChangesMax: 3,
 };
 type View = typeof VIEW | Record<string, unknown>;
 
@@ -65,7 +67,7 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
   const mock = await openOrder(page, () => VIEW);
   await expect(h1(page)).toHaveText('Your brief is ready');
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Brief, step 2 of 5');
-  const read = page.getByRole('link', { name: 'Read the brief' });
+  const read = page.getByRole('link', { name: 'Read your brief' });
   await expect(read).toHaveAttribute('href', BRIEF_URL);
   await expect(read).toHaveAttribute('target', '_blank');
   await expect(read).toHaveAttribute('rel', 'noopener noreferrer');
@@ -73,7 +75,7 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
   await expect(page.getByTestId('money')).toContainText('Held on card$84');
   await expect(page.getByTestId('money')).toContainText('Hold endsFri');
   await expect(page.getByTestId('money').locator('.nw-sr')).toHaveText('Friday, Dec 11, 10:00 AM'); // the full date, read out
-  await expect(read).toHaveAccessibleName('Read the brief (opens in a new tab)');
+  await expect(read).toHaveAccessibleName('Read your brief (opens in a new tab)');
   await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
   await expect(approveKey(page)).toBeVisible();
   await expect(page.getByText('Approving charges the $84 hold and starts the build.')).toBeVisible();
@@ -82,6 +84,44 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
   const tab = await popup;
   await tab.waitForURL(BRIEF_URL);
   expect(mock.stripeLoads()).toBe(0);
+});
+
+const MD = '# Plant tracker\n\nA plan for **your** app.\n\n- Water reminders\n- A <b>list</b> of plants';
+
+test('brief with text: the text, a copy to download, changes left and the approve-by date', async ({ page }) => {
+  await serveBrief(page);
+  await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 1 }));
+  await expect(page.getByRole('heading', { name: 'Plant tracker' })).toBeVisible();
+  await expect(page.getByText('Water reminders')).toBeVisible();
+  await expect(page.getByText('A <b>list</b> of plants')).toBeVisible(); // markup stays text
+  await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveCount(0);
+  const copy = page.getByRole('link', { name: 'Download a copy' });
+  await expect(copy).toHaveAttribute('href', BRIEF_URL);
+  await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
+  await expect(page.getByText('Want something changed? Reply to the brief email.')).toBeVisible();
+  await expect(approveKey(page)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('brief with text: the approve-by date is left out when the hold is not active', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_failed', brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 0 }));
+  await expect(page.getByText('3 of 3 brief changes left', { exact: true })).toBeVisible();
+  await expect(page.getByText('Approve by')).toHaveCount(0);
+});
+
+test('brief with text: at 3 changes it says this is the final brief', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 3 }));
+  await expect(page.getByText('This is your final brief.')).toBeVisible();
+  await expect(page.getByText('brief changes left')).toHaveCount(0);
+  await expect(page.getByText('Want something changed?')).toHaveCount(0);
+  await expect(approveKey(page)).toBeVisible();
+});
+
+test('brief as a PDF only: a Read your brief link, no text', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, brief: { markdown: null, pdfUrl: BRIEF_URL }, briefChanges: 1 }));
+  await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveAttribute('href', BRIEF_URL);
+  await expect(page.getByRole('link', { name: 'Download a copy' })).toHaveCount(0);
+  await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
 });
 
 test('Hold to approve calls order-approve once and the belt moves to Building', async ({ page }) => {
@@ -247,7 +287,7 @@ test('declined: the brief is kept, a quiet belt, no approve', async ({ page }) =
   await expect(page.getByText('You keep your brief. Thanks for trying NinthWindow.')).toBeVisible();
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: declined after the brief');
   await expect(belt(page)).toHaveAttribute('data-quiet', 'true');
-  await expect(page.getByRole('link', { name: 'Read the brief' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Read your brief' })).toBeVisible();
   await expect(approveKey(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
 });
@@ -356,18 +396,18 @@ test('polls every 60 s while visible, not while hidden, and at once when visible
   await expect.poll(n).toBe(3);
 });
 
-test('Read the brief fetches a fresh link when the one on the page is over 8 minutes old', async ({ page }) => {
+test('Read your brief fetches a fresh link when the one on the page is over 8 minutes old', async ({ page }) => {
   await page.clock.install();
   await serveBrief(page);
   let view: View | 'abort' = VIEW;
   await openOrder(page, () => view);
-  await expect(page.getByRole('link', { name: 'Read the brief' })).toHaveAttribute('href', BRIEF_URL);
+  await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveAttribute('href', BRIEF_URL);
   view = 'abort'; // polls fail, so the link on the page grows old
   await page.clock.runFor(9 * 60_000);
   const fresh = BRIEF_URL.replace('first', 'fresh');
-  view = { ...VIEW, briefUrl: fresh };
+  view = { ...VIEW, briefUrl: fresh, brief: { markdown: null, pdfUrl: fresh } };
   const popup = page.waitForEvent('popup');
-  await page.getByRole('link', { name: 'Read the brief' }).click();
+  await page.getByRole('link', { name: 'Read your brief' }).click();
   const tab = await popup; // opened blank inside the tap, then sent to the fresh link
   await tab.waitForURL(fresh);
   expect(await tab.evaluate(() => window.opener)).toBeNull();

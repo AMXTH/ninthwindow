@@ -202,7 +202,13 @@ export type OrderView = {
   summary: SummaryCard[];
   /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
   confirmable?: boolean;
+  /** The current brief: its text (null for an uploaded PDF) and a 10-minute signed link to the PDF. */
+  brief?: { markdown: string | null; pdfUrl: string };
+  /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
+  /** Brief changes used, of briefChangesMax. Missing on an older server. */
+  briefChanges?: number;
+  briefChangesMax?: number;
   /** The links the client added (https only). Missing on an older server: treated as none. */
   refLinks?: { url: string; note: string }[];
   /** How many photos the client added. */

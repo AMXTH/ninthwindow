@@ -3,7 +3,7 @@ import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
 
-const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos'];
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -16,13 +16,28 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
-    confirmable: true, refLinks: [], photos: 0,
+    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
   const withBrief = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
-  assertEquals(Object.keys(withBrief).sort(), [...KEYS, 'briefUrl'].sort());
+  assertEquals(Object.keys(withBrief).sort(), [...KEYS, 'brief', 'briefUrl'].sort());
   assertEquals(withBrief.briefUrl, `https://signed.test/briefs/orders/${o.id}/brief.pdf?expiresIn=600`);
+  // a PDF-only brief: no markdown
+  assertEquals(withBrief.brief, { markdown: null, pdfUrl: withBrief.briefUrl });
+});
+
+Deno.test('order-view: the current brief version, its markdown, pdfUrl and the changes used', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const send = (expectedVersion: number, markdown: string, v: number) =>
+    s.db.sendBrief({ orderId: o.id, expectedVersion, markdown, pdfPath: `${o.id}/v${v}-x.pdf`, force: false });
+  assertEquals((await send(0, '# One', 1)).outcome, 'sent');
+  assertEquals((await send(1, '# Two\n\nHello **there**', 2)).outcome, 'updated');
+  const b = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals(b.briefChanges, 1);
+  assertEquals(b.briefChangesMax, 3);
+  assertEquals(b.brief, { markdown: '# Two\n\nHello **there**', pdfUrl: `https://signed.test/briefs/${o.id}/v2-x.pdf?expiresIn=600` });
 });
 
 Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', async () => {
