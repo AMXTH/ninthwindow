@@ -4,6 +4,7 @@ import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { createStripe } from '../_shared/stripe.ts';
 import { isPlan, quoteNow, SITE } from '../_shared/orders.ts';
+import { normaliseUsPhone, SMS_CONSENT_VERSION } from '../_shared/phone.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_NAME = 60;
@@ -63,6 +64,18 @@ export function makeHandler(deps: Deps) {
     if (seen.tier !== q.tier || seen.feeCents !== q.fee || seen.totalCents !== q.total) {
       return json({ error: 'price_changed' }, 409, origin);
     }
+
+    // Order-update texts: only when the owner has them on and the client ticked the box. A phone sent while they are off
+    // is ignored. The consent (when, and which wording) is stored with the number; unticking clears an earlier one.
+    let sms: { phone: string; consentAt: string } | null = null;
+    if ((await deps.db.getOwnerSettings()).smsEnabled && b.smsConsent === true) {
+      const phone = typeof b.phone === 'string' ? normaliseUsPhone(b.phone) : null;
+      if (!phone) return json({ error: 'bad_phone' }, 400, origin);
+      sms = { phone, consentAt: deps.now().toISOString() };
+    }
+    await deps.db.updateDraft(d.resume_hash, {
+      phone: sms?.phone ?? null, sms_consent_at: sms?.consentAt ?? null, sms_consent_version: sms ? SMS_CONSENT_VERSION : null,
+    });
 
     const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
     const session = await stripe.createCheckoutSession({

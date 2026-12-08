@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockBackend, seedFlow, TOKEN } from './mock.ts';
+import { FOUNDING_PRICES as FOUNDING, mockBackend, seedFlow, TOKEN } from './mock.ts';
 
 const STANDARD_PRICES = { tier: 'standard', feeCents: 1900, plans: { starter: { totalCents: 7900, holdCents: 6000 },
   two_weeks: { totalCents: 14900, holdCents: 13000 }, thirty_days: { totalCents: 19900, holdCents: 18000 } } };
@@ -263,6 +263,61 @@ test('Plan: the dial shows live prices; Continue sends checkout with the plan, e
   expect(c).toHaveLength(1);
   expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token',
     quote: { tier: 'founding', feeCents: 1500, totalCents: 9900 } });
+});
+
+const WITH_TEXTS = { ...FOUNDING, smsEnabled: true };
+const CONSENT = 'Order updates only, never marketing. Msg & data rates may apply. Reply STOP to opt out.';
+
+test('Plan: with texts off the opt-in is not shown, and checkout carries no phone', async ({ page }) => {
+  const mock = await atPlan(page);
+  mock.on('prices', () => ({ json: { ...FOUNDING, smsEnabled: false } }));
+  mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
+  await page.reload();
+  await expect(page.getByTestId('plan-total')).toBeVisible();
+  await expect(page.getByLabel('Text me order updates (optional)')).toHaveCount(0);
+  await expect(page.getByLabel('Mobile number (US)')).toHaveCount(0);
+  await page.getByLabel('First name').fill('Ann');
+  await page.getByLabel('Email').fill('ann@example.com');
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page).toHaveURL(STRIPE_URL);
+  expect(mock.named('checkout')[0]!.body).not.toHaveProperty('phone');
+  expect(mock.named('checkout')[0]!.body).not.toHaveProperty('smsConsent');
+});
+
+test('Plan: with texts on the box starts unticked; ticking shows the number field and consent line; both go in the checkout body', async ({ page }) => {
+  const mock = await atPlan(page);
+  mock.on('prices', () => ({ json: WITH_TEXTS }));
+  mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
+  await page.reload();
+  const box = page.getByLabel('Text me order updates (optional)');
+  await expect(box).toBeVisible();
+  await expect(box).not.toBeChecked();
+  await expect(page.getByLabel('Mobile number (US)')).toHaveCount(0);
+  await box.check();
+  const tel = page.getByLabel('Mobile number (US)');
+  await expect(tel).toHaveAttribute('type', 'tel');
+  await expect(tel).toHaveAttribute('autocomplete', 'tel');
+  await expect(page.getByText(CONSENT)).toBeVisible();
+  await page.getByLabel('First name').fill('Ann');
+  await page.getByLabel('Email').fill('ann@example.com');
+  await tel.fill('(555) 123-4567');
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page).toHaveURL(STRIPE_URL);
+  expect(mock.named('checkout')[0]!.body).toMatchObject({ phone: '+15551234567', smsConsent: true });
+});
+
+test('Plan: a bad mobile number shows "Check the mobile number." and focuses the field; nothing is sent', async ({ page }) => {
+  const mock = await atPlan(page);
+  mock.on('prices', () => ({ json: WITH_TEXTS }));
+  await page.reload();
+  await page.getByLabel('Text me order updates (optional)').check();
+  await page.getByLabel('First name').fill('Ann');
+  await page.getByLabel('Email').fill('ann@example.com');
+  await page.getByLabel('Mobile number (US)').fill('555-1234');
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page.getByText('Check the mobile number.')).toBeVisible();
+  await expect(page.getByLabel('Mobile number (US)')).toBeFocused();
+  expect(mock.named('checkout')).toHaveLength(0);
 });
 
 test('Plan: standard prices show no founding badge; failed prices offer a retry and never guess', async ({ page }) => {

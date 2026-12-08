@@ -473,3 +473,22 @@ Only your account may use the owner app. Supabase Auth holds the account; nobody
 6. Also in **Authentication**, make sure **Allow new users to sign up** is off, so the invitation is the only way in.
 7. Check it after the owner app is deployed: open `https://ninthwindow.app/floor/`, ask for the sign-in link, and open it from
    your email. If you lose your passkey, the same email link signs you in again.
+
+### 12.5 Twilio: optional text updates to clients (leave off until approved)
+
+Clients can tick "Text me order updates" at checkout. Nothing is shown or sent until you switch texts on at the end of
+these steps. Carriers take days to approve a sender, so start early; the rest of the app works without it.
+
+1. Make an account at `https://www.twilio.com` and upgrade it (a trial account can only text numbers you have verified).
+2. **Phone Numbers** → **Buy a number** → choose a **toll-free** number that can send SMS. Note it in the form
+   `+18885550100`.
+3. Register it: **Messaging** → **Regulatory Compliance** (or **Toll-Free Verification**) → submit the toll-free
+   verification. Use these answers: the messages are order updates for people who ticked a box on the checkout page, never
+   marketing; the opt-in wording is the line shown under the mobile number field ("Order updates only, never marketing. Msg
+   & data rates may apply. Reply STOP to opt out."); expected volume is a handful of messages a week. Wait for **Approved**.
+4. Copy your **Account SID** and **Auth Token** (Twilio console home page). Save the three as function secrets, in a terminal
+   on your computer:
+   `supabase secrets set TWILIO_ACCOUNT_SID='AC...' TWILIO_AUTH_TOKEN='...' TWILIO_FROM='+18885550100'`
+   They are never written in a file in this repository.
+5. Only once the verification says Approved: open the business app → **Settings** → turn on **Texts to clients**
+   (`sms_enabled`). To switch off again, turn it off there; clients who replied STOP stay opted out.

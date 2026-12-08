@@ -457,6 +457,8 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-plan__breakdown { text-align: center; color: var(--ink-2); padding: 0 6px; }
 .nw-plan__breakdown > span { white-space: nowrap; }
 .nw-plan__fields { display: grid; gap: 8px; }
+.nw-check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.nw-check input { width: 24px; height: 24px; flex: none; accent-color: currentColor; }
 .nw-plan__problem { display: grid; gap: 10px; justify-items: start; }
 
 /* ---------- paid ---------- */

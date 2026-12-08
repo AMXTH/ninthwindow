@@ -15,6 +15,10 @@ export interface DraftRow {
   created_at?: string; // ISO (database default)
   /** Set when the day-5 reminder is claimed (daily job); null again if the send failed. */
   reminded_at?: string | null;
+  /** Set with the consent when the client opts in to order-update texts at checkout (0015); cleared when they do not. */
+  phone?: string | null;
+  sms_consent_at?: string | null; // ISO
+  sms_consent_version?: string | null;
 }
 
 export interface OrderRow {
@@ -46,6 +50,11 @@ export interface OrderRow {
   brief_path?: string | null;
   approved_at?: string | null; // ISO
   created_at?: string; // ISO (database default)
+  /** Order-update texts (0015): E.164 phone and the consent, copied from the draft; set once the client has replied STOP. */
+  phone?: string | null;
+  sms_consent_at?: string | null; // ISO
+  sms_consent_version?: string | null;
+  sms_opted_out_at?: string | null; // ISO
 }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
@@ -209,6 +218,8 @@ export interface Db {
   holdsEndingSoon(): Promise<EndingHold[]>;
   /** SQL alertable_events (0014): the owner-facing order events of the last 2 days, with the order's number and plan. */
   alertableEvents(): Promise<AlertableEvent[]>;
+  /** SQL mark_sms_opted_out (0015): the client replied STOP. True the first time; false when already recorded or unknown. */
+  markSmsOptedOut(orderId: string): Promise<boolean>;
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -246,7 +257,7 @@ export interface OwnerSettings {
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
-  + 'brief_path,approved_at,created_at';
+  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -468,6 +479,9 @@ export function createDb(url: string, serviceRoleKey: string): Db {
         { event_id: number; order_id: string | null; number: number | null; plan: string | null; kind: string }[] | null) ?? [];
       return rows.map((r) => ({ eventId: r.event_id, orderId: r.order_id, number: r.number, plan: r.plan, kind: r.kind }));
     },
+    async markSmsOptedOut(orderId) {
+      return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
+    },
     async getOwnerSettings() {
       const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours').eq('id', 1).single()) as
         { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number };
@@ -622,7 +636,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [], answers: d.answers ?? {},
-        created_at: now().toISOString(),
+        created_at: now().toISOString(), phone: d.phone ?? null, sms_consent_at: d.sms_consent_at ?? null,
+        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null,
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;
@@ -872,6 +887,13 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         const o = e.order_id ? orders.find((x) => x.id === e.order_id) : undefined;
         return [{ eventId: i + 1, orderId: e.order_id, number: o?.number ?? null, plan: o?.plan ?? null, kind: e.kind }];
       }));
+    },
+    markSmsOptedOut(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.sms_opted_out_at) return Promise.resolve(false);
+      o.sms_opted_out_at = now().toISOString();
+      ev(orderId, 'sms_opt_out_recorded', {});
+      return Promise.resolve(true);
     },
     getOwnerSettings: () => Promise.resolve(structuredClone(ownerSettings)),
     updateOwnerSettings(p) {

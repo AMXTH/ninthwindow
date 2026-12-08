@@ -5,7 +5,7 @@ import { PLANS, quoteNow } from '../_shared/orders.ts';
 
 /**
  * GET or POST {} -> today's prices, exactly what checkout would charge (the same quoteNow): the tier, the brief fee
- * and, per plan, the total and the hold (total - fee, as the fee is credited). Public data, so no Turnstile; rate
+ * and, per plan, the total and the hold (total - fee, as the fee is credited), and whether order-update texts are on. Public data, so no Turnstile; rate
  * limited per IP. Never cached (the tier changes when the founding limit is reached). Bad settings are a 500, so the
  * client never shows a guessed price.
  */
@@ -19,7 +19,8 @@ export function makeHandler(deps: Deps) {
       plans[plan] = { totalCents: total, holdCents: hold };
     }
     const { tier, fee } = q('starter');
-    return json({ tier, feeCents: fee, plans }, 200, origin);
+    const { smsEnabled } = await deps.db.getOwnerSettings();
+    return json({ tier, feeCents: fee, plans, smsEnabled }, 200, origin);
   }, { get: true });
 }
 
