@@ -10,7 +10,7 @@ export type MdBlock =
 export const MAX_BRIEF_CHARS = 60000;
 
 /** Inline pass: **bold**, *italic*, _italic_. An opener with no closer stays as literal text. */
-function parseInline(s: string): MdInline[] {
+export function parseInline(s: string): MdInline[] {
   const out: MdInline[] = [];
   let buf = '';
   const flush = () => {

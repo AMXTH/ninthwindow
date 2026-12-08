@@ -1,9 +1,10 @@
 import { assertEquals } from 'jsr:@std/assert@1';
-import { MAX_BRIEF_CHARS, parseMarkdown } from './markdown.ts';
+import { MAX_BRIEF_CHARS, parseInline, parseMarkdown } from './markdown.ts';
 import * as shared from '../../../packages/shared/src/markdown.ts';
 
 Deno.test('copy matches packages/shared markdown.ts', () => {
   assertEquals(parseMarkdown.toString(), shared.parseMarkdown.toString());
+  assertEquals(parseInline.toString(), shared.parseInline.toString());
   assertEquals(MAX_BRIEF_CHARS, shared.MAX_BRIEF_CHARS);
 });
 
