@@ -6,20 +6,25 @@ import type { Route } from '../router.ts';
 /** '$15', '$84.50' (amounts always come from the order). */
 export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
 
+/** The business's time zone: the Floor shows every date and time in Eastern, wherever the phone is. Times say "ET". */
+export const TIME_ZONE = 'America/New_York';
 const parts = (iso: string, o: Intl.DateTimeFormatOptions) =>
-  Object.fromEntries(new Intl.DateTimeFormat('en-GB', o).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
-/** 'Thu 10 Dec' */
+  Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: TIME_ZONE, ...o }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+/** 'Thu 10 Dec' (Eastern) */
 export const shortDate = (iso: string) => {
   const p = parts(iso, { weekday: 'short', day: 'numeric', month: 'short' });
   return `${p.weekday} ${p.day} ${p.month}`;
 };
-/** 'Saturday, 6 Dec' */
+/** 'Saturday, 6 Dec' (Eastern) */
 export const longDay = (iso: string) => {
   const p = parts(iso, { weekday: 'long', day: 'numeric', month: 'short' });
   return `${p.weekday}, ${p.day} ${p.month}`;
 };
-/** 'Thu 10 Dec, 14:05' */
-export const stamp = (iso: string) => `${shortDate(iso)}, ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+/** 'Thu 10 Dec, 2:05 pm ET': the same words a client's email uses for a deadline. */
+export const stamp = (iso: string) => {
+  const p = parts(iso, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+  return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ET`;
+};
 /** Whole hours from now to `iso`, rounded up (negative once past). */
 export const hoursUntil = (iso: string, now = Date.now()) => Math.ceil((Date.parse(iso) - now) / 3_600_000);
 

@@ -15,17 +15,13 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - Plan: `docs/superpowers/plans/2026-12-08-plan-2-business-app.md`. Spec: `docs/superpowers/specs/2026-12-08-plan-2-business-app-design.md`. Every ruling: `docs/decisions.md`, section "Plan 2: the business app".
   - Plan 1's carry-overs N-1, N-2, M-6 and M-8 and the stale `stripe_payment_method` are done. Still open from the Plan 1 list: M-7 (`clientIp` headers, checked in setup.md 10 step 10), the contract-test recommendation, and T12.
   - Not yet run against the real services: the Supabase passkeys beta, UptimeRobot's Emergency alerts, Pushover, Twilio. The owner list below is what finishes that.
+- **Eastern time (2026-12-08, branch `claude/keen-euler-w2t78z`).** The Floor shows every date and time in Eastern, labelled ET, whatever the phone is set to. Client emails and texts say ET too (owner confirmed), so both sides quote the same time. Ruling: `docs/decisions.md`, "The business runs on Eastern time".
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Start here next session
 
-1. **Business app time zone: Eastern (owner request, 2026-12-08).** The owner lives on the East Coast (sometimes Central or Mountain, never Pacific). Today:
-   - the Floor shows times in the phone's own time zone (no fixed zone), so it shifts when the owner travels;
-   - client emails and texts show deadlines with `deadline()` in `supabase/functions/_shared/orders.ts`, fixed to **Pacific** with "PT" (final review I-3: a labelled time is never a day off).
-
-   Change: the Floor shows every time in `America/New_York`, labelled "ET", wherever the owner reads it (Floor, Orders, Order, alerts' text, key dates). Recommendation to confirm with the owner first: switch the client emails and texts to ET too, so the owner and the client see the same labelled time (a labelled time is correct anywhere). Update the tests at the 00:00–05:00 UTC edge (ET is UTC−5, or −4 in summer), the e2e date checks, and `docs/decisions.md` (I-3 entry). Branch, PR, wait for CI, as `CLAUDE.md` says.
-2. **Help the owner finish `docs/setup-business-app.md`.** Two things couldn't be checked when it was written: the Supabase passkeys beta switch and its field names (step 5), and whether UptimeRobot offers Emergency priority for Pushover (step 3; fallback UptimeObserver). The owner reads files on a phone: send files with the file-send tool, or give GitHub links, not bare paths.
-3. **Small leftovers from the Plan 2 review** (not urgent): alert titles show internal names ("stuck fee paid") instead of plain words; on narrow screens the Dev tools tab partly covers the Floor's "All orders" link; Android asks once before several photo downloads.
+1. **Help the owner finish `docs/setup-business-app.md`.** Two things couldn't be checked when it was written: the Supabase passkeys beta switch and its field names (step 5), and whether UptimeRobot offers Emergency priority for Pushover (step 3; fallback UptimeObserver). The owner reads files on a phone: send files with the file-send tool, or give GitHub links, not bare paths.
+2. **Small leftovers from the Plan 2 review** (not urgent): alert titles show internal names ("stuck fee paid") instead of plain words; on narrow screens the Dev tools tab partly covers the Floor's "All orders" link; Android asks once before several photo downloads.
 
 ## Source of truth for what to build
 

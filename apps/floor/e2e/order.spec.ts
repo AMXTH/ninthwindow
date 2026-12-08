@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockAuth, mockFunctions } from './mock.ts';
 
+// A phone set to Pacific time: the Floor still shows Eastern (ET), the business's time zone.
+test.use({ timezoneId: 'America/Los_Angeles' });
+
 const ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const DRAFT_KEY = `nw-floor-brief-${ID}`;
 
@@ -49,7 +52,7 @@ test('the order: belt, header, payment line, cards, links and timeline', async (
   await open(page);
   expect(fns.find((c) => c.path === 'owner-order')?.body).toEqual({ orderId: ID });
   await expect(page.getByRole('img', { name: 'Order progress: Submitted, step 1 of 5' })).toBeVisible();
-  await expect(page.getByTestId('payment')).toHaveText('$15 paid · $84 held · approve by Tue 10 Dec');
+  await expect(page.getByTestId('payment')).toHaveText('$15 paid · $84 held · approve by Tue 10 Dec, 7:00 am ET');
   await expect(page.getByText('Client note: Darker at night')).toBeVisible();
   await expect(page.getByRole('link', { name: 'example.com/plants' })).toBeVisible();
   await expect(page.getByText('Paid the brief fee')).toBeVisible();

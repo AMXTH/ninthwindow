@@ -12,7 +12,7 @@ const NOW = Date.parse('2026-12-08T10:00:00Z');
 describe('paymentLine: the second chance (spec §13)', () => {
   it('names the date the client can confirm their card until, while the window is open', () => {
     expect(paymentLine(order({ paymentState: 'hold_expired', secondChanceUntil: '2026-12-10T10:00:00Z' }), NOW))
-      .toBe('$15 paid · the $84 hold expired · the client can confirm their card until Thu 10 Dec');
+      .toBe('$15 paid · the $84 hold expired · the client can confirm their card until Thu 10 Dec, 5:00 am ET');
   });
   it('says only that the hold expired once the window has passed, or when none opened', () => {
     expect(paymentLine(order({ paymentState: 'hold_expired', secondChanceUntil: '2026-12-07T10:00:00Z' }), NOW)).toBe('$15 paid · the $84 hold expired');

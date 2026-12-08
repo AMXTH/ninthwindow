@@ -17,13 +17,13 @@ export function paymentLine(o: OwnerOrder['order'], now = Date.now()): string {
   switch (o.paymentState) {
     case 'held':
       if (o.holdExpiresAt && Date.parse(o.holdExpiresAt) <= now) return `${fee} paid · the ${hold} hold has run out: the client must confirm their card again`;
-      return `${fee} paid · ${hold} held${o.holdExpiresAt ? ` · approve by ${shortDate(o.holdExpiresAt)}` : ''}`;
+      return `${fee} paid · ${hold} held${o.holdExpiresAt ? ` · approve by ${stamp(o.holdExpiresAt)}` : ''}`;
     case 'fee_paid': return `${fee} paid · no card hold yet`;
     case 'hold_failed': return `${fee} paid · the ${hold} hold failed: the client must confirm their card`;
     case 'hold_expired':
       // spec §13: the one second chance, while it is open
       return o.secondChanceUntil && Date.parse(o.secondChanceUntil) > now
-        ? `${fee} paid · the ${hold} hold expired · the client can confirm their card until ${shortDate(o.secondChanceUntil)}`
+        ? `${fee} paid · the ${hold} hold expired · the client can confirm their card until ${stamp(o.secondChanceUntil)}`
         : `${fee} paid · the ${hold} hold expired`;
     case 'capturing': return `${fee} paid · taking the ${hold} now`;
     case 'captured': return `${dollars(o.feeCents + o.holdCents)} paid in all`;
