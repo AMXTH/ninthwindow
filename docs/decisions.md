@@ -277,7 +277,7 @@ Spec: `docs/superpowers/specs/2026-12-08-plan-2-business-app-design.md`. Plan: `
 - *(Final review)* **Client deadlines in emails are Pacific time with the hour** ("Approve by Thu 10 Dec, 2:00 am PT"): UTC dates read a day late for US clients when the deadline falls between 00:00 and 08:00 UTC. The order page shows the client's own local time.
 - **The owner never approves, captures or holds for a client.** Approval takes the client's own Hold to approve. If a client replies "approved" by email, the owner sends them the order link. There is no Place hold again button.
 - **The owner can close an order for the client** ("they told me they don't want it"). It works like the client's Decline (the hold is released, the client keeps the brief) and is recorded as done by the owner. `close_for_client` claims stage `brief` only (R14): a pre-brief order cannot be closed from the app, only refunded by hand in Stripe.
-- **A hold that ends before the first brief (stage submitted) leaves the order open**, because the client paid for a brief. The 3-day window opens when the brief is sent, and the brief email offers Confirm your card (R18: no separate hold-lapsed email at that stage).
+- **A hold that ends before the first brief (stage submitted) leaves the order open**, because the client paid for a brief. The 3-day window opens when the brief is sent, and the brief email offers Confirm your card (R18: no separate hold-lapsed email at that stage). **Owner confirmed (2026-12-08):** the notice goes with the brief, so the client can review the work and decide for themselves; the quality of the brief closes the deal.
 
 ### Rulings made while building
 
