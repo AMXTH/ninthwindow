@@ -105,6 +105,6 @@ export const STAGE_WORDS: Record<string, string> = {
   complete: 'Complete', declined: 'Declined',
 };
 export const PAYMENT_WORDS: Record<string, string> = {
-  fee_paid: 'fee paid', hold_pending: 'hold pending', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
+  fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
   captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
 };

@@ -19,7 +19,6 @@ export function paymentLine(o: OwnerOrder['order'], now = Date.now()): string {
       if (o.holdExpiresAt && Date.parse(o.holdExpiresAt) <= now) return `${fee} paid · the ${hold} hold has run out: the client must confirm their card again`;
       return `${fee} paid · ${hold} held${o.holdExpiresAt ? ` · approve by ${shortDate(o.holdExpiresAt)}` : ''}`;
     case 'fee_paid': return `${fee} paid · no card hold yet`;
-    case 'hold_pending': return `${fee} paid · the ${hold} hold is being placed`;
     case 'hold_failed': return `${fee} paid · the ${hold} hold failed: the client must confirm their card`;
     case 'hold_expired':
       // spec §13: the one second chance, while it is open
@@ -53,6 +52,18 @@ async function savePhotos(number: number, photos: { url: string }[]): Promise<nu
   }
   return failed;
 }
+
+/** After Close for the client: owner-close answers the payment state the close left (M-5). */
+export function closedWords(paymentState: string | undefined): string {
+  if (paymentState === 'released') return 'Closed. The hold is released and the client keeps the brief.';
+  if (paymentState === 'releasing') return "Closed. The hold is being released (Stripe hasn't confirmed yet) and the client keeps the brief.";
+  return 'Closed. Nothing was held on their card, and the client keeps the brief.';
+}
+
+/** The Close card's question: only a held order has a hold to release. */
+export const closePrompt = (o: OwnerOrder['order']) => o.paymentState === 'held'
+  ? 'Close this order? The hold is released and they keep the brief.'
+  : 'Close this order? Nothing is held on their card, and they keep the brief.';
 
 const CLOSE_WORDS: Record<string, string> = {
   wrong_stage: "This order can't be closed now: it isn't waiting on the client's approval.",
@@ -113,8 +124,9 @@ export function Order({ id }: { id: string }) {
   const close = () => {
     setClosing(true);
     void act(async () => {
+      let r: { paymentState?: string };
       try {
-        await ownerFetch('owner-close', { body: JSON.stringify({ orderId: o.id }) });
+        r = await ownerFetch<{ paymentState?: string }>('owner-close', { body: JSON.stringify({ orderId: o.id }) });
       } catch (e) {
         if (e instanceof OwnerError && CLOSE_WORDS[e.code]) throw new OwnerError(e.status, e.code, CLOSE_WORDS[e.code]);
         throw e;
@@ -122,7 +134,7 @@ export function Order({ id }: { id: string }) {
         setClosing(false);
       }
       load.reload();
-      return 'Closed. The hold is released and the client keeps the brief.';
+      return closedWords(r.paymentState);
     });
   };
 
@@ -208,7 +220,7 @@ export function Order({ id }: { id: string }) {
 
       {o.stage === 'brief' && (
         <Card className="fl-close">
-          <p className="nw-body">Close this order? The hold is released and they keep the brief.</p>
+          <p className="nw-body">{closePrompt(o)}</p>
           <HoldButton label="Close for the client" disabled={closing} onHold={close} className="nw-hold--wide" />
         </Card>
       )}

@@ -68,7 +68,10 @@ export function makeHandler(deps: Deps) {
         body.briefUrl = url; // kept for one release: pages cached before `brief` read it
         // the current version's text; a PDF-only brief (or an order from before versions) has none
         const version = o.brief_version ?? 0;
-        const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => [])).find((r) => r.version === version) : undefined;
+        const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => {
+          console.warn('brief_text_failed'); // the page still shows the brief's PDF link
+          return [];
+        })).find((r) => r.version === version) : undefined;
         body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
       } else console.warn('brief_url_failed');
     }

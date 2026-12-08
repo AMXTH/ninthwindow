@@ -52,6 +52,18 @@ Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', a
   assertEquals(Object.keys(await res.json()).sort(), [...KEYS].sort());
 });
 
+Deno.test('order-view: a failed brief text read still shows the PDF link, logging brief_text_failed only', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  assertEquals((await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: `${o.id}/v1-x.pdf`, force: false })).outcome, 'sent');
+  s.db.listBriefs = () => Promise.reject(new Error('db down'));
+  let res!: Response;
+  const logs = await captureLogs(async () => void (res = await view(s.deps)(post({ orderToken: TOKEN }))));
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).brief, { markdown: null, pdfUrl: `https://signed.test/briefs/${o.id}/v1-x.pdf?expiresIn=600` });
+  assertEquals(logs.trim(), 'brief_text_failed');
+});
+
 Deno.test('order-view leaks no email, Stripe ids, token hash, answersHash or other orders', async () => {
   const s = setupOrder();
   await seedOrder(s.db);

@@ -67,7 +67,7 @@ export async function ownerFetch<T = unknown>(path: string, { timeoutMs, ...init
 
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
-  | 'fee_paid' | 'hold_pending' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
+  | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
 
 /** owner-floor */
 export type FloorView = {
@@ -91,7 +91,7 @@ export type OwnerOrder = {
     id: string; number: number; firstName: string; plan: string; stage: Stage; paymentState: PaymentState | null;
     feeCents: number; holdCents: number; holdExpiresAt: string | null; createdAt: string | null; dueAt: string | null;
     briefVersion: number; briefChanges: number;
-    /** Always null until the second-chance offer arrives. */
+    /** The end of the client's one second chance to confirm their card (spec §13), or null when none was opened. */
     secondChanceUntil: string | null;
   };
   summary: { key: string; title: string; text: string; flagged: boolean; note: string }[];

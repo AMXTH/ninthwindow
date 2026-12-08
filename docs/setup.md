@@ -500,3 +500,28 @@ these steps. Carriers take days to approve a sender, so start early; the rest of
    They are never written in a file in this repository.
 5. Only once the verification says Approved: open the business app → **Settings** → turn on **Texts to clients**
    (`sms_enabled`). To switch off again, turn it off there; clients who replied STOP stay opted out.
+
+### 12.6 After the first deploy of the business app
+
+Three small checks, once.
+
+1. **Add the Dev tools GitHub token as a key date.** The Floor reminds you of keys from 5 days before they expire. The
+   Supabase token and the Anthropic key are already listed; the Dev tools GitHub token (step 9, 90 days) is not, because
+   only you know the day you made it. Open the business app → gear (**Settings**) → **Key dates** → **Add a key date**:
+   - **Name:** `Dev tools GitHub token`
+   - **Expires on:** the expiry date GitHub showed when you made the token (GitHub → your picture → **Settings →
+     Developer settings → Fine-grained tokens** lists it)
+   - **Doc link:** `setup.md §9`
+
+   When it is due, make a new token the same way (step 9), paste it into the Dev tools panel on `/dev/` (and the business
+   app's panel, if you use it there), then tap **Done** on the Floor and give the new expiry date.
+2. **If `/floor/` shows the client site** (the order form instead of the sign-in) right after the first deploy, reload
+   the page once. The phone still had the public site's older offline copy, which answered `/floor/` before the new
+   one arrived; after one reload it never does again.
+3. **Watch the first daily run's clean-up counts.** The daily job (09:17 UTC) now also removes leftover photo folders
+   and unused brief PDFs older than a day. Within a few hours of its first run (the database keeps the answer for about
+   6 hours), open Supabase → **SQL Editor** and run
+   `select created, status_code, content from net._http_response order by created desc limit 5;`
+   The daily answer is the one with `"orphanUploads"` in it (the hourly job's answers are there too). Look at
+   `orphanUploads` (`folders`, `objects`) and `orphanBriefs` (`removed`). A few, or none, is normal. If either shows hundreds, or `failed` above 0, tell your developer before the next run.
+   `deferred` means some were left for the next day (the run has a time limit); that is fine.
