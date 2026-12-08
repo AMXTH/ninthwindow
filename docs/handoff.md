@@ -40,23 +40,23 @@ Read this first in a new session. It is the bridge between sessions. Everything 
 
 How to start Plan 3: brainstorm it with the owner first (the brainstorming skill), then write the plan into `docs/superpowers/plans/`, then build it with subagent-driven development, as in Plans 1 and 2.
 
-## Owner to do for the business app (Plan 2; `docs/setup.md` section 12 and 8b)
+## Owner to do for the business app (Plan 2; `docs/setup-business-app.md`)
 
 After the pull request is merged and deployed (setup.md 9), these are the owner's. Nothing here was verified against the live services.
 
 - **Unverified, check each on screen:**
-  - [ ] **The Supabase passkeys beta switch** on the project (setup 12.4, step 5), and its site settings (relying party ID `ninthwindow.app`, origin `https://ninthwindow.app`). The field names may differ because it is a beta. If the switch is missing, the email sign-in link still works; tell Claude so the fallback is planned.
-  - [ ] **UptimeRobot's Emergency-priority alerts** (setup 12.2). Confirm the Pushover integration offers Emergency for "down" and rings the phone. If not, the fallback is UptimeObserver.
+  - [ ] **The Supabase passkeys beta switch** on the project (business guide step 5, item 5), and its site settings (relying party ID `ninthwindow.app`, origin `https://ninthwindow.app`). The field names may differ because it is a beta. If the switch is missing, the email sign-in link still works; tell Claude so the fallback is planned.
+  - [ ] **UptimeRobot's Emergency-priority alerts** (business guide step 3). Confirm the Pushover integration offers Emergency for "down" and rings the phone. If not, the fallback is UptimeObserver.
 - **New secrets** (Supabase function secrets only, setup 8b; never in a file or in GitHub):
-  - [ ] `OWNER_USER_ID`: the owner's Supabase user id (setup 12.4). Until it is set, every owner function refuses everyone.
+  - [ ] `OWNER_USER_ID`: the owner's Supabase user id (business guide step 5). Until it is set, every owner function refuses everyone.
   - [ ] `OWNER_EMAIL`: already in the secrets table; it is also where an alert goes when Pushover cannot be reached.
-  - [ ] `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (setup 12.1). Pushover costs a one-off $4.99 per platform after a 30-day trial.
+  - [ ] `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (business guide step 1). Pushover costs a one-off $4.99 per platform after a 30-day trial.
   - [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM`: **optional**, see below.
-  - [ ] `hourly_url` in Supabase Vault, beside `daily_url` (setup 8c-2). It is a Vault entry, not a function secret.
+  - [ ] `hourly_url` in Supabase Vault, beside `daily_url` (business guide step 2). It is a Vault entry, not a function secret.
   - Anything else setup.md 8b lists that is not yet set: `DAILY_CRON_SECRET` is shared by the daily and hourly jobs.
-- [ ] **The Gmail label** for client mail to `team@ninthwindow.app` (setup 12.3).
-- **Twilio is optional.** Skip it and nothing breaks. The Texts to clients toggle (Floor, Settings) stays **off** until Twilio approves the toll-free number, which can take days (setup 12.5). Clients can tick "Text me order updates" only once it is on.
-- [ ] Add the owner user in Supabase and turn off sign-ups (setup 12.4, steps 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
+- [ ] **The Gmail label** for client mail to `team@ninthwindow.app` (business guide step 4).
+- **Twilio is optional.** Skip it and nothing breaks. The Texts to clients toggle (Floor, Settings) stays **off** until Twilio approves the toll-free number, which can take days (business guide step 6). Clients can tick "Text me order updates" only once it is on.
+- [ ] Add the owner user in Supabase and turn off sign-ups (business guide step 5, items 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
 
 ## Owner setup progress (`docs/setup.md`)
 
@@ -71,7 +71,7 @@ After the pull request is merged and deployed (setup.md 9), these are the owner'
 - [x] Turnstile (§6).
 - [x] Anthropic (§7): API key `ninthwindow`, made 2026-12-07, expires 2027-12-07.
 - [ ] Secrets and variables (§8), then first deploy (§9).
-- [x] Replies to `team@ninthwindow.app` reach the owner through ImprovMX forwarding (set up 2026-12-07); the Gmail label for them is setup 12.3.
+- [x] Replies to `team@ninthwindow.app` reach the owner through ImprovMX forwarding (set up 2026-12-07); the Gmail label for them is business guide step 4.
 - [ ] Owner test session: setup.md §10. Going live: §11.
 - Business admin, on the owner's side: the LLC registration is pending; then the EIN, the bank (Relay or Mercury suggested), and D-U-N-S.
 

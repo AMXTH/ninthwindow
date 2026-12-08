@@ -6,7 +6,7 @@ import { isAuthHash } from './router.ts';
  * The owner's sign-in, with Supabase Auth. Passkeys (the fingerprint) are the normal way in; "Email me a login link"
  * (the owner-login-link function, which only ever mails OWNER_EMAIL) is the recovery, after which the Floor offers to
  * register a fingerprint once if the account has none. Supabase Auth's passkey support is a beta switched on in the
- * dashboard (docs/setup.md 12.4); supabase-js 2.120 has it on by default, so no client flag is needed. Until it is
+ * dashboard (docs/setup-business-app.md step 5); supabase-js 2.120 has it on by default, so no client flag is needed. Until it is
  * switched on, the fingerprint answers in plain words and the email link still works.
  */
 

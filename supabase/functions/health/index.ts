@@ -4,7 +4,7 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 
 /**
  * GET -> 200 {ok:true} when the database answers (db.ping), otherwise 503 {ok:false}. For the uptime checker
- * (docs/setup.md step 12.2): it also keeps the free database awake. Public, no CORS needed, rate limited per IP
+ * (docs/setup-business-app.md step 3): it also keeps the free database awake. Public, no CORS needed, rate limited per IP
  * (120 a minute). HEAD is answered like GET with no body. Answers carry no detail; a failure logs only a reason code.
  */
 export function makeHandler(deps: Deps) {

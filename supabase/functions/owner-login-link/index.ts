@@ -8,7 +8,7 @@ const REDIRECT = 'https://ninthwindow.app/floor/';
  * POST {} -> 200 { sent: true }, always. Recovery for the owner's sign-in (passkey lost or not yet made): asks Supabase
  * Auth to email a sign-in link to OWNER_EMAIL, an address set on the server. The body is never read, so nobody can
  * choose the address, and the answer is the same whether or not anything was sent, so a stranger learns nothing.
- * `create_user: false` means Supabase sends nothing unless that account was invited (docs/setup.md 12.4).
+ * `create_user: false` means Supabase sends nothing unless that account was invited (docs/setup-business-app.md step 5).
  *
  * 429 over 3 per 10 minutes per IP or 6 per hour in all. The IP is checked first so one noisy address cannot use up the
  * shared allowance. Failures log only `owner_link_failed` and a reason code.
