@@ -28,8 +28,9 @@ insert into orders(id, number, token_hash, client_email, plan, tier, fee_cents, 
   ('00000000-0000-0000-0000-0000000014c4', 4014, 'm4', 'a@b.co', 'starter', 'founding', 1500, 4900, 3400, 'brief', 'held', now() - interval '1 hour'),
   ('00000000-0000-0000-0000-0000000014c5', 4015, 'm5', 'a@b.co', 'starter', 'founding', 1500, 4900, 3400, 'approved', 'captured', now() + interval '2 hours'),
   ('00000000-0000-0000-0000-0000000014c6', 4016, 'm6', 'a@b.co', 'starter', 'founding', 1500, 4900, 3400, 'approved', 'held', now() + interval '2 hours');
+update orders set brief_changes = 3 where number = 4012; -- 0020: final only once all 3 changes are used
 select is((select array_agg(number || ':' || final order by number) from holds_ending_soon()), array['4011:false', '4012:true'],
-  'held, unapproved and ending within 24 h; final once the brief is sent');
+  'held, unapproved and ending within 24 h; final once the brief is final');
 select ok((select hold_expires_at from holds_ending_soon() where number = 4012) is not null, 'the end time is returned (it keys the alert)');
 
 -- alertable_events: only the listed kinds, only since p_since; an order-less event has no number

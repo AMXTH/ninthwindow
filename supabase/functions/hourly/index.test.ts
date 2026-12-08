@@ -87,20 +87,24 @@ Deno.test('briefDue raises brief_due:<orderId> for briefs due within 12 h (and l
   assertEquals(s.pushes.length, 2);
 });
 
-Deno.test('holdEnding raises hold_ending:<orderId>:<hold_expires_at>, with "final brief, not approved" once the brief is sent', async () => {
+Deno.test('holdEnding raises hold_ending:<orderId>:<hold_expires_at>, with "final brief, not approved" only once all 3 changes are used', async () => {
   const s = setup();
   const exp1 = ahead(20);
   const exp2 = ahead(3);
+  const exp3 = ahead(4);
   const waiting = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', hold_expires_at: exp1 });
-  const final = await seedOrder(s.db, { number: 1002, stage: 'brief', payment_state: 'held', hold_expires_at: exp2 });
+  const final = await seedOrder(s.db, { number: 1002, stage: 'brief', payment_state: 'held', hold_expires_at: exp2, brief_changes: 3 });
+  const changing = await seedOrder(s.db, { number: 1005, stage: 'brief', payment_state: 'held', hold_expires_at: exp3, brief_changes: 2 });
   await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held', hold_expires_at: ahead(30) });
   await seedOrder(s.db, { number: 1004, stage: 'approved', payment_state: 'captured', hold_expires_at: ahead(2) });
   const r = await run(s);
-  assertEquals(r.body.steps.holdEnding, { due: 2, raised: 2, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals(r.body.steps.holdEnding, { due: 3, raised: 3, duplicate: 0, failed: 0, deferred: 0 });
   const rows = s.db.ownerAlerts.filter((a) => a.kind === 'hold_ending');
-  assertEquals(rows.map((a) => a.dedupe_key).sort(), [`hold_ending:${waiting.id}:${exp1}`, `hold_ending:${final.id}:${exp2}`].sort());
+  assertEquals(rows.map((a) => a.dedupe_key).sort(),
+    [`hold_ending:${waiting.id}:${exp1}`, `hold_ending:${final.id}:${exp2}`, `hold_ending:${changing.id}:${exp3}`].sort());
   assertEquals(rows.find((a) => a.order_id === waiting.id)!.title, 'Hold ends in under a day · #1001 · two_weeks');
   assertEquals(rows.find((a) => a.order_id === final.id)!.title, 'Hold ends in under a day · #1002 · two_weeks · final brief, not approved');
+  assertEquals(rows.find((a) => a.order_id === changing.id)!.title, 'Hold ends in under a day · #1005 · two_weeks', 'a change is still left: not final');
 });
 
 Deno.test('events raises stuck or refund_needed per event, dedupe event:<event_id>; refund kinds and the rest', async () => {
@@ -113,7 +117,7 @@ Deno.test('events raises stuck or refund_needed per event, dedupe event:<event_i
   push('email_order_received'); // not alertable
   push('stuck_fee_paid', o.id, ago(60)); // older than 2 days
   const r = await run(s);
-  assertEquals(r.body.steps.events, { due: 9, raised: 9, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals(r.body.steps.events, { due: 9, raised: 9, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
   const byKind = (k: string) => s.db.ownerAlerts.filter((a) => a.kind === k).length;
   assertEquals([byKind('stuck'), byKind('refund_needed')], [6, 3]);
   const evs = await s.db.alertableEvents();
@@ -138,23 +142,83 @@ Deno.test('a second hourly run raises nothing new and sends no second push', asy
   const second = await run(s);
   assertEquals(second.body.steps.briefDue, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
   assertEquals(second.body.steps.holdEnding, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
-  assertEquals(second.body.steps.events, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.events, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0, repeated: 0 });
   assertEquals(second.body.steps.retry, { due: 0, sent: 0, failed: 0, deferred: 0 });
   assertEquals(s.db.ownerAlerts.length, 3);
   assertEquals(s.pushes.length, n);
   assertEquals(second.body.ok, true);
 });
 
-Deno.test('a stuck order is told again the next UTC day (a new event), once', async () => {
+Deno.test('a stuck order is told again the next UTC day (a new event), once, by re-sending its open alert: no second row', async () => {
   const s = setup();
   const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
   await s.db.flagStuckOrders();
   await run(s);
+  assertEquals(s.pushes.length, 1);
   s.setClock(new Date(T0.getTime() + 24 * H));
   await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 1, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 1 });
+  const again = await run(s);
+  assertEquals(again.body.steps.events, { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  assertEquals(again.body.steps.retry.due, 0, 'the repeat was delivered: nothing left to retry');
+  const rows = s.db.ownerAlerts.filter((a) => a.order_id === o.id && a.kind === 'stuck');
+  assertEquals(rows.length, 1, 'one row on the Floor, however many days');
+  assertEquals(rows[0].sent_at, new Date(T0.getTime() + 24 * H).toISOString(), 'sent again on day 2');
+  assertEquals(s.pushes.length, 2, 'the siren once a day');
+  assertEquals(s.pushes[1].get('priority'), '2');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'owner_alert_repeated').length, 1);
+});
+
+Deno.test('after Done, a still-stuck order raises no new stuck alert for that reason; another reason still alerts', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
+  await s.db.flagStuckOrders();
   await run(s);
+  const [first] = s.db.ownerAlerts;
+  assertEquals(await s.db.dismissAlert(first.id), true); // the owner taps Done
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  s.setClock(new Date(T0.getTime() + 48 * H));
+  await s.db.flagStuckOrders();
   await run(s);
-  assertEquals(s.db.ownerAlerts.filter((a) => a.order_id === o.id && a.kind === 'stuck').length, 2);
+  assertEquals(s.db.ownerAlerts.length, 1, 'no new row');
+  assertEquals(s.pushes.length, 1, 'no new siren');
+  assert(first.dismissed_at, 'and the dismissed one stays dismissed');
+
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_hold_orphaned', detail: {}, at: s.deps.now().toISOString() });
+  const other = await run(s);
+  assertEquals(other.body.steps.events.raised, 1, 'a different stuck reason is its own alert');
+  assertEquals(s.db.ownerAlerts.filter((a) => !a.dismissed_at).length, 1);
+});
+
+Deno.test('several days of unhandled stuck events (e.g. after an outage) raise one alert, from the newest', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(50), client_email: null });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_fee_paid', detail: {}, at: ago(30) });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_fee_paid', detail: {}, at: ago(6) });
+  const r = await run(s);
+  assertEquals(r.body.steps.events, { due: 1, raised: 1, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  assertEquals(s.db.ownerAlerts.length, 1);
+});
+
+Deno.test('a repeat that cannot be delivered stays unsent for the retry step', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
+  await s.db.flagStuckOrders();
+  await run(s);
+  s.setPushover('down');
+  const env = s.deps.env;
+  s.deps.env = (k: string) => (k === 'OWNER_EMAIL' ? undefined : env(k)); // and no email fallback
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 1, raised: 0, duplicate: 0, failed: 1, deferred: 0, repeated: 1 });
+  assertEquals(day2.body.ok, false);
+  const [row] = s.db.ownerAlerts.filter((a) => a.order_id === o.id);
+  assertEquals([row.sent_at, row.send_attempts], [null, 1]);
 });
 
 Deno.test('retry delivers stored alerts that failed, and the answer is counts only', async () => {

@@ -271,10 +271,21 @@ export interface Db {
   dismissAlert(id: number): Promise<boolean>;
   /** SQL briefs_due_soon (0014): paid orders at stage 'submitted' whose brief is due within `hours` (or is late). */
   briefsDueSoon(hours: number): Promise<DueBrief[]>;
-  /** SQL holds_ending_soon (0014): held orders (stage submitted/brief) whose hold ends within 24 h. */
+  /** SQL holds_ending_soon (0014, `final` from 0020): held orders (stage submitted/brief) whose hold ends within 24 h. */
   holdsEndingSoon(): Promise<EndingHold[]>;
-  /** SQL alertable_events (0014): the owner-facing order events of the last 2 days, with the order's number and plan. */
+  /**
+   * SQL alertable_events (0014, 0020): the owner-facing order events of the last 2 days, with the order's number and
+   * plan. A daily stuck event (stuck_fee_paid, stuck_order_email, stuck_hold_orphaned) is listed only while it is its
+   * order's newest of that kind, not yet repeated, and the owner has not tapped Done on an alert for that order and
+   * kind; `repeatOf` is then the order's open alert for that kind, when there is one (re-send it, add no row).
+   */
   alertableEvents(): Promise<AlertableEvent[]>;
+  /**
+   * SQL repeat_owner_alert (0020): the daily repeat of an open stuck alert for a new stuck event. Marks it unsent
+   * (attempts back to 0) and records owner_alert_repeated { alert, event }. Null when the alert is dismissed or unknown,
+   * or this event was already repeated.
+   */
+  repeatOwnerAlert(alertId: number, eventId: number): Promise<OwnerAlertRow | null>;
   /** SQL mark_sms_opted_out (0015): the client replied STOP. True the first time; false when already recorded or unknown. */
   markSmsOptedOut(orderId: string): Promise<boolean>;
   getOwnerSettings(): Promise<OwnerSettings>;
@@ -288,10 +299,14 @@ export interface LapsedChance { id: string; number: number; plan: string | null;
 export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' | 'hold_orphaned' };
 
 export interface DueBrief { id: string; number: number; plan: string | null }
-/** `final`: the brief has been sent, so only the client's approval is missing. */
+/** `final`: the client has used all 3 brief changes (spec §12), so only their approval is missing. */
 export interface EndingHold { id: string; number: number; plan: string | null; holdExpiresAt: string; final: boolean }
 /** orderId, number and plan are null for an event with no order (checkout_rejected). */
-export interface AlertableEvent { eventId: number; orderId: string | null; number: number | null; plan: string | null; kind: string }
+export interface AlertableEvent {
+  eventId: number; orderId: string | null; number: number | null; plan: string | null; kind: string;
+  /** The order's open alert raised from an earlier stuck event of the same kind: re-send it instead of adding one. */
+  repeatOf: number | null;
+}
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'test';
 export interface OwnerAlertRow {
@@ -651,8 +666,12 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async alertableEvents() {
       const rows = (must(await sb.rpc('alertable_events', { p_since: new Date(Date.now() - 2 * 86_400_000).toISOString() })) as
-        { event_id: number; order_id: string | null; number: number | null; plan: string | null; kind: string }[] | null) ?? [];
-      return rows.map((r) => ({ eventId: r.event_id, orderId: r.order_id, number: r.number, plan: r.plan, kind: r.kind }));
+        { event_id: number; order_id: string | null; number: number | null; plan: string | null; kind: string; repeat_of: number | null }[] | null) ?? [];
+      return rows.map((r) => ({ eventId: r.event_id, orderId: r.order_id, number: r.number, plan: r.plan, kind: r.kind, repeatOf: r.repeat_of ?? null }));
+    },
+    async repeatOwnerAlert(alertId, eventId) {
+      const rows = (must(await sb.rpc('repeat_owner_alert', { p_alert: alertId, p_event: eventId })) as OwnerAlertRow[] | null) ?? [];
+      return rows[0] ?? null;
     },
     async markSmsOptedOut(orderId) {
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
@@ -1183,17 +1202,44 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
           return o.payment_state === 'held' && ['submitted', 'brief'].includes(o.stage) && exp > t && exp <= t + DAY;
         })
         .sort((a, b) => a.number - b.number)
-        .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdExpiresAt: o.hold_expires_at as string, final: o.stage === 'brief' })));
+        .map((o) => ({
+          id: o.id, number: o.number, plan: o.plan, holdExpiresAt: o.hold_expires_at as string, final: o.stage === 'brief' && (o.brief_changes ?? 0) >= 3,
+        })));
     },
     alertableEvents() {
       const since = now().getTime() - 2 * DAY;
-      const kinds = ['stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned', 'checkout_rejected', 'duplicate_payment',
-        'release_failed', 'release_failed_captured', 'capture_unexpected', 'hold_needs_owner'];
+      const daily = ['stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned'];
+      const kinds = [...daily, 'checkout_rejected', 'duplicate_payment', 'release_failed', 'release_failed_captured', 'capture_unexpected', 'hold_needs_owner'];
+      // alerts raised from a daily stuck event (dedupe event:<id>, the id being the event's position + 1)
+      const dailyAlerts = ownerAlerts.flatMap((a) => {
+        const m = /^event:(\d+)$/.exec(a.dedupe_key);
+        const e = m ? orderEvents[Number(m[1]) - 1] : undefined;
+        return e && daily.includes(e.kind) ? [{ a, eventId: Number(m![1]), orderId: e.order_id, kind: e.kind }] : [];
+      });
       return Promise.resolve(orderEvents.flatMap((e, i) => {
         if (!kinds.includes(e.kind) || new Date(e.at ?? 0).getTime() < since) return [];
+        const id = i + 1;
+        let repeatOf: number | null = null;
+        if (daily.includes(e.kind)) {
+          const same = dailyAlerts.filter((d) => d.orderId === e.order_id && d.kind === e.kind);
+          if (same.some((d) => d.a.dismissed_at)) return []; // the owner tapped Done for this order and reason
+          const at = new Date(e.at ?? 0).getTime();
+          if (orderEvents.some((n) => n.order_id === e.order_id && n.kind === e.kind && new Date(n.at ?? 0).getTime() > at)) return []; // a newer one stands for it
+          if (orderEvents.some((r) => r.order_id === e.order_id && r.kind === 'owner_alert_repeated' && r.detail.event === id)) return [];
+          if (!same.some((d) => d.eventId === id)) repeatOf = same.filter((d) => !d.a.dismissed_at).reduce<number | null>((m, d) => Math.max(m ?? 0, d.a.id), null);
+        }
         const o = e.order_id ? orders.find((x) => x.id === e.order_id) : undefined;
-        return [{ eventId: i + 1, orderId: e.order_id, number: o?.number ?? null, plan: o?.plan ?? null, kind: e.kind }];
+        return [{ eventId: id, orderId: e.order_id, number: o?.number ?? null, plan: o?.plan ?? null, kind: e.kind, repeatOf }];
       }));
+    },
+    repeatOwnerAlert(alertId, eventId) {
+      const r = ownerAlerts.find((x) => x.id === alertId);
+      if (!r || r.dismissed_at) return Promise.resolve(null);
+      if (orderEvents.some((e) => e.order_id === r.order_id && e.kind === 'owner_alert_repeated' && e.detail.event === eventId)) return Promise.resolve(null);
+      orderEvents.push({ order_id: r.order_id, kind: 'owner_alert_repeated', detail: { alert: alertId, event: eventId }, at: now().toISOString() });
+      r.sent_at = null;
+      r.send_attempts = 0;
+      return Promise.resolve({ ...r });
     },
     markSmsOptedOut(orderId) {
       const o = orders.find((x) => x.id === orderId);

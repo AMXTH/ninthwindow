@@ -54,6 +54,19 @@ Deno.test('owner-floor: needsYou is the undismissed alerts, priority desc then n
   assertEquals(body.needsYou[1].orderId, o.id);
 });
 
+Deno.test('owner-floor (spec §3): approved, declined and test alerts are push-only and never sit in needsYou', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { number: 42 });
+  addAlert(s, { id: 1, order: o.id, kind: 'approved', priority: 0, at: '2026-12-06T08:00:00Z' });
+  addAlert(s, { id: 2, order: o.id, kind: 'declined', priority: 0, at: '2026-12-06T08:10:00Z' });
+  addAlert(s, { id: 3, kind: 'test', priority: 0, at: '2026-12-06T08:20:00Z' });
+  addAlert(s, { id: 4, order: o.id, kind: 'new_order', priority: 0, at: '2026-12-06T08:30:00Z' });
+  addAlert(s, { id: 5, order: o.id, kind: 'hold_lapsed', priority: 1, at: '2026-12-06T08:40:00Z' });
+  addAlert(s, { id: 6, order: o.id, kind: 'refund_needed', priority: 2, at: '2026-12-06T08:50:00Z' });
+  const body = await (await get(s)).json();
+  assertEquals(body.needsYou.map((a: { kind: string }) => a.kind), ['refund_needed', 'hold_lapsed', 'new_order']);
+});
+
 Deno.test('owner-floor: keys appear only within 5 days of expiring, or past, soonest first', async () => {
   const s = setupOwner(); // today (UTC) is 2026-12-06
   const day = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);

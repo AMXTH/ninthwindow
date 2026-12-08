@@ -22,6 +22,12 @@ export const PUSHOVER_SOUNDS = [
   'mechanical', 'pianobar', 'siren', 'spacealarm', 'tugboat', 'alien', 'climb', 'persistent', 'echo', 'updown', 'vibrate', 'none',
 ] as const;
 
+/**
+ * Alerts that only ring the phone (spec §3): news, not work. They are never listed under Needs you, so nothing there
+ * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
+ */
+export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'test']);
+
 /** Which alerts an order event settles, so the floor can dismiss them. */
 export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed', AlertKind[]> = {
   brief_sent: ['new_order', 'brief_due'],

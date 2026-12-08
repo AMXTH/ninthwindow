@@ -17,9 +17,11 @@ import { orderLink } from '../_shared/orders.ts';
  * Every alert has a dedupe key, so a second run raises nothing new.
  *   briefDue    brief_due:<orderId>, for briefs due within 12 h or already late.
  *   holdEnding  hold_ending:<orderId>:<hold_expires_at>, for holds ending within 24 h; "final brief, not approved"
- *               when the brief has been sent and only the client's approval is missing.
+ *               when the client has used all 3 brief changes and only their approval is missing (spec §12).
  *   events      stuck or refund_needed per order event of the last 2 days, event:<event_id>. The daily job writes the
- *               stuck events once a day, so a still-stuck order is told again each day.
+ *               stuck events once a day, so a still-stuck order is told again each day (spec §12): while its stuck alert
+ *               for that reason is still open, the same alert is sent again (repeated; no second row on the Floor);
+ *               once the owner has tapped Done on it, that order and reason raise nothing more.
  *   secondChance  spec §13: closes brief-only each order whose second-chance window passed (lapsed_second_chances,
  *               which includes a second hold that also ran out). Its hold intent is read first: one the client has
  *               confirmed (requires_capture, or processing / succeeded) is skipped and never closed (Review Focus 5:
@@ -89,10 +91,33 @@ async function holdEnding(deps: Deps, run: Run) {
 
 async function events(deps: Deps, run: Run) {
   const rows = await deps.db.alertableEvents();
-  return raiseAll(deps, run, rows.map((e) => ({
-    orderId: e.orderId, kind: (REFUND.has(e.kind) ? 'refund_needed' : 'stuck') as AlertKind, dedupeKey: `event:${e.eventId}`,
-    order: e.number === null ? null : { number: e.number, plan: e.plan }, extra: e.kind.replace(/_/g, ' '),
-  })));
+  const fresh = rows.filter((e) => e.repeatOf === null);
+  const c = {
+    ...await raiseAll(deps, run, fresh.map((e) => ({
+      orderId: e.orderId, kind: (REFUND.has(e.kind) ? 'refund_needed' : 'stuck') as AlertKind, dedupeKey: `event:${e.eventId}`,
+      order: e.number === null ? null : { number: e.number, plan: e.plan }, extra: e.kind.replace(/_/g, ' '),
+    }))),
+    repeated: 0,
+  };
+  c.due = rows.length;
+  // The daily repeat of a stuck alert still open on the Floor: the same row is sent again (no second row).
+  for (const e of rows.filter((x) => x.repeatOf !== null)) {
+    if (overBudget(deps, run)) {
+      c.deferred++; // not marked repeated: listed again next hour
+      continue;
+    }
+    try {
+      const row = await deps.db.repeatOwnerAlert(e.repeatOf!, e.eventId);
+      if (!row) continue; // dismissed or repeated since it was listed
+      c.repeated++;
+      run.raised.add(row.dedupe_key); // delivery is tried now; if it fails, the retry step tries next hour
+      if ((await deliverAlert(deps, row)) === 'failed') c.failed++;
+    } catch {
+      c.failed++;
+      console.warn('alert_failed', 'stuck');
+    }
+  }
+  return c;
 }
 
 /** Same 10 s limit as the alerts: a hung Stripe or Resend must not stall the run past pg_net's 60 s. */
@@ -121,7 +146,11 @@ async function secondChance(deps: Deps, run: Run) {
         if (pi.status !== 'canceled') await stripe.cancelPaymentIntent(row.holdIntent, {}, `cancel-${row.holdIntent}-brief-only`);
       }
       if (!(await deps.db.closeBriefOnly(row.id))) {
-        c.skipped++; // moved on since it was listed (confirmed, or closed by the owner)
+        // close_brief_only refused: the order is no longer a lapsed chance. Either the owner closed it since it was
+        // listed, or (a millisecond race) the client confirmed their card between our retrieve and the cancel and the
+        // webhook moved it to held. In the race our cancel released that new authorization: no money moves, the
+        // payment_intent.canceled webhook records it, and a later run sees the order as it then is.
+        c.skipped++;
         continue;
       }
       c.closed++;

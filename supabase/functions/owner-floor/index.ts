@@ -1,6 +1,7 @@
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
+import { PUSH_ONLY } from '../_shared/alerts.ts';
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -15,7 +16,7 @@ const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T0
  *   briefsOwed  paid orders at stage 'submitted' (the same ones the brief-due alert counts)
  *   nextDue     the one of them whose brief is due first (created_at + the owner's brief hours), or null
  *   line        how many orders sit at submitted / brief / approved / declined
- *   needsYou    open (undismissed) alerts: highest priority first, then newest. number is null for an alert with no order
+ *   needsYou    open (undismissed) alerts, except the push-only kinds (PUSH_ONLY): highest priority first, then newest. number is null for an alert with no order
  *   keys        key dates within 5 days of expiring, or past (daysLeft is negative once past), soonest first
  * Reads only. Logs nothing.
  */
@@ -26,7 +27,8 @@ export function makeHandler(deps: Deps) {
 
     const now = deps.now();
     const [settings, submitted, counts, alerts] = await Promise.all([
-      deps.db.getOwnerSettings(), deps.db.listOrders({ stage: 'submitted', limit: 500 }), deps.db.stageCounts(), deps.db.listOpenAlerts(),
+      deps.db.getOwnerSettings(), deps.db.listOrders({ stage: 'submitted', limit: 500 }), deps.db.stageCounts(),
+      deps.db.listOpenAlerts().then((rows) => rows.filter((a) => !PUSH_ONLY.has(a.kind))),
     ]);
     const owed = submitted.filter((o) => o.payment_state != null)
       .map((o) => ({ o, due: new Date(o.created_at ?? now.toISOString()).getTime() + settings.briefHours * HOUR }))
