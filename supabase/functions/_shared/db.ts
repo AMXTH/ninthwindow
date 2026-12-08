@@ -193,7 +193,7 @@ export interface Db {
   deleteBriefObject(path: string): Promise<void>;
   /** Objects in the `briefs` bucket (paths `<orderId>/<file>`, at most 2000 scanned) with their creation time (ISO). */
   listBriefObjects(): Promise<{ path: string; created: string }[]>;
-  /** True when a `briefs` row (a sent version) points at this path. */
+  /** True when a `briefs` row (a sent version) or an order's `brief_path` points at this path. */
   briefPathReferenced(path: string): Promise<boolean>;
   /** Orders closed brief-only by the hourly job in the last 3 days whose brief_only_closed email is not marked sent. */
   unsentClosedEmails(): Promise<string[]>;
@@ -493,7 +493,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async briefPathReferenced(path) {
       const r = must(await sb.from('briefs').select('id').eq('pdf_path', path).limit(1)) as { id: number }[] | null;
-      return (r?.length ?? 0) > 0;
+      if ((r?.length ?? 0) > 0) return true;
+      const o = must(await sb.from('orders').select('id').eq('brief_path', path).limit(1)) as { id: string }[] | null;
+      return (o?.length ?? 0) > 0;
     },
     async unsentClosedEmails() {
       const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
@@ -964,7 +966,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve();
     },
     listBriefObjects: () => Promise.resolve([...briefObjects.keys()].map((path) => ({ path, created: briefObjectTimes.get(path) ?? now().toISOString() }))),
-    briefPathReferenced: (path) => Promise.resolve(briefs.some((b) => b.pdf_path === path)),
+    briefPathReferenced: (path) => Promise.resolve(briefs.some((b) => b.pdf_path === path) || orders.some((o) => o.brief_path === path)),
     unsentClosedEmails() {
       const ids = new Set(orderEvents.filter((e) => e.kind === 'brief_only' && e.detail.via === 'hourly'
         && now().getTime() - new Date(e.at ?? now()).getTime() <= 3 * DAY).map((e) => e.order_id!));

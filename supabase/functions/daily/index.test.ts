@@ -387,19 +387,22 @@ Deno.test('orphanBriefs removes a briefs/ object over a day old that no briefs r
   const kept = `${o.id}/v1-${crypto.randomUUID()}.pdf`;
   const orphan = `${o.id}/v2-${crypto.randomUUID()}.pdf`;
   const young = `${o.id}/v3-${crypto.randomUUID()}.pdf`;
+  const legacy = `${o.id}/legacy.pdf`;
+  put(legacy, 9 * DAY); // referenced only by orders.brief_path (an order from before versions)
+  o.brief_path = legacy;
   put(kept, 5 * DAY);
   put(orphan, 2 * DAY);
   put(young, H); // an upload that is still being sent
   s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: null, pdf_path: kept, counted: false, created_at: agoD(5 * DAY) });
   const r = await run(s);
   assertEquals(r.body.steps.orphanBriefs, { removed: 1, failed: 0 });
-  assertEquals([...s.db.briefObjects.keys()].sort(), [kept, young].sort());
+  assertEquals([...s.db.briefObjects.keys()].sort(), [kept, young, legacy].sort());
   assert(!r.text.includes(o.id), 'counts only');
 
   for (let i = 0; i < 203; i++) put(`${o.id}/v9-${crypto.randomUUID()}.pdf`, 3 * DAY);
   const big = await run(s);
   assertEquals(big.body.steps.orphanBriefs, { removed: 200, failed: 0 });
-  assertEquals(s.db.briefObjects.size, 2 + 3);
+  assertEquals(s.db.briefObjects.size, 3 + 3);
 });
 
 Deno.test('orphanUploads and orphanBriefs: a storage failure on one folder is counted and the rest go on', async () => {
