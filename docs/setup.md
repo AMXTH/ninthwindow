@@ -191,6 +191,7 @@ time. Either way the result is the same.
 | `RESEND_API_KEY` | Sends the emails (saved draft, reminder, order link, card check) | Resend → API Keys (`re_…`) |
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
 | `OWNER_EMAIL` | Where the hourly job emails an owner alert when Pushover cannot be reached (an order it could not finish, a refund to make). Alert kind, order number and plan only | Your own address (not secret, but set here) |
+| `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | Send your phone alerts through Pushover (step 12.1). Without them the alert goes to `OWNER_EMAIL` instead | Pushover → your NinthWindow application's API Token, and your own User Key |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
 | `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |
@@ -374,3 +375,79 @@ Write down anything odd and send it as a Dev tools note from `/dev/`.
    20 founding-price slots. Use `/dev/` for notes, not for test payments.
 
 The site is live.
+
+---
+
+## 12. Business app: phone alerts and uptime
+
+Three small jobs, about 30 minutes in all. Do 12.1 first, because the other two use it. Step 8c-2 (the hourly job's Vault
+entry) belongs here too: do it before 12.2 so the alerts have somewhere to come from.
+
+### 12.1 Pushover: alerts on your phone
+
+Pushover is a small app that turns the server's messages into loud phone alerts. It costs a **one-off $4.99 per
+platform** (one for iPhone/iPad, or one for Android) with a 30-day free trial and no subscription. Source:
+pushover.net/pricing. Check the price on that page when you buy, as it can change.
+
+1. Install **Pushover** on your phone and make an account at pushover.net. Your **User Key** is shown on the front page
+   after you log in (a 30-character code). Copy it into your private note.
+2. On pushover.net scroll to **Your Applications** → **Create an Application/API Token**. Name: `NinthWindow`. Leave the
+   rest, tick the box, **Create Application**. Copy the **API Token** into your note.
+3. Set the two function secrets (the same way as step 8b, in a terminal):
+
+       npx supabase@3.5.0 secrets set --project-ref <ref> PUSHOVER_APP_TOKEN='<the API Token>' PUSHOVER_USER_KEY='<your User Key>'
+
+4. Check it: run `select public.invoke_hourly();` or place a test order (step 10). If no alert arrives within a minute,
+   the email to `OWNER_EMAIL` is your fallback; tell your developer.
+
+Never paste these two values into GitHub, a chat or an email.
+
+### 12.2 Uptime checker: UptimeRobot, free
+
+UptimeRobot looks at your site every 5 minutes on its free plan, and sends you a Pushover alert when a page stops
+answering and again when it is back. It never sees anything private: it only loads public pages.
+
+You will watch three addresses:
+
+| Name | Address |
+|---|---|
+| NinthWindow home | `https://ninthwindow.app/` |
+| NinthWindow floor | `https://ninthwindow.app/floor/` |
+| NinthWindow server | `https://<ref>.supabase.co/functions/v1/health` |
+
+1. Go to uptimerobot.com → **Register for FREE**. Confirm your email and log in.
+2. **Connect Pushover first.** Open **Integrations** (or **Integrations & API**) → **Pushover** → **Add integration**.
+   Paste your Pushover **User Key** from 12.1. Under priority, choose **Emergency** (the loud alert that repeats until you
+   tap it) for "down". If the list also asks about "up" (back online), choose **Normal**: a quiet "all clear". If you
+   are asked for a retry time and an expiry, use 60 seconds and 1 hour. Save, then press **Send test notification**: your
+   phone must ring.
+3. **+ New monitor** (button at top left), for each row of the table above:
+   - Monitor type: **HTTP(s)**
+   - Friendly name: the name in the table
+   - URL: the address in the table
+   - Monitoring interval: **5 minutes** (the free plan's setting)
+   - Alert contacts: tick **Pushover** (untick email if you do not want both)
+   - **Create monitor**
+4. Check each monitor shows a green **Up** after a few minutes. The health address should show `{"ok":true}` if you open
+   it in a browser.
+5. Try it once: edit the *server* monitor's URL to `.../functions/v1/health-x`, wait up to 10 minutes
+   for the emergency alert, then change it back and wait for the all-clear.
+
+**If UptimeRobot has no Emergency choice** for Pushover on the free plan (the screens change), tell your developer
+before moving on. The fallback is UptimeObserver (uptimeobserver.com), which offers Pushover Emergency alerts with a
+5-minute free plan; the same three addresses apply.
+
+The health address also keeps the free database from going to sleep.
+
+### 12.3 Gmail: a label for client mail
+
+Replies from clients arrive at `team@ninthwindow.app`. This puts a label on them so you can find them in one click.
+
+1. In Gmail click the gear → **See all settings** → **Filters and Blocked Addresses** → **Create a new filter**.
+2. In **To**, type `team@ninthwindow.app`. Click **Create filter**.
+3. Tick **Apply the label** → **New label…** → name it `NinthWindow · client mail` (with the dot between the words) →
+   **Create**. Also tick **Never send it to Spam**. Click **Create filter**.
+4. Check it: send yourself a test email from another address to `team@ninthwindow.app`. It appears in the new label
+   in the left-hand list.
+
+If the label does not show in the list, hover over **More** in the left-hand list, find the label and click **Show**.

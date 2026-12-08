@@ -245,3 +245,9 @@ The final whole-branch review's fix wave fixed I-1, I-2, I-3, M-1 to M-6, M-9, M
 
 - **Revision costs against build costs.** The usage meter (Plan 3) splits each client order's Claude usage into **build** and **revision** work, and sends both to the business app. Money and Insights (Plan 4) weigh revision costs against the plan price paid, the owner's labor time and the related expenses. The aim is to see when the revision terms need changing, by raising or lowering prices or by changing the rounds. The meter cannot see every company expense, so the business app does the comparison.
 
+## Plan 2, Task 4: health check and uptime checker (2026-12-08)
+
+- `GET /health` (function `health`): 200 `{ok:true}` when `db.ping()` works, 503 `{ok:false}` on any failure (including the rate-limit store being down), 429 over 120 a minute per IP. No CORS use, no detail in answers. Deployed `--no-verify-jwt` with the rest (the deploy loop finds functions by directory; no list to edit).
+- **Uptime checker: UptimeRobot, free plan** (docs/setup.md step 12.2). Its free plan checks every 5 minutes and lists Pushover among its free integrations (UptimeRobot pricing page and integrations help article); its terms (May 2026) allow commercial use on the free plan. Pushover's Emergency priority option inside UptimeRobot could not be confirmed from its docs at build time (vendor pages were not reachable from the build session), so step 12.2 tells the owner to check for it on screen; fallback is UptimeObserver, whose Pushover integration documents Emergency alerts for down and up.
+- Pushover costs a one-off $4.99 per platform after a 30-day trial (pushover.net/pricing).
+
