@@ -1,4 +1,7 @@
-export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one';
+export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
+  | 'brief_ready' | 'brief_updated';
+/** A file sent with the email (Resend takes the content as base64). */
+export type EmailAttachment = { filename: string; content: Uint8Array };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
@@ -25,8 +28,28 @@ interface Copy {
   internal?: boolean;
 }
 
-// Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line).
+// Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
+// brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out).
+
+/** spec §6: the client's brief, with the changes left (or the final wording) and the approve-by date. */
+function briefCopy(subject: string, intro: string, v: Record<string, string>): Copy {
+  const by = v.date ? `Approve by ${v.date}` : '';
+  return {
+    subject,
+    lines: [
+      `${intro} for order #${v.number ?? ''} is attached as a PDF to keep.`,
+      ...(v.final
+        ? [...(by ? [`${by}.`] : []),
+          'This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.']
+        : [`${v.left ?? '3'} of 3 brief changes left${by ? ` · ${by}` : ''}`, 'Want something changed? Just reply to this email.']),
+      ...(v.hold_expired ? ['Your card hold ran out. Confirm your card on your order page to keep your order.'] : []),
+    ],
+    cta: { label: 'Read and approve your brief', urlVar: 'link' },
+  };
+}
 const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
+  brief_ready: (v) => briefCopy('Your NinthWindow brief is ready', 'Your brief', v),
+  brief_updated: (v) => briefCopy('Your NinthWindow brief was updated', 'Your updated brief', v),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
     lines: ['Your answers are safe. Pick up where you left off any time in the next 7 days.'],
@@ -123,12 +146,18 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
   return { subject: c.subject, html, text, internal: !!c.internal };
 }
 
+function base64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 /** Sends via Resend. Throws a generic error on failure (no addresses or bodies in the message). */
 export async function sendEmail(
   to: string,
   template: EmailTemplate,
   vars: Record<string, string>,
-  opts: { apiKey: string; from: string },
+  opts: { apiKey: string; from: string; attachments?: EmailAttachment[] },
   fetchFn: typeof fetch = fetch,
   cards: EmailCard[] = [],
 ): Promise<void> {
@@ -136,7 +165,10 @@ export async function sendEmail(
   const res = await fetchFn('https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: `Bearer ${opts.apiKey}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ from: opts.from, to, subject, html, text, ...(internal ? {} : { reply_to: REPLY_TO }) }),
+    body: JSON.stringify({
+      from: opts.from, to, subject, html, text, ...(internal ? {} : { reply_to: REPLY_TO }),
+      ...(opts.attachments?.length ? { attachments: opts.attachments.map((a) => ({ filename: a.filename, content: base64(a.content) })) } : {}),
+    }),
   });
   if (!res.ok) throw new Error(`email_failed_${res.status}`);
 }

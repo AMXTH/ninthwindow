@@ -42,6 +42,7 @@ export async function sendText(
       method: 'POST',
       headers: { authorization: `Basic ${btoa(`${sid}:${token}`)}`, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ To: o.phone, From: from, Body: body }).toString(),
+      signal: AbortSignal.timeout(10_000), // a hung Twilio must not hold up the caller: a timeout is 'failed'
     });
     if (res.ok) return await done('sent');
     const code = ((await res.json().catch(() => null)) as { code?: unknown } | null)?.code;

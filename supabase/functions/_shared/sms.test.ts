@@ -77,3 +77,12 @@ Deno.test('sendText: a 500, another error code or a network error is failed', as
     assertEquals(kinds(s.db), ['sms_failed']);
   }
 });
+
+Deno.test('sendText: the Twilio call has a timeout signal; a timeout is failed', async () => {
+  const s = setup();
+  await sendText(s.deps, { ...ORDER, orderId: 'o3' }, 'hi');
+  assert(s.calls[0]!.init.signal instanceof AbortSignal, 'a signal is passed');
+  const t = setup(() => { throw new DOMException('Signal timed out.', 'TimeoutError'); });
+  assertEquals(await sendText(t.deps, { ...ORDER, orderId: 'o3' }, 'hi'), 'failed');
+  assertEquals(kinds(t.db), ['sms_failed']);
+});

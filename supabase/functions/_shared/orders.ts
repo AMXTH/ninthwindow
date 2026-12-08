@@ -11,6 +11,13 @@ export const orderLink = (token: string) => `${SITE}/#order-${token}`;
 /** The draft resume link (draft_saved email and the day-5 draft_reminder). */
 export const resumeLink = (token: string) => `${SITE}/#resume-${token}`;
 export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+/** A short date for client emails, 'Thu 10 Dec' (UTC). Empty for no date. */
+export function shortDate(iso: string | null | undefined): string {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('en-US', { timeZone: 'UTC', ...o });
+  return `${part({ weekday: 'short' })} ${part({ day: 'numeric' })} ${part({ month: 'short' })}`;
+}
 
 const cents = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 

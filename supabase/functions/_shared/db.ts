@@ -55,7 +55,16 @@ export interface OrderRow {
   sms_consent_at?: string | null; // ISO
   sms_consent_version?: string | null;
   sms_opted_out_at?: string | null; // ISO
+  /** Briefs (0016): the current version (0 before the first brief) and the client's changes used (0..3). */
+  brief_version?: number;
+  brief_changes?: number;
 }
+
+/** One version of an order's brief (0016). markdown is null for an uploaded PDF. */
+export interface BriefRow { id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string }
+/** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
+export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
+export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -158,6 +167,12 @@ export interface Db {
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
+  /** Writes a PDF to the private `briefs` bucket with x-upsert: true, so a retry of the same version overwrites it. */
+  uploadBriefPdf(path: string, pdf: Uint8Array): Promise<void>;
+  /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
+  sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
+  /** Every version of the order's brief, oldest first. */
+  listBriefs(orderId: string): Promise<BriefRow[]>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
   /** Claims an email_* send for an order: true only for the first caller (unique partial index), or for a
    * taker-over of a claim still unsent after 10 minutes. */
@@ -257,7 +272,7 @@ export interface OwnerSettings {
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
-  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at';
+  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -271,8 +286,9 @@ export interface Deps {
   env: (k: string) => string | undefined;
 }
 
-export function createDb(url: string, serviceRoleKey: string): Db {
-  const sb = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+/** `fetchFn` is for tests only (the real functions use the global fetch). */
+export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof fetch): Db {
+  const sb = createClient(url, serviceRoleKey, { auth: { persistSession: false }, ...(fetchFn ? { global: { fetch: fetchFn } } : {}) });
   return {
     async hitRate(key, windowStart) {
       return must(await sb.rpc('hit_rate', { p_key: key, p_window: windowStart.toISOString() })) as number;
@@ -362,6 +378,21 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     async createBriefUrl(path) {
       const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
       return must(r)!.signedUrl;
+    },
+    async uploadBriefPdf(path, pdf) {
+      const r = await sb.storage.from('briefs').upload(path, pdf, { contentType: 'application/pdf', upsert: true });
+      if (r.error) throw new Error('storage_error');
+    },
+    async sendBrief(b) {
+      const rows = must(await sb.rpc('send_brief', {
+        p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
+      })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
+      if (!rows?.[0]?.outcome) throw new Error('db_error');
+      return rows[0];
+    },
+    async listBriefs(orderId) {
+      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at').eq('order_id', orderId)
+        .order('version')) as BriefRow[] | null) ?? [];
     },
     async setOrderUploads(orderId, uploads) {
       must(await sb.from('orders').update({ uploads }).eq('id', orderId));
@@ -521,6 +552,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
   ownerSettings: OwnerSettings;
+  briefs: (BriefRow & { order_id: string })[];
+  /** The `briefs` bucket: path -> bytes (an upload with the same path overwrites, as x-upsert does). */
+  briefObjects: Map<string, Uint8Array>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -541,6 +575,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     briefHours: 72,
   };
   let alertSeq = 0;
+  const briefs: (BriefRow & { order_id: string })[] = [];
+  const briefObjects = new Map<string, Uint8Array>();
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
@@ -551,7 +587,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -705,6 +741,39 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
+    uploadBriefPdf(path, pdf) {
+      briefObjects.set(path, pdf);
+      return Promise.resolve();
+    },
+    // Mirrors SQL send_brief (pgTAP tests the real one, including the row lock).
+    sendBrief(b) {
+      const o = orders.find((x) => x.id === b.orderId);
+      if (!o) return Promise.resolve({ outcome: 'not_found' as const, version: null, changes: null });
+      const version = o.brief_version ?? 0;
+      const changes = o.brief_changes ?? 0;
+      const no = (outcome: BriefOutcome) => Promise.resolve({ outcome, version, changes });
+      if (version !== b.expectedVersion) return no('stale');
+      if (!['submitted', 'brief'].includes(o.stage)) return no('wrong_stage');
+      if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return no('not_paid');
+      const counted = version > 0 && changes < 3;
+      const extra = version > 0 && !counted;
+      if (extra && !b.force) return no('limit');
+      const next = { version: version + 1, changes: changes + (counted ? 1 : 0) };
+      briefs.push({
+        id: briefs.length + 1, order_id: o.id, version: next.version, markdown: b.markdown, pdf_path: b.pdfPath, counted,
+        created_at: now().toISOString(),
+      });
+      const fromStage = o.stage;
+      Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
+      if (version === 0) {
+        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null });
+        return Promise.resolve({ outcome: 'sent' as const, ...next });
+      }
+      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null });
+      return Promise.resolve({ outcome: 'updated' as const, ...next });
+    },
+    listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
+      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r }))),
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;

@@ -1,0 +1,120 @@
+import { endpoint, json, readJson } from '../_shared/http.ts';
+import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
+import { requireOwner } from '../_shared/owner.ts';
+import { MAX_BRIEF_CHARS } from '../_shared/markdown.ts';
+import { briefPdf } from '../_shared/briefPdf.ts';
+import { sendEmail } from '../_shared/email.ts';
+import { sendText, textBody } from '../_shared/sms.ts';
+import { RESOLVED_BY } from '../_shared/alerts.ts';
+import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
+import { orderLink, shortDate } from '../_shared/orders.ts';
+
+const MAX_PDF = 8 * 1024 * 1024;
+/** An 8 MB PDF as base64, plus room for the rest of the JSON. */
+const MAX_REQUEST = 12 * 1024 * 1024;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** The uploaded PDF's bytes, or null when it is not base64, over 8 MB, or does not start with %PDF-. */
+function decodePdf(s: string): Uint8Array | null {
+  if (s.length % 4 !== 0 || s.length > Math.ceil(MAX_PDF / 3) * 4 || !BASE64.test(s)) return null;
+  let bin: string;
+  try {
+    bin = atob(s);
+  } catch {
+    return null;
+  }
+  if (bin.length > MAX_PDF || !bin.startsWith('%PDF-')) return null;
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+async function link(deps: Deps, o: OrderRow): Promise<string | null> {
+  const secret = deps.env('ORDER_TOKEN_SECRET');
+  if (!hasTokenSecret(secret) || !o.stripe_session_id) return null;
+  return orderLink(await orderToken(secret, o.stripe_session_id));
+}
+
+/**
+ * POST { orderId, expectedVersion, markdown? | pdfBase64?, force? } -> { outcome, version, changes, emailed, texted }.
+ * The owner sends the first brief or an update. Exactly one of markdown (pasted, made into a PDF here) or pdfBase64
+ * (an uploaded PDF, stored and attached as it is). The PDF goes to briefs/<orderId>/v<expectedVersion+1>.pdf with
+ * upsert, so a retry of the same version overwrites it; send_brief then counts the version once (Review Focus 2):
+ *   400 bad_request   a body that is not exactly that
+ *   404 not_found     no such order
+ *   409 stale         the order is past expectedVersion ({ version } is where it is): sent from another tap or device
+ *   409 limit         all 3 changes used: the owner may confirm and send again with force (not counted)
+ *   409 wrong_stage / not_paid
+ * Then the client gets brief_ready or brief_updated with the PDF attached, a text when they opted in, and the
+ * order's new-order and brief-due alerts are dismissed. A failed email or text never fails the call: emailed or
+ * texted is false. Never charges or touches the hold. Logs reason codes only.
+ */
+export function makeHandler(deps: Deps) {
+  return endpoint('owner-brief', async (req, origin) => {
+    const owner = await requireOwner(deps, req, origin);
+    if (owner instanceof Response) return owner;
+
+    const bad = () => json({ error: 'bad_request' }, 400, origin);
+    const b = await readJson(req, MAX_REQUEST);
+    if (!b || typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
+    const { orderId, expectedVersion, markdown, pdfBase64, force } = b;
+    if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) return bad();
+    if (force !== undefined && typeof force !== 'boolean') return bad();
+    if ((markdown === undefined) === (pdfBase64 === undefined)) return bad();
+    let md: string | null = null;
+    let uploaded: Uint8Array | null = null;
+    if (markdown !== undefined) {
+      if (typeof markdown !== 'string' || markdown.trim() === '' || markdown.length > MAX_BRIEF_CHARS) return bad();
+      md = markdown;
+    } else {
+      uploaded = typeof pdfBase64 === 'string' ? decodePdf(pdfBase64) : null;
+      if (!uploaded) return bad();
+    }
+
+    const o = await deps.db.getOrder(orderId);
+    if (!o) return json({ error: 'not_found' }, 404, origin);
+    // A repeat of a version already sent must not overwrite that version's PDF: refuse it before the upload.
+    if ((o.brief_version ?? 0) !== expectedVersion) return json({ error: 'stale', version: o.brief_version ?? 0 }, 409, origin);
+
+    const now = deps.now();
+    const pdf = uploaded ?? await briefPdf(md!, {
+      number: o.number, firstName: o.first_name, date: `${shortDate(now.toISOString())} ${now.getUTCFullYear()}`,
+    });
+    const pdfPath = `${o.id}/v${expectedVersion + 1}.pdf`;
+    await deps.db.uploadBriefPdf(pdfPath, pdf);
+
+    const r = await deps.db.sendBrief({ orderId: o.id, expectedVersion, markdown: md, pdfPath, force: force === true });
+    if (r.outcome === 'stale') return json({ error: 'stale', version: r.version }, 409, origin);
+    if (r.outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
+    if (r.outcome !== 'sent' && r.outcome !== 'updated') return json({ error: r.outcome }, 409, origin);
+    const changes = r.changes ?? 0;
+
+    const url = await link(deps, o);
+    if (!url) console.error('owner_brief_no_link');
+    let emailed = false;
+    if (o.client_email) {
+      try {
+        await sendEmail(o.client_email, r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', {
+          link: url ?? '', number: String(o.number), date: shortDate(o.hold_expires_at), left: String(Math.max(0, 3 - changes)),
+          final: changes >= 3 ? '1' : '', hold_expired: o.payment_state === 'hold_expired' ? '1' : '',
+        }, {
+          apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '',
+          attachments: [{ filename: `NinthWindow-brief-${o.number}.pdf`, content: pdf }],
+        }, deps.fetch);
+        emailed = true;
+      } catch (e) {
+        console.error('owner_brief_email_failed', e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error');
+      }
+    }
+    const texted = url
+      ? await sendText(deps, { orderId: o.id, phone: o.phone ?? null, consentAt: o.sms_consent_at ?? null, optedOutAt: o.sms_opted_out_at ?? null },
+        textBody(r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', url)) === 'sent'
+      : false;
+    await deps.db.dismissAlerts(o.id, RESOLVED_BY.brief_sent).catch(() => console.error('owner_brief_dismiss_failed'));
+
+    return json({ outcome: r.outcome, version: r.version, changes, emailed, texted }, 200, origin);
+  });
+}
+
+if (import.meta.main) {
+  Deno.serve(makeHandler({ db: dbFromEnv(), fetch, now: () => new Date(), env: (k) => Deno.env.get(k) }));
+}
