@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ACCESS_TOKEN, LINK_HASH, mockAuth, mockFunctions } from './mock.ts';
 
-const FLOOR = { 'owner-floor': () => ({ json: { briefsOwed: 0, counts: {}, needsYou: [] } }) };
+const FLOOR = { 'owner-floor': () => ({ json: { briefsOwed: 0, nextDue: null, line: { submitted: 0, brief: 0, approved: 0, declined: 0 }, needsYou: [], keys: [] } }) };
 
 async function signIn(page: Page) {
   await page.getByRole('button', { name: 'Sign in with your fingerprint' }).click();
@@ -31,7 +31,7 @@ test('a fingerprint sign-in opens the Floor, and owner calls carry the session',
   // the session survives a reload
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Floor' })).toBeVisible();
-  await expect(page.getByText('Signed in.')).toBeVisible();
+  await expect(page.getByText('Briefs owed')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

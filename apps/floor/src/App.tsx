@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
+import './floor.css';
 import { Card } from '@nw/ui/Card.tsx';
 import { Pill } from '@nw/ui/Pill.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { canonicalHash, useRoute, type Route } from './router.ts';
 import { declinePasskey, registerPasskey, startAuth, useSession } from './auth.ts';
-import { ownerFetch, OwnerError } from './api.ts';
 import { useFloorProbe } from './devtools/probe.ts';
 import { SignIn } from './screens/SignIn.tsx';
+import { Floor } from './screens/Floor.tsx';
+import { Orders } from './screens/Orders.tsx';
+import { Order } from './screens/Order.tsx';
+import { Settings } from './screens/Settings.tsx';
+import { BottomBar } from './screens/parts.tsx';
 
 /**
  * The Floor's shell: sign-in until there is a session, then the screen for the route. A sign-out (or a 401/403 from
@@ -38,40 +43,21 @@ export function App() {
         <>
           {offerPasskey && <PasskeyOffer />}
           <Screen route={route} />
+          <BottomBar route={route} />
         </>
       )}
     </main>
   );
 }
 
-/** Placeholders until the screens arrive (Plan 2 Task 12). The Floor checks the session with the server. */
+/** The screen for the route. Each order gets its own instance, so nothing carries over from the last one. */
 function Screen({ route }: { route: Route }) {
   switch (route.name) {
-    case 'floor': return <FloorCheck />;
-    case 'orders': return <section className="nw-screen"><h1>Orders</h1></section>;
-    case 'order': return <section className="nw-screen"><h1>Order</h1></section>;
-    case 'settings': return <section className="nw-screen"><h1>Settings</h1></section>;
+    case 'floor': return <Floor />;
+    case 'orders': return <Orders />;
+    case 'order': return <Order key={route.id} id={route.id} />;
+    case 'settings': return <Settings />;
   }
-}
-
-function FloorCheck() {
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
-  useEffect(() => {
-    let live = true;
-    ownerFetch('owner-floor', { body: '{}' })
-      .then(() => live && setState('ready'))
-      .catch((e: unknown) => {
-        // 401/403 have already signed out
-        if (live && !(e instanceof OwnerError && (e.status === 401 || e.status === 403))) setState('failed');
-      });
-    return () => { live = false; };
-  }, []);
-  return (
-    <section className="nw-screen">
-      <h1>Floor</h1>
-      <p aria-live="polite">{state === 'loading' ? 'Loading…' : state === 'ready' ? 'Signed in.' : "Couldn't reach the server. Try again in a moment."}</p>
-    </section>
-  );
 }
 
 /** Once, after an email-link sign-in, when the account has no passkey: register this phone's fingerprint. */

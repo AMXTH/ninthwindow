@@ -59,3 +59,50 @@ export async function ownerFetch<T = unknown>(path: string, { timeoutMs, ...init
   if (!res.ok) throw new OwnerError(res.status, code);
   return data as T;
 }
+
+// ---------- what the owner functions answer (supabase/functions/owner-*) ----------
+
+export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
+export type PaymentState =
+  | 'fee_paid' | 'hold_pending' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
+
+/** owner-floor */
+export type FloorView = {
+  briefsOwed: number;
+  nextDue: { orderId: string; number: number; firstName: string; dueAt: string } | null;
+  line: { submitted: number; brief: number; approved: number; declined: number };
+  needsYou: { id: number; kind: string; orderId: string | null; number: number | null; title: string; createdAt: string; priority: number }[];
+  /** Key dates within 5 days of expiring, or past. They are not alerts: they leave when the date is edited or removed. */
+  keys: { key: string; label: string; expires: string; doc: string; daysLeft: number }[];
+};
+
+/** owner-order { list: true } */
+export type OrderRow = {
+  id: string; number: number; firstName: string; plan: string; stage: Stage; paymentState: PaymentState | null;
+  nextDeadline: { kind: 'brief_due' | 'hold_ends'; at: string | null } | null;
+};
+
+/** owner-order { orderId } */
+export type OwnerOrder = {
+  order: {
+    id: string; number: number; firstName: string; plan: string; stage: Stage; paymentState: PaymentState | null;
+    feeCents: number; holdCents: number; holdExpiresAt: string | null; createdAt: string | null; dueAt: string | null;
+    briefVersion: number; briefChanges: number;
+    /** Always null until the second-chance offer arrives. */
+    secondChanceUntil: string | null;
+  };
+  summary: { key: string; title: string; text: string; flagged: boolean; note: string }[];
+  refLinks: { url: string; note: string }[];
+  photos: { url: string }[];
+  briefs: { version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string }[];
+  timeline: { kind: string; at: string; text: string }[];
+  /** Only when asked with reveal: true. */
+  contact?: { email: string | null; phone: string | null };
+};
+
+/** owner-brief */
+export type BriefAnswer = { outcome: 'sent' | 'updated'; version: number; changes: number; emailed: boolean; texted: boolean };
+
+export type KeyDate = { key: string; label: string; expires: string; doc: string };
+/** owner-settings */
+export type OwnerSettings = { smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number };

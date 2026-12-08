@@ -1,9 +1,10 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
-import type { PlanId } from '@ninthwindow/shared';
+import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { Key } from './Key.tsx';
 
 export const PLAN_ORDER: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
-export const PLAN_NAME: Record<PlanId, string> = { starter: 'Starter', two_weeks: '2 weeks', thirty_days: '30 days' };
+/** The plan names live in @ninthwindow/shared (the Floor uses them too). */
+export { PLAN_NAME };
 /** What each plan gives, in one line (the owner's revision model, docs/spec/business-plan.html). */
 export const PLAN_LINE: Record<PlanId, string> = {
   starter: '3 rounds of changes within 72 hours.',
