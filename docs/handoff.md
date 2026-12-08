@@ -10,12 +10,22 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - Owner setup guide: `docs/setup.md`.
 - **First deploy and live fixes (2026-12-07).** Setup §3–9 is done, and the site is live in Stripe's sandbox. On the first test, every save failed with a 500: new Supabase projects don't give `service_role` table access, which migration 0011 fixed. The owner then reviewed the summary and plan screens, which led to the per-card summary updates and the plan lines (migration 0012, design and plan dated 2026-12-07). The owner test session (setup.md §10) continues from step 1.
 - **Pearl cube, intro, order page and email summaries (2026-12-07).** The owner's second test led to: the pearl cube on the question pages and the Thank you page, an intro after Begin, pearl app icons, a fuller order page, and the client's request in the order and save-for-later emails, with replies going to `team@ninthwindow.app` (ImprovMX, set up). Design and plan are dated 2026-12-07. Marketing material should use the pearl cube images (`apps/client/public/icons/icon-512.png`, `email-cube.png`).
-- **Plan 2 (the business app) is built (2026-12-08), on branch `claude/festive-ride-x709oe`; the owner merges it through a pull request.**
+- **Plan 2 (the business app) is built, merged and deployed (2026-12-08, PR #11).** Migrations 0013–0020 and the new functions deployed green. The setup guide is now split: `docs/setup.md` (client site) and `docs/setup-business-app.md` (business app, steps 1–7). The owner is working through the business app guide now.
   - What it is: the Floor at `ninthwindow.app/floor/` (an installable app, passkey sign-in with an email-link recovery); sound-coded Pushover alerts with an email fallback and an hourly job; sending a brief and up to 3 updates (PDF copy, email, optional text); close an order for the client; key renewal reminders and settings; one client-confirmed second chance when a card hold runs out, then brief-only; optional order-update texts (off).
   - Plan: `docs/superpowers/plans/2026-12-08-plan-2-business-app.md`. Spec: `docs/superpowers/specs/2026-12-08-plan-2-business-app-design.md`. Every ruling: `docs/decisions.md`, section "Plan 2: the business app".
   - Plan 1's carry-overs N-1, N-2, M-6 and M-8 and the stale `stripe_payment_method` are done. Still open from the Plan 1 list: M-7 (`clientIp` headers, checked in setup.md 10 step 10), the contract-test recommendation, and T12.
   - Not yet run against the real services: the Supabase passkeys beta, UptimeRobot's Emergency alerts, Pushover, Twilio. The owner list below is what finishes that.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
+
+## Start here next session
+
+1. **Business app time zone: Eastern (owner request, 2026-12-08).** The owner lives on the East Coast (sometimes Central or Mountain, never Pacific). Today:
+   - the Floor shows times in the phone's own time zone (no fixed zone), so it shifts when the owner travels;
+   - client emails and texts show deadlines with `deadline()` in `supabase/functions/_shared/orders.ts`, fixed to **Pacific** with "PT" (final review I-3: a labelled time is never a day off).
+
+   Change: the Floor shows every time in `America/New_York`, labelled "ET", wherever the owner reads it (Floor, Orders, Order, alerts' text, key dates). Recommendation to confirm with the owner first: switch the client emails and texts to ET too, so the owner and the client see the same labelled time (a labelled time is correct anywhere). Update the tests at the 00:00–05:00 UTC edge (ET is UTC−5, or −4 in summer), the e2e date checks, and `docs/decisions.md` (I-3 entry). Branch, PR, wait for CI, as `CLAUDE.md` says.
+2. **Help the owner finish `docs/setup-business-app.md`.** Two things couldn't be checked when it was written: the Supabase passkeys beta switch and its field names (step 5), and whether UptimeRobot offers Emergency priority for Pushover (step 3; fallback UptimeObserver). The owner reads files on a phone: send files with the file-send tool, or give GitHub links, not bare paths.
+3. **Small leftovers from the Plan 2 review** (not urgent): alert titles show internal names ("stuck fee paid") instead of plain words; on narrow screens the Dev tools tab partly covers the Floor's "All orders" link; Android asks once before several photo downloads.
 
 ## Source of truth for what to build
 
