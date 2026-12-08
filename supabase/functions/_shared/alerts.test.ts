@@ -1,7 +1,7 @@
 import { assertEquals, assertStringIncludes, assert } from 'jsr:@std/assert@1';
 import { createFakeDb } from './db.ts';
 import type { Deps } from './db.ts';
-import { ALERT_STYLE, alertTitle, deliverAlert, raiseAlert, RESOLVED_BY } from './alerts.ts';
+import { alertForOrder, ALERT_STYLE, alertTitle, deliverAlert, raiseAlert, RESOLVED_BY } from './alerts.ts';
 
 type Call = { url: string; body: string };
 function setup(respond: (url: string) => Response | Error, env: Record<string, string> = {}) {
@@ -173,4 +173,29 @@ Deno.test('R6: a Pushover call that never answers is cut off by its signal and c
     AbortSignal.timeout = real;
   }
   assertEquals(ms, 10_000);
+});
+
+Deno.test('the email fallback carries a 10 second timeout signal and a hung Resend counts as failed', async () => {
+  const seen: (AbortSignal | null | undefined)[] = [];
+  const { deps, db } = setup((u) => (u.includes('pushover') ? new Error('net') : new Error('hung')));
+  const inner = deps.fetch;
+  const f = ((url: string, init: RequestInit) => {
+    if (url.includes('resend')) seen.push(init.signal);
+    return inner(url, init);
+  }) as typeof fetch;
+  assertEquals(await raiseAlert({ ...deps, fetch: f }, base), 'failed');
+  assert(seen[0] instanceof AbortSignal && !seen[0].aborted);
+  assertEquals(db.ownerAlerts[0].send_attempts, 1);
+});
+
+Deno.test('alertForOrder dismisses even when the raise throws, and a failing dismiss is logged, not thrown', async () => {
+  const { deps, db } = setup(ok);
+  const id = crypto.randomUUID();
+  await db.addOwnerAlert({ orderId: id, kind: 'new_order', dedupeKey: `new_order:${id}`, priority: 0, title: 'x' });
+  db.orders.push({ id, number: 5, plan: 'starter' } as never);
+  db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  await alertForOrder(deps, id, 'approved', RESOLVED_BY.approved);
+  assert(db.ownerAlerts[0].dismissed_at, 'the open new_order alert is dismissed');
+  db.dismissAlerts = () => Promise.reject(new Error('db_error'));
+  await alertForOrder(deps, id, 'approved', RESOLVED_BY.approved); // must not throw
 });

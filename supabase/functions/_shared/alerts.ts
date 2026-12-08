@@ -75,8 +75,10 @@ async function viaEmail(deps: Deps, row: OwnerAlertRow): Promise<boolean> {
   const to = deps.env('OWNER_EMAIL');
   if (!to) return false;
   try {
+    // Same 10 s limit as Pushover: a hung Resend must not stall the hourly run.
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
     await sendEmail(to, 'owner_alert_one', { title: row.title },
-      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed);
     return true;
   } catch {
     return false;
@@ -122,8 +124,13 @@ export async function alertForOrder(deps: Deps, orderId: string, kind: AlertKind
   try {
     const o = await deps.db.getOrder(orderId);
     if (o) await raiseAlert(deps, { orderId, kind, dedupeKey: `${kind}:${orderId}`, order: { number: o.number, plan: o.plan } });
-    if (dismiss.length) await deps.db.dismissAlerts(orderId, dismiss);
   } catch {
     console.warn('alert_failed', kind);
+  }
+  // Its own guard: a failed raise must not leave the order's old alerts open (nothing else retries the dismiss).
+  try {
+    if (dismiss.length) await deps.db.dismissAlerts(orderId, dismiss);
+  } catch {
+    console.warn('alert_dismiss_failed', kind);
   }
 }

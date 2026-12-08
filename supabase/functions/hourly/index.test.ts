@@ -63,7 +63,7 @@ Deno.test('briefDue raises brief_due:<orderId> for briefs due within 12 h (and l
   await seedOrder(s.db, { number: 1004, stage: 'brief', payment_state: 'held', created_at: ago(100) });
   const r = await run(s);
   assertEquals(r.status, 200);
-  assertEquals(r.body.steps.briefDue, { due: 2, raised: 2, duplicate: 0, failed: 0 });
+  assertEquals(r.body.steps.briefDue, { due: 2, raised: 2, duplicate: 0, failed: 0, deferred: 0 });
   assertEquals(keys(s).filter((k) => k.startsWith('brief_due')), [`brief_due|brief_due:${late.id}`, `brief_due|brief_due:${soon.id}`].sort());
   const t = (n: number) => s.db.ownerAlerts.find((a) => a.dedupe_key === `brief_due:${n === 1001 ? soon.id : late.id}`)!;
   assertEquals([t(1001).title, t(1001).priority, t(1001).order_id], ['Brief due · #1001 · two_weeks', 1, soon.id]);
@@ -79,7 +79,7 @@ Deno.test('holdEnding raises hold_ending:<orderId>:<hold_expires_at>, with "fina
   await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held', hold_expires_at: ahead(30) });
   await seedOrder(s.db, { number: 1004, stage: 'approved', payment_state: 'captured', hold_expires_at: ahead(2) });
   const r = await run(s);
-  assertEquals(r.body.steps.holdEnding, { due: 2, raised: 2, duplicate: 0, failed: 0 });
+  assertEquals(r.body.steps.holdEnding, { due: 2, raised: 2, duplicate: 0, failed: 0, deferred: 0 });
   const rows = s.db.ownerAlerts.filter((a) => a.kind === 'hold_ending');
   assertEquals(rows.map((a) => a.dedupe_key).sort(), [`hold_ending:${waiting.id}:${exp1}`, `hold_ending:${final.id}:${exp2}`].sort());
   assertEquals(rows.find((a) => a.order_id === waiting.id)!.title, 'Hold ends in under a day · #1001 · two_weeks');
@@ -96,7 +96,7 @@ Deno.test('events raises stuck or refund_needed per event, dedupe event:<event_i
   push('email_order_received'); // not alertable
   push('stuck_fee_paid', o.id, ago(60)); // older than 2 days
   const r = await run(s);
-  assertEquals(r.body.steps.events, { due: 9, raised: 9, duplicate: 0, failed: 0 });
+  assertEquals(r.body.steps.events, { due: 9, raised: 9, duplicate: 0, failed: 0, deferred: 0 });
   const byKind = (k: string) => s.db.ownerAlerts.filter((a) => a.kind === k).length;
   assertEquals([byKind('stuck'), byKind('refund_needed')], [6, 3]);
   const evs = await s.db.alertableEvents();
@@ -119,10 +119,10 @@ Deno.test('a second hourly run raises nothing new and sends no second push', asy
   const n = s.pushes.length;
   assertEquals(n, 3);
   const second = await run(s);
-  assertEquals(second.body.steps.briefDue, { due: 1, raised: 0, duplicate: 1, failed: 0 });
-  assertEquals(second.body.steps.holdEnding, { due: 1, raised: 0, duplicate: 1, failed: 0 });
-  assertEquals(second.body.steps.events, { due: 1, raised: 0, duplicate: 1, failed: 0 });
-  assertEquals(second.body.steps.retry, { due: 0, sent: 0, failed: 0 });
+  assertEquals(second.body.steps.briefDue, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.holdEnding, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.events, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.retry, { due: 0, sent: 0, failed: 0, deferred: 0 });
   assertEquals(s.db.ownerAlerts.length, 3);
   assertEquals(s.pushes.length, n);
   assertEquals(second.body.ok, true);
@@ -146,12 +146,14 @@ Deno.test('retry delivers stored alerts that failed, and the answer is counts on
   const down = await run(s);
   assertEquals(down.body.ok, false);
   assertEquals(down.body.steps.briefDue.failed, 1);
-  assertEquals(down.body.steps.retry, { due: 1, sent: 0, failed: 1 });
-  assertEquals(s.db.ownerAlerts[0].send_attempts, 2, 'one try when raised, one by the retry step');
+  assertEquals(down.body.steps.retry, { due: 0, sent: 0, failed: 0, deferred: 0 }, 'what this run raised is not retried in it');
+  assertEquals(s.db.ownerAlerts[0].send_attempts, 1);
+  assertEquals((await run(s)).body.steps.retry, { due: 1, sent: 0, failed: 1, deferred: 0 });
+  assertEquals(s.db.ownerAlerts[0].send_attempts, 2, 'the next hour retries it');
   s.setPushover('ok');
   const up = await run(s);
   assertEquals(up.body.ok, true);
-  assertEquals(up.body.steps.retry, { due: 1, sent: 1, failed: 0 });
+  assertEquals(up.body.steps.retry, { due: 1, sent: 1, failed: 0, deferred: 0 });
   assert(s.db.ownerAlerts[0].sent_at);
   assertEquals((await run(s)).body.steps.retry.due, 0);
   for (const text of [down.text, up.text]) {
@@ -178,6 +180,36 @@ Deno.test('an alert that throws on one item does not stop the rest', async () =>
   const real = s.db.addOwnerAlert;
   s.db.addOwnerAlert = (x) => (x.orderId === a.id ? Promise.reject(new Error('db_error')) : real(x));
   const r = await run(s);
-  assertEquals(r.body.steps.briefDue, { due: 2, raised: 1, duplicate: 0, failed: 1 });
+  assertEquals(r.body.steps.briefDue, { due: 2, raised: 1, duplicate: 0, failed: 1, deferred: 0 });
   assert(r.logs.includes('alert_failed brief_due'), r.logs);
+});
+
+Deno.test('a run stops raising and retrying after 45 s: the rest are deferred, stay unsent, and are picked up next hour', async () => {
+  const s = setup();
+  for (let i = 0; i < 4; i++) await seedOrder(s.db, { number: 1001 + i, stage: 'submitted', payment_state: 'held', created_at: ago(70), id: crypto.randomUUID() });
+  const inner = s.deps.fetch;
+  // every Pushover call "takes" 20 s on the injected clock
+  const slow = ((u: string, i: RequestInit) => (s.setClock(new Date(s.deps.now().getTime() + 20_000)), inner(u, i))) as typeof fetch;
+  s.deps.fetch = slow;
+  const r = await run(s);
+  assertEquals(r.body.steps.briefDue, { due: 4, raised: 3, duplicate: 0, failed: 0, deferred: 1 });
+  assertEquals(r.body.steps.holdEnding.due + r.body.steps.events.due, 0);
+  assertEquals(r.body.steps.retry.due, 0);
+  assertEquals(s.db.ownerAlerts.length, 3);
+  // next hour (clock reset): the fourth is raised
+  s.setClock(T0);
+  const next = await run(s);
+  assertEquals(next.body.steps.briefDue.raised, 1);
+  assertEquals(s.db.ownerAlerts.length, 4);
+});
+
+Deno.test('the retry step also stops at the budget and defers the rest', async () => {
+  const s = setup({ pushover: 'down', env: { OWNER_EMAIL: undefined } });
+  for (let i = 0; i < 3; i++) {
+    await s.db.addOwnerAlert({ orderId: null, kind: 'stuck', dedupeKey: `old:${i}`, priority: 2, title: 'Order stuck' });
+  }
+  const inner = s.deps.fetch;
+  s.deps.fetch = ((u: string, i: RequestInit) => (s.setClock(new Date(s.deps.now().getTime() + 30_000)), inner(u, i))) as typeof fetch;
+  const r = await run(s);
+  assertEquals(r.body.steps.retry, { due: 3, sent: 0, failed: 2, deferred: 1 });
 });
