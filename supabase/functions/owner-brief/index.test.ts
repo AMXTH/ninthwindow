@@ -79,7 +79,7 @@ Deno.test('owner-brief: first brief from Markdown: PDF upload at v1, brief_ready
   const [mail] = emails(s.calls);
   assertEquals(mail.to, 'ann@example.com');
   assertEquals(mail.subject, 'Your NinthWindow brief is ready');
-  assert(String(mail.text).includes('3 of 3 brief changes left · Approve by Thu 10 Dec'));
+  assert(String(mail.text).includes('3 of 3 brief changes left · Approve by Thu 10 Dec, 2:00 am PT'));
   assert(String(mail.text).includes(link));
   assertEquals(mail.attachments.length, 1);
   assertEquals(mail.attachments[0].filename, 'NinthWindow-brief-1001.pdf');
@@ -168,6 +168,27 @@ Deno.test('owner-brief: an uploaded PDF is stored and attached as it is; updates
   assertEquals(s.db.briefObjects.size, 5);
 });
 
+Deno.test('owner-brief: the Resend call has a 10 s timeout, so a hung Resend cannot hold the send', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  const call = s.calls.find((c) => c.url === 'https://api.resend.com/emails')!;
+  assert(call.init?.signal instanceof AbortSignal, 'the email fetch carries an abort signal');
+  assertEquals(call.init.signal.aborted, false);
+});
+
+Deno.test('owner-brief: a timed-out Resend is emailed:false with a 200; the brief is still sent', async () => {
+  const s = setup({ resend: () => { throw new DOMException('timed out', 'TimeoutError'); } });
+  const o = await seed(s.db);
+  const logs = await captureLogs(async () => {
+    const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }));
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).emailed, false);
+  });
+  assert(logs.includes('owner_brief_email_failed'));
+  assertEquals(o.stage, 'brief');
+});
+
 Deno.test('owner-brief: a Resend failure is emailed:false with a 200; the brief is still sent', async () => {
   const s = setup({ resend: () => new Response('{}', { status: 500 }) });
   const o = await seed(s.db);
@@ -200,13 +221,13 @@ Deno.test('owner-brief (§13): the first brief on an expired hold opens the seco
   assertEquals(e.subject, 'Your NinthWindow brief is ready');
   const link = orderLink(await orderToken(SECRET, 'cs_1'));
   assert(String(e.text).includes('Your card hold ran out. Confirm your card on your order page to keep your order.'));
-  assert(String(e.text).includes('Do this by Wed 9 Dec.'));
+  assert(String(e.text).includes('Do this by Wed 9 Dec, 2:00 am PT.'));
   assert(String(e.text).includes(`Confirm your card: ${link}`));
 
   // an update inside the window repeats the offer with the same date; the window is not moved
   assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# Hi again' }))).status, 200);
   assertEquals(o.second_chance_until, '2026-12-09T10:00:00.000Z');
-  assert(String(emails(s.calls)[1].text).includes('Do this by Wed 9 Dec.'));
+  assert(String(emails(s.calls)[1].text).includes('Do this by Wed 9 Dec, 2:00 am PT.'));
 });
 
 Deno.test('owner-brief (R20): if the second chance cannot be opened after the first brief on an expired hold, the owner is alerted (kind and number only)', async () => {
@@ -245,6 +266,14 @@ Deno.test('owner-brief (§13): an update after the chance was used or passed off
   const text = String(emails(s.calls)[0].text);
   assert(!text.includes('Confirm your card'), text);
   assert(text.includes('Read and approve your brief'));
+});
+
+Deno.test('owner-brief: the approve-by date is Pacific time with the hour, so a hold ending 00:00-08:00 UTC is not a day late', async () => {
+  const s = setup();
+  await seed(s.db, { hold_expires_at: '2026-12-11T05:00:00.000Z' });
+  const o = s.db.orders[0];
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  assert(String(emails(s.calls)[0].text).includes('Approve by Thu 10 Dec, 9:00 pm PT'));
 });
 
 Deno.test('owner-brief: a held hold whose end has passed gives no approve-by date either', async () => {

@@ -7,7 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 import { raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
-import { orderLink, shortDate } from '../_shared/orders.ts';
+import { deadline, orderLink, shortDate } from '../_shared/orders.ts';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** An 8 MB PDF as base64, plus room for the rest of the JSON. */
@@ -124,15 +124,17 @@ export function makeHandler(deps: Deps) {
     const holdActive = o.payment_state === 'held' && !!o.hold_expires_at && new Date(o.hold_expires_at) > now;
     const until = await secondChance(deps, o, r.outcome === 'sent', now);
     let emailed = false;
+    // 10 s, as the alert emails: a hung Resend must not hold the owner's send (a timeout is emailed:false).
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
     if (o.client_email) {
       try {
         await sendEmail(o.client_email, r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', {
-          link: url ?? '', number: String(o.number), date: holdActive ? shortDate(o.hold_expires_at) : '', left: String(Math.max(0, 3 - changes)),
-          final: changes >= 3 ? '1' : '', hold_expired: until ? '1' : '', until: shortDate(until),
+          link: url ?? '', number: String(o.number), date: holdActive ? deadline(o.hold_expires_at) : '', left: String(Math.max(0, 3 - changes)),
+          final: changes >= 3 ? '1' : '', hold_expired: until ? '1' : '', until: deadline(until),
         }, {
           apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '',
           attachments: [{ filename: `NinthWindow-brief-${o.number}.pdf`, content: pdf }],
-        }, deps.fetch);
+        }, timed);
         emailed = true;
       } catch (e) {
         console.error('owner_brief_email_failed', e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error');

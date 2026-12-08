@@ -6,7 +6,7 @@ import { emailCards } from '../_shared/emailCards.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
-import { isPlan, isTier, orderLink, shortDate, usd } from '../_shared/orders.ts';
+import { deadline, isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -147,7 +147,7 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
   try {
     const vars = {
       link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0),
-      until: shortDate(o.second_chance_until),
+      until: deadline(o.second_chance_until),
     };
     const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
     await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch, cards);

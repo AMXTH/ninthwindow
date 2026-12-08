@@ -39,10 +39,10 @@ function dueBy(createdAt: string | null): string {
   return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
 }
 const weekday = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { weekday: 'short' }) : '—');
-/** 'Thu 10 Dec' */
-const shortDate = (iso: string) => {
-  const p = Object.fromEntries(new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
-    .replace(',', '').split(' ').map((w, i) => [['weekday', 'day', 'month'][i]!, w]));
+/** 'Thu 10 Dec', in the device's time zone (or `timeZone`), from Intl's parts. */
+export const shortDate = (iso: string, timeZone?: string) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { weekday: 'short', day: 'numeric', month: 'short', timeZone })
+    .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
   return `${p.weekday} ${p.day} ${p.month}`;
 };
 /** The page's brief link: the new `brief`, or the older `briefUrl` a cached page's server still sends. */
@@ -425,7 +425,10 @@ export function Order({ token }: { token: string }) {
                 <p className="nw-sm">Want something changed? Reply to the brief email.</p>
               </>
             ) : (
-              <p className="nw-sm">This is your final brief.</p>
+              <>
+                <p className="nw-sm">This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.</p>
+                {approveBy && <p className="nw-sm">Approve by {approveBy}</p>}
+              </>
             ))}
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>

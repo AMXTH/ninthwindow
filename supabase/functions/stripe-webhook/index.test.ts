@@ -785,7 +785,7 @@ Deno.test('second chance: a lapsed hold at stage brief opens the 3-day window, e
   assertEquals(s.emails.length, 1);
   assertEquals(s.emails[0].subject, 'Your card hold ran out');
   assert(s.emails[0].text.includes('Your card hold ran out — confirm your card to keep your order.'));
-  assert(s.emails[0].text.includes('Do this by Wed 9 Dec.'));
+  assert(s.emails[0].text.includes('Do this by Wed 9 Dec, 2:00 am PT.'));
   const token = tokenFromLink(s.emails[0].text);
   assertEquals(token, await orderToken(TOKEN_SECRET, 'cs_test_1'));
   assert(s.emails[0].text.includes(`Confirm your card: https://ninthwindow.app/#order-${token}`));

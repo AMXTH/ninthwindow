@@ -109,9 +109,12 @@ test('brief with text: the approve-by date is left out when the hold is not acti
   await expect(page.getByText('Approve by')).toHaveCount(0);
 });
 
-test('brief with text: at 3 changes it says this is the final brief', async ({ page }) => {
+test('brief with text: at 3 changes it says this is the final brief (spec §6), with the approve-by date', async ({ page }) => {
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 3 }));
-  await expect(page.getByText('This is your final brief.')).toBeVisible();
+  await expect(page.getByText(
+    'This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.',
+    { exact: true })).toBeVisible();
+  await expect(page.getByText('Approve by Fri 11 Dec', { exact: true })).toBeVisible();
   await expect(page.getByText('brief changes left')).toHaveCount(0);
   await expect(page.getByText('Want something changed?')).toHaveCount(0);
   await expect(approveKey(page)).toBeVisible();
