@@ -66,10 +66,10 @@ Anti-goals:
 
 - `apps/floor`, built with `NW_BASE=/floor/` into the same Pages site by the existing deploy workflow. Title and
   home-screen name **NinthWindow Floor** (short name "Floor").
-- **Icon (owner request, 2026-12-08):** the home-screen icon is the **3D cube in black** (the pearl cube's
-  geometry and shading, in ink instead of pearl) on a **white tile**: black on white, the counterpart of the
-  client's line cube in white on black ("balance and duality"). Same set as the client: `icon.svg`, 192 and 512
-  PNGs, maskable, Apple touch icon.
+- **Icon (owner request, 2026-12-08):** the business app takes the client's former icon, the **line cube in white on
+  a black tile** (with its one mint pane), recovered from git history (the commit before `929fe85`). The client site
+  keeps the pearl cube on a light tile. Light and dark side by side: "balance and duality". Same set as the client:
+  `icon.svg`, 192 and 512 PNGs, maskable, Apple touch icon.
 - The public site's service worker must not answer `/floor/` navigations (as for `/dev/`, `lib/site.ts`).
 - The look follows the design brief and the Floor mockup: light grey background, big rounded cards, near-black pills,
   tactile keys, the briefs-owed meter. Phone first: fits 360 px wide in both orientations, 44 px targets, reduced

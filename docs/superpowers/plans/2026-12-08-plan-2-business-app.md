@@ -470,7 +470,6 @@ refer to it). Rulings from Plan 1 that still bind: `docs/decisions.md`.
   - `src/main.tsx`, `src/App.tsx`, `src/api.ts`, `src/auth.ts`, `src/router.ts`
   - `src/screens/SignIn.tsx`
   - `e2e/shell.spec.ts`
-- Create: `scripts/icons/floor-icon.mjs` (Playwright render, as the pearl icons were made)
 - Modify: `apps/client/src/lib/site.ts` (+ test), `apps/client/src/lib/csp.ts` (+ test), `.github/workflows/deploy-client.yml`, `.github/workflows/ci.yml`
 
 **Interfaces:**
@@ -485,7 +484,9 @@ refer to it). Rulings from Plan 1 that still bind: `docs/decisions.md`.
   - name "NinthWindow Floor", short name "Floor", id and scope `/floor/`;
   - the public site's `navigateFallbackDenylist` becomes `[/^\/dev(\/|$)/, /^\/floor(\/|$)/]`.
 - `contentSecurityPolicy(env, { dev, app })`: for the floor, `connect-src` adds `<Supabase origin>` (auth) and `https://api.github.com` (always), and `img-src` adds `<Supabase origin>`. The client's policy stays the same.
-- Icon: the pearl cube geometry from `ui/Cube.tsx`, shaded in ink (`#15171a` faces, graphite highlights, one mint pane as on the pearl), on a white tile (`#ffffff`). It's rendered by `scripts/icons/floor-icon.mjs` to `icon.svg`, `icon-192.png`, `icon-512.png`, `maskable-512.png` (cube inside the 80% safe zone) and `apple-touch-icon.png` (180).
+- Icon: the client's former icon, the white line cube with one mint pane on a black tile. Restore the files from git:
+  `git show 929fe85^:apps/client/public/icons/<file>` for `icon.svg`, `icon-192.png`, `icon-512.png`,
+  `maskable-512.png` and `apple-touch-icon.png`, into `apps/floor/public/icons/`. No render script needed.
 - `auth.ts`:
   - `supabase = createClient(VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, { auth: { persistSession: true, storageKey: 'nw-floor-auth' }, ...passkey beta flag })`;
   - `signInWithPasskey(): Promise<void>`;
@@ -508,7 +509,7 @@ refer to it). Rulings from Plan 1 that still bind: `docs/decisions.md`.
   - the floor CSP has `api.github.com`, the client CSP still has none;
   - e2e shell: signed out → SignIn; a mocked passkey success → Floor route; a 401 from any owner call returns to SignIn; the Dev tools tab is visible; the manifest name is "NinthWindow Floor"; no sideways scroll at both sizes.
 - [ ] **Step 2:** Run the tests. Expected: FAIL.
-- [ ] **Step 3:** Implement and render the icons. Screenshot the icon at 512 for the owner (`docs/spec/shots/floor-icon.png`).
+- [ ] **Step 3:** Implement and restore the icons.
 - [ ] **Step 4:** Run the tests, and `npm run build -w apps/floor`. Expected: PASS. Then grep the client's `dist-pages` to confirm it still has no `api.github.com`.
 - [ ] **Step 5:** Commit: "Floor app shell at /floor/: sign-in, icon, Dev tools, deploy".
 
