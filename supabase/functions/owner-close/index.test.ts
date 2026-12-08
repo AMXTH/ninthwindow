@@ -39,11 +39,12 @@ Deno.test('owner-close: claims (order_closed_by_owner) before cancelling, releas
   assertEquals(s.db.ownerAlerts.map((a) => !!a.dismissed_at), [true, false], 'closed alerts dismissed; a stuck alert stays');
 });
 
-Deno.test('owner-close: a submitted order can be closed too', async () => {
+Deno.test('owner-close: a submitted order is refused (409 wrong_stage), untouched, no Stripe call', async () => {
   const s = setupOwner({ other: STRIPE(200, { id: 'pi_hold_1', status: 'canceled' }) });
   const o = await seedOrder(s.db, { stage: 'submitted' });
-  assertEquals((await makeHandler(s.deps)(ownerReq({ orderId: o.id }))).status, 200);
-  assertEquals([o.stage, o.payment_state], ['declined', 'released']);
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id }));
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
+  assertEquals([o.stage, o.payment_state, s.db.orderEvents.length, stripeCalls(s).length], ['submitted', 'held', 0, 0]);
 });
 
 Deno.test('owner-close: a failed cancel keeps the close (200, releasing) and tells the owner; a repeat retries', async () => {

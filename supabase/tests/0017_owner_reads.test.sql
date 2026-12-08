@@ -1,5 +1,5 @@
 begin;
-select plan(22);
+select plan(23);
 
 -- a: brief stage, held with a hold intent; b: submitted, held; c: approved/captured; d: brief, capturing;
 -- e: brief, hold_expired; f: brief, no hold intent (fee_paid)
@@ -35,9 +35,10 @@ select is(set_payment_state('00000000-0000-0000-0000-0000000017a1', array['relea
   'releasing -> released');
 select is((select count(*)::int from close_for_client('00000000-0000-0000-0000-0000000017a1')), 0, 'a released order claims nothing');
 
--- submitted (no brief yet) can be closed
-select is((select (new_state, intent)::text from close_for_client('00000000-0000-0000-0000-0000000017b1')), '(releasing,pi_b)',
-  'submitted + held: closed, hold to cancel');
+-- submitted (no brief yet): refused, untouched
+select is((select count(*)::int from close_for_client('00000000-0000-0000-0000-0000000017b1')), 0, 'submitted: claims nothing');
+select is((select (stage, payment_state)::text from orders where id = '00000000-0000-0000-0000-0000000017b1'), '(submitted,held)',
+  'submitted order untouched');
 -- approved, capturing: nothing
 select is((select count(*)::int from close_for_client('00000000-0000-0000-0000-0000000017c1')), 0, 'an approved order claims nothing');
 select is((select count(*)::int from close_for_client('00000000-0000-0000-0000-0000000017d1')), 0, 'an approval that is capturing claims nothing');
@@ -51,7 +52,7 @@ select is((select count(*)::int from close_for_client(gen_random_uuid())), 0, 'u
 
 -- order_stage_counts
 select is((select n from order_stage_counts() where stage = 'approved'), 1, 'stage counts: approved');
-select is((select n from order_stage_counts() where stage = 'declined'), 4, 'stage counts: declined (a, b, e, f)');
+select is((select n from order_stage_counts() where stage = 'declined'), 3, 'stage counts: declined (a, e, f)');
 
 -- privileges and function shape
 select ok(has_function_privilege('service_role', 'close_for_client(uuid)', 'execute')

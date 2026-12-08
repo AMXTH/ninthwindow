@@ -167,7 +167,7 @@ export interface Db {
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
   /**
    * SQL close_for_client (0017, row lock): the owner closes an order for the client. The claim_decline claim with event
-   * order_closed_by_owner, also from stage 'submitted'. Null when nothing was claimed.
+   * order_closed_by_owner, from stage 'brief' only. Null when nothing was claimed.
    */
   closeForClient(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
@@ -798,7 +798,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         ev(orderId, 'release_retry', {});
         return Promise.resolve({ newState: 'releasing', intent: o.hold_intent, attempt: orderEvents.length });
       }
-      if (!['submitted', 'brief'].includes(o.stage) || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) {
+      if (o.stage !== 'brief' || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) {
         return Promise.resolve(null);
       }
       const from = o.payment_state;

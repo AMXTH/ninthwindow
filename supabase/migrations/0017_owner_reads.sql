@@ -1,8 +1,7 @@
 -- Plan 2, task 10: what the owner's app reads and the owner's own "close for client".
 --
 -- 1. close_for_client(order): the owner ends an order for the client. The same claim as claim_decline (0006), with
---    event 'order_closed_by_owner', but it may also claim an order still at 'submitted' (the owner can close before
---    any brief was sent). Not claimable while an approval is capturing, after a capture, or once released. An order
+--    event 'order_closed_by_owner', and only from stage 'brief' (the client keeps the brief). Not claimable while an approval is capturing, after a capture, or once released. An order
 --    already closed and still 'releasing' is claimed again for a retry (release_retry event), as claim_decline does.
 --    The caller (owner-close) then cancels the hold with the shared releaseHold, exactly as order-decline does.
 -- 2. order_stage_counts(): how many orders sit at each stage, for the floor's line.
@@ -22,7 +21,7 @@ begin
     return query select 'releasing'::text, o.hold_intent, v_attempt;
     return;
   end if;
-  if o.stage not in ('submitted', 'brief') or coalesce(o.payment_state in ('capturing', 'releasing', 'captured'), false) then
+  if o.stage <> 'brief' or coalesce(o.payment_state in ('capturing', 'releasing', 'captured'), false) then
     return;
   end if;
   v_to := case

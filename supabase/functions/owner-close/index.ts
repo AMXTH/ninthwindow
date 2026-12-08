@@ -9,7 +9,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * POST { orderId } (owner only): the owner closes an order for the client.
  *   1. close_for_client (SQL, row lock): the claim_decline claim, with event order_closed_by_owner, from stage
- *      'submitted' or 'brief'. Nothing to claim -> 409 wrong_stage (or in_progress while an approval is capturing).
+ *      'brief' only. Nothing to claim -> 409 wrong_stage (or in_progress while an approval is capturing).
  *   2. releaseHold (_shared/release.ts) cancels the hold exactly as order-decline does. If that fails the close
  *      stands: 200 with paymentState 'releasing' and an owner event (release_failed...).
  *   3. The order's open alerts are dismissed (RESOLVED_BY.closed); a failure there never changes the answer.
