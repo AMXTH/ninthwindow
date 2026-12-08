@@ -108,3 +108,24 @@ Deno.test('requireOwner: a stranger cannot use up the owner\'s allowance', async
   const s = setup(user('someone-else'));
   for (let i = 0; i < 130; i++) assertEquals((await requireOwner(s.deps, req('Bearer t'), ORIGIN) as Response).status, 403);
 });
+
+Deno.test('requireOwner: the auth call carries a 5 s abort signal, and a hanging Supabase gives 500 server_error, not a hang', async () => {
+  const db = createFakeDb(() => T0);
+  let signal: AbortSignal | undefined;
+  const hang = ((_url: string, init?: RequestInit) => {
+    signal = init?.signal ?? undefined;
+    return new Promise((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(init.signal!.reason));
+    });
+  }) as unknown as typeof fetch;
+  const deps = {
+    db, fetch: hang, now: () => T0,
+    env: (k: string) => ({ SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_ANON_KEY: 'a', OWNER_USER_ID: OWNER } as Record<string, string>)[k],
+  };
+  const started = Date.now();
+  const r = await requireOwner(deps, req('Bearer jwt'), ORIGIN) as Response;
+  assertEquals(r.status, 500);
+  assertEquals(await r.json(), { error: 'server_error' });
+  assertEquals(signal instanceof AbortSignal, true);
+  assertEquals(Date.now() - started < 8000, true);
+});

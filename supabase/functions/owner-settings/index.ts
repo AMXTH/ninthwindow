@@ -1,0 +1,83 @@
+import { endpoint, json, readJson } from '../_shared/http.ts';
+import { dbFromEnv, type AlertKind, type Deps, type KeyDate, type OwnerSettings } from '../_shared/db.ts';
+import { requireOwner } from '../_shared/owner.ts';
+import { ALERT_STYLE, PUSHOVER_SOUNDS } from '../_shared/alerts.ts';
+
+const MAX_KEY_DATES = 10;
+const MAX_KEY = 40;
+const MAX_LABEL = 60;
+const MAX_DOC = 120;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const validDate = (s: string) => ISO_DATE.test(s) && new Date(s + 'T00:00:00Z').toISOString().startsWith(s);
+
+function keyDates(v: unknown): KeyDate[] | null {
+  if (!Array.isArray(v) || v.length > MAX_KEY_DATES) return null;
+  const out: KeyDate[] = [];
+  for (const k of v) {
+    if (!isObj(k) || typeof k.key !== 'string' || typeof k.label !== 'string' || typeof k.expires !== 'string' || typeof k.doc !== 'string') return null;
+    if (k.key === '' || k.key.length > MAX_KEY || k.label === '' || k.label.length > MAX_LABEL || k.doc.length > MAX_DOC || !validDate(k.expires)) return null;
+    out.push({ key: k.key, label: k.label, expires: k.expires, doc: k.doc });
+  }
+  return out;
+}
+
+function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
+  if (!isObj(v)) return null;
+  const out: Partial<Record<AlertKind, string>> = {};
+  for (const [kind, sound] of Object.entries(v)) {
+    if (!Object.hasOwn(ALERT_STYLE, kind) || typeof sound !== 'string' || !(PUSHOVER_SOUNDS as readonly string[]).includes(sound)) return null;
+    out[kind as AlertKind] = sound;
+  }
+  return out;
+}
+
+/**
+ * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours }.
+ * POST a partial of those (owner only) changes the fields given and answers with all of them:
+ *   keyDates     at most 10 of { key, label (1-60), expires (a real YYYY-MM-DD date), doc (at most 120) }
+ *   alertSounds  { <alert kind>: <Pushover built-in sound> }, replacing the whole map
+ *   briefHours   a whole number, 24 to 168
+ *   smsEnabled   boolean; switching it on needs the TWILIO_* secrets (else 409 sms_not_configured)
+ * 400 bad_request (an unknown field counts) writes nothing.
+ */
+export function makeHandler(deps: Deps) {
+  return endpoint('owner-settings', async (req, origin) => {
+    const owner = await requireOwner(deps, req, origin);
+    if (owner instanceof Response) return owner;
+    if (req.method === 'GET') return json(await deps.db.getOwnerSettings(), 200, origin);
+
+    const bad = () => json({ error: 'bad_request' }, 400, origin);
+    const b = await readJson(req);
+    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours'].includes(k))) return bad();
+    const patch: Partial<OwnerSettings> = {};
+    if (b.smsEnabled !== undefined) {
+      if (typeof b.smsEnabled !== 'boolean') return bad();
+      patch.smsEnabled = b.smsEnabled;
+    }
+    if (b.keyDates !== undefined) {
+      const k = keyDates(b.keyDates);
+      if (!k) return bad();
+      patch.keyDates = k;
+    }
+    if (b.alertSounds !== undefined) {
+      const s = alertSounds(b.alertSounds);
+      if (!s) return bad();
+      patch.alertSounds = s;
+    }
+    if (b.briefHours !== undefined) {
+      if (typeof b.briefHours !== 'number' || !Number.isInteger(b.briefHours) || b.briefHours < 24 || b.briefHours > 168) return bad();
+      patch.briefHours = b.briefHours;
+    }
+    if (patch.smsEnabled === true && !['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM'].every((k) => deps.env(k))) {
+      return json({ error: 'sms_not_configured' }, 409, origin);
+    }
+    await deps.db.updateOwnerSettings(patch);
+    return json(await deps.db.getOwnerSettings(), 200, origin);
+  }, { get: true });
+}
+
+if (import.meta.main) {
+  Deno.serve(makeHandler({ db: dbFromEnv(), fetch, now: () => new Date(), env: (k) => Deno.env.get(k) }));
+}

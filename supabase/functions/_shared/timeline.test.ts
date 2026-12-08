@@ -1,0 +1,22 @@
+import { assertEquals } from 'jsr:@std/assert@1';
+import { timelineText } from './timeline.ts';
+
+Deno.test('timelineText: the brief changes in words', () => {
+  assertEquals(timelineText('brief_sent', {}), 'Brief sent');
+  assertEquals(timelineText('brief_updated', { changes: 2, extra: false }), 'Brief changed (2 of 3)');
+  assertEquals(timelineText('brief_updated', { changes: 3, extra: true }), 'Brief updated (extra)');
+});
+
+Deno.test('timelineText: covers the listed kinds with plain words', () => {
+  for (const k of ['order_created', 'hold_placed', 'held', 'approved', 'order_declined', 'order_closed_by_owner', 'hold_expired',
+    'hold_lapsed_notified', 'brief_only', 'sms_sent', 'sms_failed', 'sms_skipped', 'sms_opt_out_recorded', 'sms_something_new',
+    'contact_revealed', 'stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned', 'stuck_something_new']) {
+    const t = timelineText(k, {});
+    assertEquals(typeof t, 'string', k);
+    assertEquals(/[_]/.test(t!), false, `${k}: no raw kind in the words`);
+  }
+});
+
+Deno.test('timelineText: unknown kinds are hidden (null)', () => {
+  for (const k of ['capture_started', 'owner_alert_added', 'email_order_received', 'nope', '']) assertEquals(timelineText(k, {}), null, k);
+});

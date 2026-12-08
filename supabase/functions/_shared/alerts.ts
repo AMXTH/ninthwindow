@@ -16,6 +16,12 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   test: { sound: 'pushover', priority: 0 },
 };
 
+/** Pushover's built-in sounds (what the owner may pick for an alert kind). */
+export const PUSHOVER_SOUNDS = [
+  'pushover', 'bike', 'bugle', 'cashregister', 'classical', 'cosmic', 'falling', 'gamelan', 'incoming', 'intermission', 'magic',
+  'mechanical', 'pianobar', 'siren', 'spacealarm', 'tugboat', 'alien', 'climb', 'persistent', 'echo', 'updown', 'vibrate', 'none',
+] as const;
+
 /** Which alerts an order event settles, so the floor can dismiss them. */
 export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed', AlertKind[]> = {
   brief_sent: ['new_order', 'brief_due'],
@@ -85,10 +91,12 @@ async function viaEmail(deps: Deps, row: OwnerAlertRow): Promise<boolean> {
   }
 }
 
-/** Pushover first, then email to OWNER_EMAIL. Records the outcome on the alert row. */
-export async function deliverAlert(deps: Deps, row: OwnerAlertRow): Promise<'sent' | 'emailed' | 'failed'> {
+/** Pushover first, then email to OWNER_EMAIL. Records the outcome on the alert row. `soundKind`: use that kind's sound (a test alert). */
+export async function deliverAlert(
+  deps: Deps, row: OwnerAlertRow, soundKind: AlertKind = row.kind,
+): Promise<'sent' | 'emailed' | 'failed'> {
   const settings = await deps.db.getOwnerSettings();
-  const sound = settings.alertSounds[row.kind] ?? ALERT_STYLE[row.kind].sound;
+  const sound = settings.alertSounds[soundKind] ?? ALERT_STYLE[soundKind].sound;
   if (await viaPushover(deps, row, sound)) {
     await deps.db.markAlertSent(row.id);
     return 'sent';
@@ -103,16 +111,20 @@ export async function deliverAlert(deps: Deps, row: OwnerAlertRow): Promise<'sen
 
 export async function raiseAlert(
   deps: Deps,
-  a: { orderId: string | null; kind: AlertKind; dedupeKey: string; order: { number: number; plan: string | null } | null; extra?: string },
+  a: {
+    orderId: string | null; kind: AlertKind; dedupeKey: string; order: { number: number; plan: string | null } | null; extra?: string;
+    /** A whole title instead of the generated one, and the kind whose sound to play (the owner's test alerts). */
+    title?: string; soundKind?: AlertKind;
+  },
 ): Promise<'sent' | 'emailed' | 'duplicate' | 'failed'> {
-  const title = alertTitle(a.kind, a.order, a.extra);
+  const title = a.title ?? alertTitle(a.kind, a.order, a.extra);
   const priority = ALERT_STYLE[a.kind].priority;
   const id = await deps.db.addOwnerAlert({ orderId: a.orderId, kind: a.kind, dedupeKey: a.dedupeKey, priority, title });
   if (id === null) return 'duplicate';
   return deliverAlert(deps, {
     id, order_id: a.orderId, kind: a.kind, dedupe_key: a.dedupeKey, priority, title,
     created_at: deps.now().toISOString(), sent_at: null, send_attempts: 0, dismissed_at: null,
-  });
+  }, a.soundKind);
 }
 
 /**

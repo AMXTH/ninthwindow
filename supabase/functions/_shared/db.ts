@@ -165,6 +165,11 @@ export interface Db {
    * (release_retry event). Null when nothing was claimed.
    */
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
+  /**
+   * SQL close_for_client (0017, row lock): the owner closes an order for the client. The claim_decline claim with event
+   * order_closed_by_owner, also from stage 'submitted'. Null when nothing was claimed.
+   */
+  closeForClient(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
   /** Writes a new PDF to the private `briefs` bucket (no upsert: every send attempt has its own path). */
@@ -173,6 +178,16 @@ export interface Db {
   deleteBriefObject(path: string): Promise<void>;
   /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
+  /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
+  createUploadUrl(path: string): Promise<string>;
+  /** Orders newest first (optionally one stage), at most `limit`. */
+  listOrders(o: { stage?: string; limit: number }): Promise<OrderRow[]>;
+  /** SQL order_stage_counts (0017): orders per stage (stages with none are absent). */
+  stageCounts(): Promise<Record<string, number>>;
+  /** The order's events, oldest first. */
+  listOrderEvents(orderId: string): Promise<{ kind: string; at: string; detail: Record<string, unknown> }[]>;
+  /** Alerts not yet dismissed. */
+  listOpenAlerts(): Promise<OwnerAlertRow[]>;
   /** Every version of the order's brief, oldest first. */
   listBriefs(orderId: string): Promise<BriefRow[]>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
@@ -376,6 +391,35 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         { new_state: string; intent: string | null; attempt: number }[];
       const r = rows?.[0];
       return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
+    },
+    async closeForClient(orderId) {
+      const rows = must(await sb.rpc('close_for_client', { p_order: orderId })) as
+        { new_state: string; intent: string | null; attempt: number }[];
+      const r = rows?.[0];
+      return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
+    },
+    async createUploadUrl(path) {
+      const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
+      return must(r)!.signedUrl;
+    },
+    async listOrders(o) {
+      let q = sb.from('orders').select(ORDER_COLS);
+      if (o.stage) q = q.eq('stage', o.stage);
+      return (must(await q.order('created_at', { ascending: false }).limit(o.limit)) as OrderRow[] | null) ?? [];
+    },
+    async stageCounts() {
+      const rows = (must(await sb.rpc('order_stage_counts')) as { stage: string; n: number }[] | null) ?? [];
+      return Object.fromEntries(rows.map((r) => [r.stage, r.n]));
+    },
+    async listOrderEvents(orderId) {
+      const rows = (must(await sb.from('order_events').select('kind,at,detail').eq('order_id', orderId).order('id')) as
+        { kind: string; at: string; detail: Record<string, unknown> | null }[] | null) ?? [];
+      return rows.map((r) => ({ kind: r.kind, at: r.at, detail: r.detail ?? {} }));
+    },
+    async listOpenAlerts() {
+      return (must(await sb.from('owner_alerts')
+        .select('id,order_id,kind,dedupe_key,priority,title,created_at,sent_at,send_attempts,dismissed_at')
+        .is('dismissed_at', null)) as OwnerAlertRow[] | null) ?? [];
     },
     async createBriefUrl(path) {
       const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
@@ -746,6 +790,37 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'order_declined', { from, to });
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
+    // Mirrors SQL close_for_client (pgTAP tests the real one).
+    closeForClient(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve(null);
+      if (o.stage === 'declined' && o.payment_state === 'releasing' && o.hold_intent) {
+        ev(orderId, 'release_retry', {});
+        return Promise.resolve({ newState: 'releasing', intent: o.hold_intent, attempt: orderEvents.length });
+      }
+      if (!['submitted', 'brief'].includes(o.stage) || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) {
+        return Promise.resolve(null);
+      }
+      const from = o.payment_state;
+      const to = o.hold_intent && ['fee_paid', 'hold_pending', 'held', 'hold_failed'].includes(from ?? '') ? 'releasing'
+        : from === 'hold_expired' ? 'hold_expired' : 'released';
+      const fromStage = o.stage;
+      Object.assign(o, { stage: 'declined', payment_state: to });
+      ev(orderId, 'order_closed_by_owner', { from_stage: fromStage, from, to });
+      return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
+    },
+    createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
+    listOrders: (o) => Promise.resolve(orders.filter((x) => !o.stage || x.stage === o.stage)
+      .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.number - a.number).slice(0, o.limit)
+      .map((x) => structuredClone(x))),
+    stageCounts() {
+      const out: Record<string, number> = {};
+      for (const o of orders) out[o.stage] = (out[o.stage] ?? 0) + 1;
+      return Promise.resolve(out);
+    },
+    listOrderEvents: (orderId) => Promise.resolve(orderEvents.filter((e) => e.order_id === orderId)
+      .map((e) => ({ kind: e.kind, at: e.at ?? now().toISOString(), detail: structuredClone(e.detail) }))),
+    listOpenAlerts: () => Promise.resolve(ownerAlerts.filter((r) => !r.dismissed_at).map((r) => ({ ...r }))),
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
     uploadBriefPdf(path, pdf) {
       if (briefObjects.has(path)) return Promise.reject(new Error('storage_error')); // no upsert

@@ -1,0 +1,64 @@
+import { endpoint, json } from '../_shared/http.ts';
+import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { requireOwner } from '../_shared/owner.ts';
+
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+/** Keys are shown from this many days before they expire. */
+const KEY_WARN_DAYS = 5;
+
+/** Whole days from today (UTC) to a YYYY-MM-DD date: negative once past. */
+const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T00:00:00Z') - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / DAY);
+
+/**
+ * GET (owner only) -> the floor's first screen:
+ *   briefsOwed  paid orders at stage 'submitted' (the same ones the brief-due alert counts)
+ *   nextDue     the one of them whose brief is due first (created_at + the owner's brief hours), or null
+ *   line        how many orders sit at submitted / brief / approved / declined
+ *   needsYou    open (undismissed) alerts: highest priority first, then newest. number is null for an alert with no order
+ *   keys        key dates within 5 days of expiring, or past (daysLeft is negative once past), soonest first
+ * Reads only. Logs nothing.
+ */
+export function makeHandler(deps: Deps) {
+  return endpoint('owner-floor', async (req, origin) => {
+    const owner = await requireOwner(deps, req, origin);
+    if (owner instanceof Response) return owner;
+
+    const now = deps.now();
+    const [settings, submitted, counts, alerts] = await Promise.all([
+      deps.db.getOwnerSettings(), deps.db.listOrders({ stage: 'submitted', limit: 500 }), deps.db.stageCounts(), deps.db.listOpenAlerts(),
+    ]);
+    const owed = submitted.filter((o) => o.payment_state != null)
+      .map((o) => ({ o, due: new Date(o.created_at ?? now.toISOString()).getTime() + settings.briefHours * HOUR }))
+      .sort((a, b) => a.due - b.due);
+    const first = owed[0];
+
+    const numbers = new Map<string, number | null>();
+    for (const id of new Set(alerts.flatMap((a) => (a.order_id ? [a.order_id] : [])))) {
+      numbers.set(id, (await deps.db.getOrder(id))?.number ?? null);
+    }
+    const needsYou = alerts
+      .sort((a, b) => b.priority - a.priority || b.created_at.localeCompare(a.created_at))
+      .map((a) => ({
+        id: a.id, kind: a.kind, orderId: a.order_id, number: a.order_id ? numbers.get(a.order_id) ?? null : null,
+        title: a.title, createdAt: a.created_at, priority: a.priority,
+      }));
+
+    const keys = settings.keyDates
+      .map((k) => ({ key: k.key, label: k.label, expires: k.expires, doc: k.doc, daysLeft: daysUntil(k.expires, now) }))
+      .filter((k) => k.daysLeft <= KEY_WARN_DAYS)
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+
+    return json({
+      briefsOwed: owed.length,
+      nextDue: first ? { orderId: first.o.id, number: first.o.number, firstName: first.o.first_name ?? '', dueAt: new Date(first.due).toISOString() } : null,
+      line: { submitted: counts.submitted ?? 0, brief: counts.brief ?? 0, approved: counts.approved ?? 0, declined: counts.declined ?? 0 },
+      needsYou,
+      keys,
+    }, 200, origin);
+  }, { get: true });
+}
+
+if (import.meta.main) {
+  Deno.serve(makeHandler({ db: dbFromEnv(), fetch, now: () => new Date(), env: (k) => Deno.env.get(k) }));
+}

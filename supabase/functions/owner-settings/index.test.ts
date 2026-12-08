@@ -1,0 +1,90 @@
+import { assertEquals } from 'jsr:@std/assert@1';
+import { ownerReq, setupOwner } from '../_shared/orderTestKit.ts';
+import { makeHandler } from './index.ts';
+
+const TWILIO = { TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 'tok', TWILIO_FROM: '+18885550100' };
+const key = (over: Record<string, unknown> = {}) => ({ key: 'k', label: 'Label', expires: '2027-01-31', doc: 'setup.md', ...over });
+const post = (s: ReturnType<typeof setupOwner>, body: unknown) => makeHandler(s.deps)(ownerReq(body));
+
+Deno.test('owner-settings: GET and POST reject non-owners', async () => {
+  for (const [user, status] of [[null, 401], ['someone-else', 403]] as const) {
+    const s = setupOwner({ user, env: TWILIO });
+    assertEquals((await makeHandler(s.deps)(ownerReq(undefined, 'GET'))).status, status);
+    assertEquals((await post(s, { briefHours: 48, smsEnabled: true })).status, status);
+    assertEquals([s.db.ownerSettings.briefHours, s.db.ownerSettings.smsEnabled], [72, false]);
+  }
+});
+
+Deno.test('owner-settings: GET returns the settings', async () => {
+  const s = setupOwner();
+  const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
+  assertEquals(await res.json(), JSON.parse(JSON.stringify(s.db.ownerSettings)));
+});
+
+Deno.test('owner-settings: POST changes only the fields given and answers with all of them', async () => {
+  const s = setupOwner();
+  const res = await post(s, { briefHours: 48, alertSounds: { stuck: 'siren', new_order: 'bike' }, keyDates: [key()] });
+  assertEquals(res.status, 200);
+  const body = await res.json();
+  assertEquals(body.briefHours, 48);
+  assertEquals(body.alertSounds, { stuck: 'siren', new_order: 'bike' });
+  assertEquals(body.keyDates, [key()]);
+  assertEquals(body.smsEnabled, false);
+  assertEquals(s.db.ownerSettings.briefHours, 48);
+});
+
+Deno.test('owner-settings: key dates are validated (at most 10, real ISO dates, label 60, doc 120); nothing is written on a refusal', async () => {
+  const s = setupOwner();
+  const ok = [[], [key({ label: 'x'.repeat(60), doc: 'y'.repeat(120) })], Array.from({ length: 10 }, (_, i) => key({ key: `k${i}` }))];
+  for (const k of ok) assertEquals((await post(s, { keyDates: k })).status, 200, JSON.stringify(k).slice(0, 60));
+  const bad = [
+    Array.from({ length: 11 }, (_, i) => key({ key: `k${i}` })), [key({ label: 'x'.repeat(61) })], [key({ doc: 'y'.repeat(121) })],
+    [key({ expires: '2027-02-30' })], [key({ expires: '2027-1-5' })], [key({ expires: '2027-01-31T00:00:00Z' })], [key({ label: '' })],
+    [key({ key: '' })], [{ key: 'k', label: 'L', expires: '2027-01-31' }], ['x'], 'x', {},
+  ];
+  const before = JSON.stringify(s.db.ownerSettings);
+  for (const k of bad) assertEquals((await post(s, { keyDates: k, briefHours: 100 })).status, 400, JSON.stringify(k).slice(0, 60));
+  assertEquals(JSON.stringify(s.db.ownerSettings), before);
+});
+
+Deno.test('owner-settings: sounds must be Pushover built-ins for a known alert kind', async () => {
+  const s = setupOwner();
+  assertEquals((await post(s, { alertSounds: { stuck: 'tugboat', test: 'none' } })).status, 200);
+  for (const v of [{ stuck: 'kazoo' }, { nonsense: 'siren' }, { stuck: 5 }, [], 'siren', { constructor: 'siren' }]) {
+    assertEquals((await post(s, { alertSounds: v })).status, 400, JSON.stringify(v));
+  }
+  assertEquals(s.db.ownerSettings.alertSounds, { stuck: 'tugboat', test: 'none' });
+});
+
+Deno.test('owner-settings: briefHours is a whole number from 24 to 168', async () => {
+  const s = setupOwner();
+  for (const n of [24, 168, 100]) assertEquals((await post(s, { briefHours: n })).status, 200);
+  for (const n of [23, 169, 48.5, '48', null, 0]) assertEquals((await post(s, { briefHours: n })).status, 400, String(n));
+  assertEquals(s.db.ownerSettings.briefHours, 100);
+});
+
+Deno.test('owner-settings: texts switch on only when every TWILIO_* secret exists (else 409 sms_not_configured)', async () => {
+  const s = setupOwner();
+  const res = await post(s, { smsEnabled: true, briefHours: 30 });
+  assertEquals([res.status, await res.json()], [409, { error: 'sms_not_configured' }]);
+  assertEquals([s.db.ownerSettings.smsEnabled, s.db.ownerSettings.briefHours], [false, 72], 'nothing was written');
+  for (const missing of Object.keys(TWILIO)) {
+    const rest: Record<string, string> = { ...TWILIO };
+    delete rest[missing];
+    assertEquals((await post(setupOwner({ env: rest }), { smsEnabled: true })).status, 409, missing);
+  }
+  const t = setupOwner({ env: TWILIO });
+  assertEquals((await post(t, { smsEnabled: true })).status, 200);
+  assertEquals(t.db.ownerSettings.smsEnabled, true);
+  // switching off never needs the secrets
+  const u = setupOwner();
+  u.db.ownerSettings.smsEnabled = true;
+  assertEquals((await post(u, { smsEnabled: false })).status, 200);
+  assertEquals(u.db.ownerSettings.smsEnabled, false);
+});
+
+Deno.test('owner-settings: unknown fields, wrong types and bad bodies are 400', async () => {
+  const s = setupOwner({ env: TWILIO });
+  for (const body of [{ other: 1 }, { smsEnabled: 'yes' }, { smsEnabled: 1 }]) assertEquals((await post(s, body)).status, 400, JSON.stringify(body));
+  assertEquals((await makeHandler(s.deps)(new Request('https://x/fn', { method: 'POST', headers: { authorization: 'Bearer t' }, body: '[1]' }))).status, 400);
+});
