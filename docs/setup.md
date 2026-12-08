@@ -192,6 +192,7 @@ time. Either way the result is the same.
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
 | `OWNER_EMAIL` | Where the hourly job emails an owner alert when Pushover cannot be reached (an order it could not finish, a refund to make). Alert kind, order number and plan only | Your own address (not secret, but set here) |
 | `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | Send your phone alerts through Pushover (step 12.1). Without them the alert goes to `OWNER_EMAIL` instead | Pushover → your NinthWindow application's API Token, and your own User Key |
+| `OWNER_USER_ID` | The one account allowed into the owner app: every owner function refuses any other signed-in user. A user id, not secret, but set here | Supabase → Authentication → Users → your row → User UID (step 12.4) |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
 | `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |
@@ -454,3 +455,21 @@ Replies from clients arrive at `team@ninthwindow.app`. This puts a label on them
    in the left-hand list.
 
 If the label does not show in the list, hover over **More** in the left-hand list, find the label and click **Show**.
+
+### 12.4 The owner account: sign-in to the business app
+
+Only your account may use the owner app. Supabase Auth holds the account; nobody can sign up for it.
+
+1. In Supabase → **Authentication** → **Users** → **Add user** → **Send invitation**. Use the same address as `OWNER_EMAIL`.
+   Open the invitation email and follow it to set up the account.
+2. Back in **Users**, click your row and copy **User UID** (a long id with dashes).
+3. Save it as a function secret. In a terminal on your computer:
+   `supabase secrets set OWNER_USER_ID='<the User UID>'`
+   Until this is set, every owner function answers with an error and nobody gets in.
+4. **Authentication** → **URL Configuration** → **Redirect URLs** → **Add URL** → `https://ninthwindow.app/floor/` → **Save**.
+   The recovery email link lands there.
+5. **Authentication** → **Sign In / Providers** (or **Settings**) → turn on **Passkeys** (beta). If the switch is not there,
+   tell your developer; the email link still works meanwhile.
+6. Also in **Authentication**, make sure **Allow new users to sign up** is off, so the invitation is the only way in.
+7. Check it after the owner app is deployed: open `https://ninthwindow.app/floor/`, ask for the sign-in link, and open it from
+   your email. If you lose your passkey, the same email link signs you in again.
