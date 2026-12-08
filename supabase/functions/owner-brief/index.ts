@@ -37,8 +37,9 @@ async function link(deps: Deps, o: OrderRow): Promise<string | null> {
 /**
  * POST { orderId, expectedVersion, markdown? | pdfBase64?, force? } -> { outcome, version, changes, emailed, texted }.
  * The owner sends the first brief or an update. Exactly one of markdown (pasted, made into a PDF here) or pdfBase64
- * (an uploaded PDF, stored and attached as it is). The PDF goes to briefs/<orderId>/v<expectedVersion+1>.pdf with
- * upsert, so a retry of the same version overwrites it; send_brief then counts the version once (Review Focus 2):
+ * (an uploaded PDF, stored and attached as it is). Each attempt's PDF gets its own object,
+ * briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; send_brief then counts the version once (Review Focus 2) and an
+ * attempt it refuses has its object deleted, so brief_path always holds the PDF that was emailed:
  *   400 bad_request   a body that is not exactly that
  *   404 not_found     no such order
  *   409 stale         the order is past expectedVersion ({ version } is where it is): sent from another tap or device
@@ -72,17 +73,23 @@ export function makeHandler(deps: Deps) {
 
     const o = await deps.db.getOrder(orderId);
     if (!o) return json({ error: 'not_found' }, 404, origin);
-    // A repeat of a version already sent must not overwrite that version's PDF: refuse it before the upload.
+    // Refuse what send_brief would refuse before uploading anything (send_brief stays the authority, under its lock).
     if ((o.brief_version ?? 0) !== expectedVersion) return json({ error: 'stale', version: o.brief_version ?? 0 }, 409, origin);
+    if (!['submitted', 'brief'].includes(o.stage)) return json({ error: 'wrong_stage' }, 409, origin);
+    if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return json({ error: 'not_paid' }, 409, origin);
 
     const now = deps.now();
     const pdf = uploaded ?? await briefPdf(md!, {
       number: o.number, firstName: o.first_name, date: `${shortDate(now.toISOString())} ${now.getUTCFullYear()}`,
     });
-    const pdfPath = `${o.id}/v${expectedVersion + 1}.pdf`;
+    // Each attempt has its own object, so a losing attempt can never replace the winner's PDF.
+    const pdfPath = `${o.id}/v${expectedVersion + 1}-${crypto.randomUUID()}.pdf`;
     await deps.db.uploadBriefPdf(pdfPath, pdf);
 
     const r = await deps.db.sendBrief({ orderId: o.id, expectedVersion, markdown: md, pdfPath, force: force === true });
+    if (r.outcome !== 'sent' && r.outcome !== 'updated') {
+      await deps.db.deleteBriefObject(pdfPath).catch(() => console.error('owner_brief_cleanup_failed'));
+    }
     if (r.outcome === 'stale') return json({ error: 'stale', version: r.version }, 409, origin);
     if (r.outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
     if (r.outcome !== 'sent' && r.outcome !== 'updated') return json({ error: r.outcome }, 409, origin);
@@ -90,11 +97,13 @@ export function makeHandler(deps: Deps) {
 
     const url = await link(deps, o);
     if (!url) console.error('owner_brief_no_link');
+    // The approve-by date is the hold's end, shown only while the hold is active.
+    const holdActive = o.payment_state === 'held' && !!o.hold_expires_at && new Date(o.hold_expires_at) > now;
     let emailed = false;
     if (o.client_email) {
       try {
         await sendEmail(o.client_email, r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', {
-          link: url ?? '', number: String(o.number), date: shortDate(o.hold_expires_at), left: String(Math.max(0, 3 - changes)),
+          link: url ?? '', number: String(o.number), date: holdActive ? shortDate(o.hold_expires_at) : '', left: String(Math.max(0, 3 - changes)),
           final: changes >= 3 ? '1' : '', hold_expired: o.payment_state === 'hold_expired' ? '1' : '',
         }, {
           apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '',

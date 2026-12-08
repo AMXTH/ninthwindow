@@ -65,11 +65,12 @@ Deno.test('owner-brief: first brief from Markdown: PDF upload at v1, brief_ready
   assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
   assertEquals(await res.json(), { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true });
 
-  const path = `${o.id}/v1.pdf`;
+  const path = o.brief_path!;
+  assert(new RegExp(`^${o.id}/v1-[0-9a-f-]{36}\\.pdf$`).test(path), path);
+  assertEquals([...s.db.briefObjects.keys()], [path]);
   const pdf = s.db.briefObjects.get(path)!;
   assertEquals(new TextDecoder().decode(pdf.slice(0, 5)), '%PDF-');
   assertEquals((await PDFDocument.load(pdf)).getPageCount(), 1);
-  assertEquals(o.brief_path, path);
   assertEquals(o.stage, 'brief');
   assertEquals((await s.db.listBriefs(o.id)).map((b) => [b.version, b.markdown, b.pdf_path, b.counted]),
     [[1, '# Plant tracker\n\nIt’s calm 🌱.', path, false]], 'the original text is kept intact for the client page');
@@ -103,6 +104,7 @@ Deno.test('owner-brief: the same call twice (Review Focus 2): one version, one e
   assertEquals(texts(s.calls).length, 1);
   assertEquals(o.brief_version, 1);
   assertEquals(s.db.briefs.length, 1);
+  assertEquals([...s.db.briefObjects.keys()], [o.brief_path], "the loser's object is deleted");
   // and later, a repeat of the already-sent version is refused before anything is uploaded
   s.db.briefObjects.clear();
   const late = await s.handler(req(body));
@@ -110,6 +112,23 @@ Deno.test('owner-brief: the same call twice (Review Focus 2): one version, one e
   assertEquals(await late.json(), { error: 'stale', version: 1 });
   assertEquals(s.db.briefObjects.size, 0, 'a stale call never overwrites the current PDF');
   assertEquals(emails(s.calls).length, 1);
+});
+
+Deno.test('owner-brief: two devices send different briefs at once: the client gets the winner everywhere', async () => {
+  const s = setup();
+  const o = await seed(s.db, { stage: 'brief', brief_version: 1, brief_path: 'old.pdf' });
+  const [a, b] = await Promise.all([
+    s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# Alpha brief' })),
+    s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# Beta brief' })),
+  ]);
+  assertEquals([a.status, b.status].sort(), [200, 409]);
+  const winner = a.status === 200 ? '# Alpha brief' : '# Beta brief';
+  assertEquals(s.db.briefs.map((r) => r.markdown), [winner]);
+  assertEquals([...s.db.briefObjects.keys()], [o.brief_path], "only the winner's object is left");
+  const stored = s.db.briefObjects.get(o.brief_path!)!;
+  const mails = emails(s.calls);
+  assertEquals(mails.length, 1);
+  assertEquals(fromB64(mails[0].attachments[0].content), stored, 'the download is the PDF that was emailed');
 });
 
 Deno.test('owner-brief: an uploaded PDF is stored and attached as it is; updates count to 3, then final, limit, force', async () => {
@@ -120,7 +139,7 @@ Deno.test('owner-brief: an uploaded PDF is stored and attached as it is; updates
   const mine = await doc.save();
   const sent = await (await s.handler(req({ orderId: o.id, expectedVersion: 0, pdfBase64: b64(mine) }))).json();
   assertEquals(sent.outcome, 'sent');
-  assertEquals(s.db.briefObjects.get(`${o.id}/v1.pdf`), mine);
+  assertEquals(s.db.briefObjects.get(o.brief_path!), mine);
   assertEquals(fromB64(emails(s.calls)[0].attachments[0].content), mine);
   assertEquals(s.db.briefs[0]!.markdown, null);
 
@@ -165,7 +184,17 @@ Deno.test('owner-brief: no text without consent; an expired hold adds the confir
   const r = await (await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }))).json();
   assertEquals([r.emailed, r.texted], [true, false]);
   assertEquals(texts(s.calls).length, 0);
-  assert(String(emails(s.calls)[0].text).includes('Your card hold ran out. Confirm your card on your order page to keep your order.'));
+  const text = String(emails(s.calls)[0].text);
+  assert(text.includes('Your card hold ran out. Confirm your card on your order page to keep your order.'));
+  assert(text.includes('3 of 3 brief changes left'));
+  assert(!text.includes('Approve by'), 'no approve-by date while the hold is not active');
+});
+
+Deno.test('owner-brief: a held hold whose end has passed gives no approve-by date either', async () => {
+  const s = setup();
+  const o = await seed(s.db, { hold_expires_at: '2026-12-06T09:00:00.000Z' });
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  assert(!String(emails(s.calls)[0].text).includes('Approve by'));
 });
 
 Deno.test('owner-brief: bad bodies are 400 and write nothing', async () => {
@@ -213,4 +242,5 @@ Deno.test('owner-brief: unknown order 404; not paid and wrong stage are 409 with
   const r2 = await s.handler(req({ orderId: done.id, expectedVersion: 0, markdown: '# a' }));
   assertEquals([r2.status, await r2.json()], [409, { error: 'wrong_stage' }]);
   assertEquals(emails(s.calls).length + texts(s.calls).length, 0);
+  assertEquals(s.db.briefObjects.size, 0, 'refused before anything is uploaded');
 });

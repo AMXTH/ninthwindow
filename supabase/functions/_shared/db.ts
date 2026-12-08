@@ -167,8 +167,10 @@ export interface Db {
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
-  /** Writes a PDF to the private `briefs` bucket with x-upsert: true, so a retry of the same version overwrites it. */
+  /** Writes a new PDF to the private `briefs` bucket (no upsert: every send attempt has its own path). */
   uploadBriefPdf(path: string, pdf: Uint8Array): Promise<void>;
+  /** Deletes one object from the `briefs` bucket; an object that is already gone is fine. */
+  deleteBriefObject(path: string): Promise<void>;
   /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
   /** Every version of the order's brief, oldest first. */
@@ -380,7 +382,11 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(r)!.signedUrl;
     },
     async uploadBriefPdf(path, pdf) {
-      const r = await sb.storage.from('briefs').upload(path, pdf, { contentType: 'application/pdf', upsert: true });
+      const r = await sb.storage.from('briefs').upload(path, pdf, { contentType: 'application/pdf', upsert: false });
+      if (r.error) throw new Error('storage_error');
+    },
+    async deleteBriefObject(path) {
+      const r = await sb.storage.from('briefs').remove([path]);
       if (r.error) throw new Error('storage_error');
     },
     async sendBrief(b) {
@@ -553,7 +559,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   ownerAlerts: OwnerAlertRow[];
   ownerSettings: OwnerSettings;
   briefs: (BriefRow & { order_id: string })[];
-  /** The `briefs` bucket: path -> bytes (an upload with the same path overwrites, as x-upsert does). */
+  /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
   briefObjects: Map<string, Uint8Array>;
 } {
   const drafts: DraftRow[] = [];
@@ -742,7 +748,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
     uploadBriefPdf(path, pdf) {
+      if (briefObjects.has(path)) return Promise.reject(new Error('storage_error')); // no upsert
       briefObjects.set(path, pdf);
+      return Promise.resolve();
+    },
+    deleteBriefObject(path) {
+      briefObjects.delete(path);
       return Promise.resolve();
     },
     // Mirrors SQL send_brief (pgTAP tests the real one, including the row lock).
