@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { safeStorage } from '../state.ts';
+import { safeStorage } from '../lib/storage.ts';
 
 export const METRICS = [
   { key: 'creativity', label: 'Creativity', hint: 'Fresh idea?' },

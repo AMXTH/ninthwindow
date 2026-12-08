@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client", "vite-plugin-pwa/client", "@vitest/browser/providers/playwright"],
+    "paths": {
+      "@nw/ui/*": ["../client/src/ui/*"],
+      "@nw/devtools/*": ["../client/src/devtools/*"],
+      "@nw/theme.css": ["../client/src/theme.css"],
+      "@nw/lib/*": ["../client/src/lib/*"]
+    }
+  },
+  "include": ["src", "vitest.config.ts", "vite.config.ts"]
+}

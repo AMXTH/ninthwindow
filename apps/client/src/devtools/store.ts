@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { safeStorage } from '../state.ts';
+import { safeStorage } from '../lib/storage.ts';
 import type { ProbeCtx } from './probe.ts';
 
 export type NoteTag = 'bug' | 'idea' | 'question';

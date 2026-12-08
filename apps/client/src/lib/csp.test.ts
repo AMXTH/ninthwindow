@@ -54,4 +54,23 @@ describe('contentSecurityPolicy', () => {
     expect(() => contentSecurityPolicy({ VITE_SUPABASE_URL: "https://x.test; script-src 'unsafe-inline'" }, { dev: false })).toThrow();
     expect(() => contentSecurityPolicy({ VITE_FUNCTIONS_URL: 'javascript:alert(1)' }, { dev: false })).toThrow();
   });
+
+  describe('the Floor', () => {
+    const env = { VITE_FUNCTIONS_URL: 'https://fn.test/functions/v1', VITE_SUPABASE_URL: 'https://abc.supabase.co' };
+    const floor = directives(contentSecurityPolicy(env, { dev: false, app: 'floor' }));
+
+    it('connects to Supabase (sign-in) and always to api.github.com (its Dev tools are always on)', () => {
+      expect(floor['connect-src']).toEqual(["'self'", 'https://fn.test', 'https://abc.supabase.co', 'https://api.stripe.com', 'https://api.github.com']);
+      expect(floor['img-src']).toContain('https://abc.supabase.co');
+    });
+
+    it("leaves the client's policy as it was: no api.github.com without VITE_DEVTOOLS", () => {
+      expect(contentSecurityPolicy(env, { dev: false, app: 'client' })).toBe(contentSecurityPolicy(env, { dev: false }));
+      expect(contentSecurityPolicy(env, { dev: false })).not.toContain('api.github.com');
+    });
+
+    it('still needs the functions and Supabase URLs for a production build', () => {
+      expect(() => contentSecurityPolicy({ VITE_FUNCTIONS_URL: env.VITE_FUNCTIONS_URL }, { dev: false, app: 'floor' })).toThrow(/VITE_SUPABASE_URL/);
+    });
+  });
 });

@@ -1,0 +1,54 @@
+import { useSyncExternalStore } from 'react';
+
+/** The Floor's hash routes. Unknown or invalid hashes are the Floor. */
+export type Route =
+  | { name: 'floor' }
+  | { name: 'orders' }
+  /** One order, by its id (a uuid, as owner-order and owner-floor send it). */
+  | { name: 'order'; id: string }
+  | { name: 'settings' };
+
+const SIMPLE = new Set(['floor', 'orders', 'settings']);
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FLOOR: Route = { name: 'floor' };
+
+export function parseRoute(hash: string): Route {
+  const h = hash.replace(/^#/, '');
+  if (SIMPLE.has(h)) return { name: h } as Route;
+  if (h.startsWith('order-') && ID.test(h.slice(6))) return { name: 'order', id: h.slice(6) };
+  return FLOOR;
+}
+
+export function hrefOf(r: Route): string {
+  return r.name === 'order' ? `#order-${r.id}` : `#${r.name}`;
+}
+
+/**
+ * An email-link sign-in arrives with its tokens, or its error, in the hash; Supabase Auth reads them (auth.ts) and the
+ * address is tidied after.
+ */
+export const isAuthHash = (hash: string) => /(^#?|&)(access_token|error|error_code|error_description)=/.test(hash);
+
+/** The hash to `location.replace` with when the current one is not canonical, else null (and never a sign-in link). */
+export function canonicalHash(hash: string): string | null {
+  if (isAuthHash(hash)) return null;
+  const href = hrefOf(parseRoute(hash));
+  return href === hash ? null : href;
+}
+
+export function go(r: Route, opts: { replace?: boolean } = {}): void {
+  const href = hrefOf(r);
+  if (opts.replace) location.replace(href);
+  else location.hash = href;
+}
+
+const subscribe = (fn: () => void) => {
+  addEventListener('hashchange', fn);
+  return () => removeEventListener('hashchange', fn);
+};
+const snapshot = () => location.hash;
+
+/** The current route; re-renders on every hash change. */
+export function useRoute(): Route {
+  return parseRoute(useSyncExternalStore(subscribe, snapshot));
+}
