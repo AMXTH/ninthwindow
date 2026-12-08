@@ -206,8 +206,8 @@ Top to bottom:
   reason.
 - M-6: drop `hold_pending` in a migration.
 - M-8: a daily sweep that deletes upload files under `drafts/<id>/` with no draft row (older than a day).
-- The stale `stripe_payment_method` after hold-confirm with a different card: record the card actually used, so
-  Place hold again uses it.
+- The stale `stripe_payment_method` after hold-confirm with a different card: record the card actually used, so a
+  second-chance hold shows the right card.
 - `checkout_rejected` and `duplicate_payment` shown on the Floor as manual refunds.
 
 ### 11. Dev notes on the client site
@@ -232,7 +232,22 @@ still works and adds its GitHub token to the key reminders. The public site neve
 
 ### 13. When the card hold runs out
 
-(Filled in from the owner's answer.)
+Owner's pick (2026-12-08): **one second chance, confirmed by the client.**
+
+- When a hold expires before approval (`hold_expired`, stage submitted or brief), the client gets an email, and a
+  text if they opted in: "Your card hold ran out — confirm your card to keep your order", with the order link. The
+  owner gets the warning-chime alert.
+- The order page shows **Confirm your card** (the existing hold-confirm flow, extended to `hold_expired`). It places a
+  fresh hold for the same amount **with the client present**. We never re-hold a card without the client's tap. The
+  approve-by date becomes the new hold's end, and the brief changes used so far carry over.
+- **It is offered once per order.** If the client hasn't confirmed within **3 days** of the expiry, or a second hold
+  also runs out, the order closes as **brief-only**: stage declined, recorded as `brief_only` (counted in the
+  brief-only rate). No money moves, because the hold has already lapsed. The client keeps the brief, and an email says
+  they can start a new order any time.
+- The owner can close it as brief-only sooner, from the order (§12, close for the client).
+- There is no Place hold again button: the owner never places a hold.
+- Hold expiry before the first brief is sent (stage submitted) works the same way, so the owner can still send the
+  brief after the client confirms.
 
 ## Constraints
 
