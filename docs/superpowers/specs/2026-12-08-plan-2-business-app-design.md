@@ -104,7 +104,6 @@ Anti-goals:
     `checkout_rejected` and `duplicate_payment` (manual refunds), `release_failed*`, `capture_unexpected`,
     `hold_needs_owner`;
   - key renewals (from 5 days before each date, as in `docs/decisions.md`, "Owner requests for Plan 2");
-  - the site was down (until the owner dismisses it).
 - Items are dismissed by acting on them, or by a **Done** key for the ones that need work outside the app (a manual
   refund in Stripe, a renewed key).
 
@@ -189,7 +188,8 @@ Top to bottom:
   alerts (brief due, hold ending) need a check at least hourly, not only the 09:17 UTC daily run.
 - **The site down:** an outside uptime checker tests the client site, `/floor/` and a small `health` function (does
   the database answer) every 5 minutes, and sends the emergency alert to Pushover when one fails and the all-clear when
-  it is back. The owner sets it up; the builder picks a checker whose free plan can call Pushover and writes the steps
+  it is back. The checker talks to Pushover directly (when the site is down it cannot reach us), so a site outage
+  shows only as alerts, not on the Floor *(Claude's call, while planning)*. The owner sets it up; the builder picks a checker whose free plan can call Pushover and writes the steps
   in `setup.md`.
 - Questions, reviews and complaints never alert: they arrive at team@ by email. `setup.md` gets the steps for a Gmail
   label that collects them.
@@ -247,8 +247,9 @@ Owner's pick (2026-12-08): **one second chance, confirmed by the client.**
   they can start a new order any time.
 - The owner can close it as brief-only sooner, from the order (§12, close for the client).
 - There is no Place hold again button: the owner never places a hold.
-- Hold expiry before the first brief is sent (stage submitted) works the same way, so the owner can still send the
-  brief after the client confirms.
+- If the hold expires before the first brief is sent (stage submitted), the order stays open, because the client
+  paid for a brief. The 3-day window opens when the owner sends the brief, and the brief email offers Confirm your
+  card *(Claude's call, while planning)*.
 
 ## Constraints
 
