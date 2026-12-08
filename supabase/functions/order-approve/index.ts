@@ -1,6 +1,7 @@
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { createStripe, type PaymentIntent, StripeError } from '../_shared/stripe.ts';
+import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { orderFromRequest, stripeReason } from '../_shared/orderAccess.ts';
 
 /**
@@ -40,8 +41,10 @@ export function makeHandler(deps: Deps) {
     }
 
     if (pi?.status === 'succeeded') {
-      if (!(await deps.db.completeApprove(o.id, { intent }))) {
-        // the webhook or a run that took over a stale claim finished first
+      if (await deps.db.completeApprove(o.id, { intent })) {
+        await alertForOrder(deps, o.id, 'approved', RESOLVED_BY.approved);
+      } else {
+        // the webhook or a run that took over a stale claim finished first (and raised the alert)
         const now = await deps.db.getOrder(o.id);
         if (now?.stage !== 'approved') return json({ error: 'in_progress' }, 409, origin);
       }

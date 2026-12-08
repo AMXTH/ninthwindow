@@ -190,7 +190,7 @@ time. Either way the result is the same.
 | `STRIPE_WEBHOOK_SECRET` | Proves that a payment message really came from Stripe | Stripe → your webhook endpoint → Signing secret (`whsec_…`) |
 | `RESEND_API_KEY` | Sends the emails (saved draft, reminder, order link, card check) | Resend → API Keys (`re_…`) |
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
-| `OWNER_EMAIL` | Where the daily job tells you about a paid order it could not finish (no hold yet, or its order email not sent). Order numbers only | Your own address (not secret, but set here) |
+| `OWNER_EMAIL` | Where the hourly job emails an owner alert when Pushover cannot be reached (an order it could not finish, a refund to make). Alert kind, order number and plan only | Your own address (not secret, but set here) |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
 | `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |
@@ -209,6 +209,18 @@ Then delete that query from the SQL Editor's list, so the secret does not stay i
 runs at 09:17 UTC. Until both entries exist it does nothing. Run this after the first Supabase deploy (step 9), because
 that deploy creates the job. To change the secret later, set the function secret again and run
 `select vault.update_secret((select id from vault.secrets where name = 'cron_secret'), '<new value>');`
+
+### 8c-2. The hourly job's Vault entry
+
+The hourly job (alerts for briefs coming due, holds ending, stuck orders and refunds; it also retries alerts that did
+not reach you) uses the **same** `cron_secret` as the daily job, plus its own address. In the SQL Editor run, with your
+`<ref>`:
+
+    select vault.create_secret('https://<ref>.supabase.co/functions/v1/hourly', 'hourly_url');
+
+Delete that query from the SQL Editor's list afterwards. The job runs at minute 41 of every hour; until `hourly_url`
+exists it does nothing. Check it with `select public.invoke_hourly();`, then
+`select status_code, content from net._http_response order by created desc limit 1;`: `200`.
 
 ### 8d. GitHub: variables and secrets for the deploys
 
@@ -300,6 +312,8 @@ desktop Chrome with **DevTools → Console** open for the CSP checks, and also t
    `select status_code, content from net._http_response order by created desc limit 1;`. Expect `200` and a short
    summary of steps with `"ok":true`. A `401` means the Vault `cron_secret` and the `DAILY_CRON_SECRET` function secret
    differ.
+   Then the hourly job: `select public.invoke_hourly();`, wait 10 seconds and read the same table. Expect `200`
+   and `"ok":true` (see 8c for its Vault entry).
 6. **Photo upload into Storage.** After step 1, Supabase → **Storage → uploads** shows the photo under
    `orders/…` (or under `drafts/…` if you stopped before paying). It is a JPEG under 1 MB or so.
 7. **Emails arrive.** Check that each of these reached the inbox (not spam):
@@ -324,8 +338,9 @@ desktop Chrome with **DevTools → Console** open for the CSP checks, and also t
     header the caller can set: tell your developer (final review M-7).
 11. **The owner alert.** Make a test order whose hold cannot be placed, or simply run in the SQL Editor
     `update orders set payment_state = 'fee_paid', created_at = now() - interval '2 hours' where number = <a test order>;`
-    then `select public.invoke_daily();`. Within a minute an email "NinthWindow: 1 order needs you" reaches
-    `OWNER_EMAIL`. Put the order back afterwards (or clear all test orders in step 11.4).
+    then `select public.invoke_daily();` (it writes the stuck event) and `select public.invoke_hourly();` (it raises the
+    alert). Within a minute "Order stuck · #<number>" reaches your phone through Pushover, or `OWNER_EMAIL` if
+    Pushover is not set up yet. Put the order back afterwards (or clear all test orders in step 11.4).
 
 Write down anything odd and send it as a Dev tools note from `/dev/`.
 

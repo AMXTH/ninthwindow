@@ -5,6 +5,7 @@ import { dbFromEnv, type Db, type Deps, type OrderRow } from '../_shared/db.ts';
 import { emailCards } from '../_shared/emailCards.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
+import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -210,6 +211,8 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
   };
   // The funnel's last step, once per order (a retry sees 'existing'). A counter never fails the event.
   if (outcome === 'created') await deps.db.insertVisit('paid', (await load()).source).catch(() => {});
+  // The owner's phone: once per order (the dedupe key also covers a retry of this event). Never fails the event.
+  if (outcome === 'created') await alertForOrder(deps, orderId, 'new_order');
   // Each step runs even when an email before it failed: a lasting Resend problem must never leave the order in
   // fee_paid with no hold. The first email error is rethrown at the end, so the event stays open and Stripe retries;
   // every step is idempotent (state guards, email claims, the hold-<orderId> Idempotency-Key).
@@ -279,7 +282,10 @@ async function onPaymentIntentSucceeded(deps: Deps, pi: Obj): Promise<void> {
   const id = str(pi.id);
   const o = id ? await deps.db.findOrderByHoldIntent(id) : null;
   if (!o || o.payment_state === 'captured') return;
-  if (await deps.db.completeApprove(o.id, { intent: id, via: 'webhook' })) return;
+  if (await deps.db.completeApprove(o.id, { intent: id, via: 'webhook' })) {
+    await alertForOrder(deps, o.id, 'approved', RESOLVED_BY.approved);
+    return;
+  }
   await deps.db.addOrderEvent(o.id, o.stage === 'declined' ? 'release_failed_captured' : 'capture_unexpected',
     { intent: id, stage: o.stage, payment_state: o.payment_state, via: 'webhook' });
 }

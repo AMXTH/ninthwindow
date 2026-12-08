@@ -1,11 +1,13 @@
 import { json } from '../_shared/http.ts';
-import { dbFromEnv, type Deps, type StuckOrder } from '../_shared/db.ts';
+import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
-import { draftToken, hasTokenSecret, MIN_SECRET } from '../_shared/orderToken.ts';
+import { draftToken, hasTokenSecret } from '../_shared/orderToken.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { resumeLink } from '../_shared/orders.ts';
 import { createStripe } from '../_shared/stripe.ts';
 import { stripeReason } from '../_shared/orderAccess.ts';
+import { secretMatches } from '../_shared/cron.ts';
+import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 
 /**
  * POST, called once a day at 09:17 UTC by pg_cron + pg_net (migration 0007) with the header `x-cron-secret`.
@@ -24,8 +26,8 @@ import { stripeReason } from '../_shared/orderAccess.ts';
  *   rateHits   rate_hits windows older than 1 day.
  *   capturing  orders stuck in 'capturing' for 10+ minutes, settled from the hold PaymentIntent's status.
  *   stuck      orders still in fee_paid (no hold) an hour after payment, or whose order email has not gone out
- *              (migration 0010, at most once per order, reason and UTC day): one email to OWNER_EMAIL listing their
- *              numbers. No OWNER_EMAIL, or a failed send, counts as failed (ok:false); the events are written anyway.
+ *              (migration 0010, at most once per order, reason and UTC day): the events only. The hourly job raises the
+ *              owner alerts from them.
  */
 const MAX_REMINDERS = 50;
 const SEND_GAP_MS = 600;
@@ -33,24 +35,6 @@ const RETRY_429_MS = 1500;
 
 type Sleep = (ms: number) => Promise<void>;
 const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Constant-time compare of two strings of any length (compares their SHA-256 digests). */
-async function secretMatches(given: string | null, expected: string | undefined): Promise<boolean> {
-  if (!given || !expected || expected.length < MIN_SECRET) return false;
-  const enc = new TextEncoder();
-  const [a, b] = await Promise.all([given, expected].map(async (s) =>
-    new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))));
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const STUCK_LINE: Record<StuckOrder['reason'], string> = {
-  fee_paid: 'fee paid, but no hold on the card yet.',
-  order_email: 'the order email has not gone out.',
-  hold_orphaned: 'a card hold could not be cancelled and may still be on the client\'s card.',
-};
 
 const reason = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,64}$/.test(e.message) ? e.message : 'error');
 
@@ -131,8 +115,10 @@ async function capturing(deps: Deps) {
     // Each outcome goes through a guarded SQL path, which writes the order_events row. A captured hold is the truth
     // whoever captured it (complete_approve); a revert is applied only while the claim is still stale.
     if (status === 'succeeded') {
-      if (await deps.db.completeApprove(o.id, detail)) c.approved++;
-      else c.unresolved++;
+      if (await deps.db.completeApprove(o.id, detail)) {
+        c.approved++;
+        await alertForOrder(deps, o.id, 'approved', RESOLVED_BY.approved);
+      } else c.unresolved++;
     } else if (status === 'requires_capture' || status === 'canceled') {
       const to = status === 'canceled' ? 'hold_expired' : 'held';
       if (await deps.db.revertStaleCapture(o.id, to, detail)) c[to === 'held' ? 'held' : 'expired']++;
@@ -145,26 +131,9 @@ async function capturing(deps: Deps) {
   return c;
 }
 
+/** Writes the stuck events (once per order, reason and UTC day). The hourly job turns them into owner alerts. */
 async function stuck(deps: Deps) {
-  const rows = await deps.db.flagStuckOrders();
-  const c = { flagged: rows.length, emailed: 0, failed: 0 };
-  if (rows.length === 0) return c;
-  const to = deps.env('OWNER_EMAIL');
-  if (!to || !EMAIL_RE.test(to)) {
-    c.failed++;
-    console.warn('owner_alert_failed', 'no_owner_email');
-    return c;
-  }
-  const orders = rows.map((r) => `Order #${r.number}: ${STUCK_LINE[r.reason]}`).join('\n');
-  try {
-    await sendEmail(to, 'owner_alert', { count: String(new Set(rows.map((r) => r.number)).size), orders },
-      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
-    c.emailed = 1;
-  } catch (e) {
-    c.failed++;
-    console.warn('owner_alert_failed', reason(e));
-  }
-  return c;
+  return { flagged: (await deps.db.flagStuckOrders()).length };
 }
 
 const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [

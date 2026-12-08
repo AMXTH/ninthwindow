@@ -203,6 +203,12 @@ export interface Db {
   dismissAlerts(orderId: string, kinds: AlertKind[]): Promise<number>;
   /** False when the alert is unknown or already dismissed. */
   dismissAlert(id: number): Promise<boolean>;
+  /** SQL briefs_due_soon (0014): paid orders at stage 'submitted' whose brief is due within `hours` (or is late). */
+  briefsDueSoon(hours: number): Promise<DueBrief[]>;
+  /** SQL holds_ending_soon (0014): held orders (stage submitted/brief) whose hold ends within 24 h. */
+  holdsEndingSoon(): Promise<EndingHold[]>;
+  /** SQL alertable_events (0014): the owner-facing order events of the last 2 days, with the order's number and plan. */
+  alertableEvents(): Promise<AlertableEvent[]>;
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -210,6 +216,12 @@ export interface Db {
 }
 
 export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' | 'hold_orphaned' };
+
+export interface DueBrief { id: string; number: number; plan: string | null }
+/** `final`: the brief has been sent, so only the client's approval is missing. */
+export interface EndingHold { id: string; number: number; plan: string | null; holdExpiresAt: string; final: boolean }
+/** orderId, number and plan are null for an event with no order (checkout_rejected). */
+export interface AlertableEvent { eventId: number; orderId: string | null; number: number | null; plan: string | null; kind: string }
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'test';
 export interface OwnerAlertRow {
@@ -442,6 +454,19 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async dismissAlert(id) {
       return must(await sb.rpc('dismiss_alert', { p_id: id })) as boolean;
+    },
+    async briefsDueSoon(hours) {
+      return (must(await sb.rpc('briefs_due_soon', { p_hours: hours })) as DueBrief[] | null) ?? [];
+    },
+    async holdsEndingSoon() {
+      const rows = (must(await sb.rpc('holds_ending_soon')) as
+        { id: string; number: number; plan: string | null; hold_expires_at: string; final: boolean }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdExpiresAt: r.hold_expires_at, final: r.final }));
+    },
+    async alertableEvents() {
+      const rows = (must(await sb.rpc('alertable_events', { p_since: new Date(Date.now() - 2 * 86_400_000).toISOString() })) as
+        { event_id: number; order_id: string | null; number: number | null; plan: string | null; kind: string }[] | null) ?? [];
+      return rows.map((r) => ({ eventId: r.event_id, orderId: r.order_id, number: r.number, plan: r.plan, kind: r.kind }));
     },
     async getOwnerSettings() {
       const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours').eq('id', 1).single()) as
@@ -820,6 +845,33 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       r.dismissed_at = now().toISOString();
       if (r.order_id) ev(r.order_id, 'owner_alerts_dismissed', { count: 1, alert: id });
       return Promise.resolve(true);
+    },
+    briefsDueSoon(hours) {
+      const t = now().getTime();
+      return Promise.resolve(orders
+        .filter((o) => o.stage === 'submitted' && !!o.payment_state
+          && new Date(o.created_at ?? now().toISOString()).getTime() + ownerSettings.briefHours * 3_600_000 < t + hours * 3_600_000)
+        .sort((a, b) => a.number - b.number).map((o) => ({ id: o.id, number: o.number, plan: o.plan })));
+    },
+    holdsEndingSoon() {
+      const t = now().getTime();
+      return Promise.resolve(orders
+        .filter((o) => {
+          const exp = o.hold_expires_at ? new Date(o.hold_expires_at).getTime() : NaN;
+          return o.payment_state === 'held' && ['submitted', 'brief'].includes(o.stage) && exp > t && exp <= t + DAY;
+        })
+        .sort((a, b) => a.number - b.number)
+        .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdExpiresAt: o.hold_expires_at as string, final: o.stage === 'brief' })));
+    },
+    alertableEvents() {
+      const since = now().getTime() - 2 * DAY;
+      const kinds = ['stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned', 'checkout_rejected', 'duplicate_payment',
+        'release_failed', 'release_failed_captured', 'capture_unexpected', 'hold_needs_owner'];
+      return Promise.resolve(orderEvents.flatMap((e, i) => {
+        if (!kinds.includes(e.kind) || new Date(e.at ?? 0).getTime() < since) return [];
+        const o = e.order_id ? orders.find((x) => x.id === e.order_id) : undefined;
+        return [{ eventId: i + 1, orderId: e.order_id, number: o?.number ?? null, plan: o?.plan ?? null, kind: e.kind }];
+      }));
     },
     getOwnerSettings: () => Promise.resolve(structuredClone(ownerSettings)),
     updateOwnerSettings(p) {

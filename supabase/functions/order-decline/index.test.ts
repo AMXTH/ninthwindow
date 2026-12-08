@@ -3,7 +3,7 @@ import { post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as decline } from './index.ts';
 
 const cancels = (s: ReturnType<typeof setupOrder>) => s.calls.filter((c) => c.path.endsWith('/cancel'));
-const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind);
+const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind).filter((k) => !k.startsWith('owner_alert'));
 
 Deno.test('decline claims declined/releasing BEFORE cancelling the hold (Idempotency-Key cancel-<intent>-<attempt>), then released', async () => {
   let atCancel: unknown[] = [];
@@ -71,7 +71,7 @@ Deno.test('a hold already captured when the cancel runs keeps the decline and al
   assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'releasing' }]);
   assertEquals([o.stage, o.payment_state], ['declined', 'releasing']);
   assertEquals(kinds(s), ['order_declined', 'release_failed_captured']);
-  assertEquals(s.db.orderEvents[1].detail.pi_status, 'succeeded');
+  assertEquals(s.db.orderEvents.find((e) => e.kind === 'release_failed_captured')!.detail.pi_status, 'succeeded');
 });
 
 Deno.test('a repeated decline while still releasing retries the cancel and finishes the release', async () => {
@@ -108,4 +108,24 @@ Deno.test('decline: unknown token 404, bad body 400', async () => {
   await seedOrder(s.db);
   assertEquals((await decline(s.deps)(post({ orderToken: 'unknown-token-unknown' }))).status, 404);
   assertEquals((await decline(s.deps)(post([]))).status, 400);
+});
+
+Deno.test('decline raises one declined alert and dismisses the order\'s open alerts; a failing alert changes nothing', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'brief_due', dedupeKey: `brief_due:${o.id}`, priority: 1, title: 'Brief due' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'stuck', dedupeKey: 'event:9', priority: 2, title: 'Stuck' });
+  const res = await decline(s.deps)(post({ orderToken: TOKEN }));
+  assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'released' }]);
+  const row = s.db.ownerAlerts.find((r) => r.dedupe_key === `declined:${o.id}`)!;
+  assertEquals([row.kind, row.title], ['declined', 'Declined · #1001 · two_weeks']);
+  assertEquals(s.db.ownerAlerts.filter((r) => r.dismissed_at).map((r) => r.kind), ['brief_due']);
+  // a repeat decline (409) raises nothing more
+  assertEquals((await decline(s.deps)(post({ orderToken: TOKEN }))).status, 409);
+  assertEquals(s.db.ownerAlerts.filter((r) => r.kind === 'declined').length, 1);
+
+  const f = setupOrder();
+  await seedOrder(f.db);
+  f.db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  assertEquals((await decline(f.deps)(post({ orderToken: TOKEN }))).status, 200);
 });

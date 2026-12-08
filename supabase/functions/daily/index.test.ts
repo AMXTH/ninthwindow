@@ -203,6 +203,7 @@ Deno.test('orders stuck in capturing for over 10 minutes are reconciled from the
   for (const pi of ['pi_p', 'pi_5', 'pi_x', 'pi_fresh']) assertEquals(st(pi), 'brief/capturing', pi);
   const ev = (pi: string, kind: string) => s.db.orderEvents.find((e) => e.order_id === ids[pi] && e.kind === kind);
   assertEquals(ev('pi_s', 'approved')?.detail.via, 'daily');
+  assertEquals(s.db.ownerAlerts.map((a) => a.dedupe_key), [`approved:${s.db.orders.find((x) => x.hold_intent === 'pi_s')!.id}`]);
   assertEquals([ev('pi_r', 'capture_reconciled')?.detail.to, ev('pi_r', 'capture_reconciled')?.detail.pi_status], ['held', 'requires_capture']);
   assertEquals(ev('pi_c', 'capture_reconciled')?.detail.to, 'hold_expired');
   assert(!s.stripe.includes('pi_fresh'), 'a claim younger than 10 minutes is left to order-approve');
@@ -299,7 +300,7 @@ Deno.test('reminders are paced 600 ms apart, a 429 is retried once, and a run se
   assertEquals(next.body.steps.reminders.sent, 4);
 });
 
-Deno.test('orders stuck in fee_paid, or without their order email, an hour after payment: flagged once a day and the owner is emailed', async () => {
+Deno.test('orders stuck in fee_paid, or without their order email, an hour after payment: events written once a day, no owner email from daily', async () => {
   const s = setup({ env: { OWNER_EMAIL: 'owner@ninthwindow.app' } });
   const ago = (h: number) => new Date(T0.getTime() - h * H).toISOString();
   const stuck = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: ago(2) });
@@ -309,31 +310,27 @@ Deno.test('orders stuck in fee_paid, or without their order email, an hour after
   for (const o of [stuck, fine]) s.db.orderEvents.push({ order_id: o.id, kind: 'email_order_received', detail: { sent_at: ago(2) }, at: ago(2) });
   const r = await run(s);
   assertEquals(r.status, 200);
-  assertEquals(r.body.steps.stuck, { flagged: 2, emailed: 1, failed: 0 });
+  assertEquals(r.body.ok, true);
+  assertEquals(r.body.steps.stuck, { flagged: 2 });
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'stuck_fee_paid').map((e) => e.order_id), [stuck.id]);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'stuck_order_email').map((e) => e.order_id), [noMail.id]);
-  assertEquals(s.mail.length, 1);
-  assertEquals(s.mail[0].to, 'owner@ninthwindow.app');
-  assert(s.mail[0].body.includes('Order #1001: fee paid, but no hold on the card yet.'), s.mail[0].body);
-  assert(s.mail[0].body.includes('Order #1003: the order email has not gone out.'), s.mail[0].body);
-  assert(!s.mail[0].body.includes('ann@example.com') && !s.mail[0].body.includes(stuck.id), 'order numbers only');
-  // same UTC day: nothing new, no second email
-  assertEquals((await run(s)).body.steps.stuck, { flagged: 0, emailed: 0, failed: 0 });
-  assertEquals(s.mail.length, 1);
-  // next day: still stuck, told again (and #1002 is now over an hour old too)
+  // the hourly job turns the events into alerts: the daily answer no longer sends owner_alert, and raises none
+  assertEquals(s.mail.length, 0);
+  assertEquals(s.db.ownerAlerts.length, 0);
+  assert(!r.text.includes('owner_alert') && !('emailed' in r.body.steps.stuck));
+  // same UTC day: nothing new
+  assertEquals((await run(s)).body.steps.stuck, { flagged: 0 });
+  // next day: still stuck, written again (and #1002 is now over an hour old too)
   s.setClock(new Date(T0.getTime() + DAY));
   assertEquals((await run(s)).body.steps.stuck.flagged, 4);
-  assertEquals(s.mail.length, 2);
+  assertEquals(s.mail.length, 0);
 });
 
-Deno.test('stuck orders with no OWNER_EMAIL, or a failed owner email, count as failed (ok:false) and log no data', async () => {
-  for (const opts of [{}, { env: { OWNER_EMAIL: 'owner@ninthwindow.app' }, resendStatus: 422 }] as Opts[]) {
-    const s = setup(opts);
-    await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: new Date(T0.getTime() - 2 * H).toISOString() });
-    const r = await run(s);
-    assertEquals(r.body.ok, false);
-    assertEquals(r.body.steps.stuck, { flagged: 2, emailed: 0, failed: 1 });
-    assert(/owner_alert_failed (no_owner_email|email_failed_422)/.test(r.logs), r.logs);
-    assert(!r.logs.includes('owner@') && !r.text.includes('owner@'));
-  }
+Deno.test('daily with no OWNER_EMAIL and stuck orders is still ok and logs nothing about an owner email', async () => {
+  const s = setup();
+  await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', hold_intent: null, created_at: new Date(T0.getTime() - 2 * H).toISOString() });
+  const r = await run(s);
+  assertEquals(r.body.ok, true);
+  assertEquals(r.body.steps.stuck, { flagged: 2 });
+  assert(!r.logs.includes('owner_alert_failed'), r.logs);
 });

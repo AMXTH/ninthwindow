@@ -134,3 +134,43 @@ Deno.test('deliverAlert resends an existing row', async () => {
   assertEquals(await deliverAlert(deps, row), 'sent');
   assertStringIncludes(JSON.stringify(db.ownerAlerts[0]), 'sent_at');
 });
+
+Deno.test('R6: the Pushover request carries a 10 second timeout signal, and a timeout falls back to email', async () => {
+  const seen: (AbortSignal | null | undefined)[] = [];
+  const { deps, db } = setup(ok);
+  const inner = deps.fetch;
+  const f = ((url: string, init: RequestInit) => {
+    if (url.includes('pushover')) {
+      seen.push(init.signal);
+      return Promise.reject(new DOMException('The signal timed out.', 'TimeoutError'));
+    }
+    return inner(url, init);
+  }) as typeof fetch;
+  assertEquals(await raiseAlert({ ...deps, fetch: f }, base), 'emailed');
+  assert(seen[0] instanceof AbortSignal, 'a signal is passed');
+  assertEquals(seen[0]!.aborted, false);
+  assert(db.ownerAlerts[0].sent_at, 'the email counts as delivered');
+});
+
+Deno.test('R6: a Pushover call that never answers is cut off by its signal and counts as a failure', async () => {
+  const { deps } = setup(ok);
+  const inner = deps.fetch;
+  const f = ((url: string, init: RequestInit) => {
+    if (!url.includes('pushover')) return inner(url, init);
+    const sig = init.signal!;
+    return new Promise((_, reject) => {
+      if (sig.aborted) reject(sig.reason);
+      else sig.addEventListener('abort', () => reject(sig.reason));
+    });
+  }) as typeof fetch;
+  // stand in for the 10 s timer: the same kind of signal, aborted at once
+  const real = AbortSignal.timeout;
+  let ms = 0;
+  AbortSignal.timeout = (n: number) => ((ms = n), AbortSignal.abort(new DOMException('timed out', 'TimeoutError')));
+  try {
+    assertEquals(await raiseAlert({ ...deps, fetch: f }, base), 'emailed');
+  } finally {
+    AbortSignal.timeout = real;
+  }
+  assertEquals(ms, 10_000);
+});

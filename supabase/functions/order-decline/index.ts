@@ -1,6 +1,7 @@
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { createStripe, type PaymentIntent, StripeError } from '../_shared/stripe.ts';
+import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { orderFromRequest, stripeReason } from '../_shared/orderAccess.ts';
 
 /**
@@ -22,6 +23,8 @@ export function makeHandler(deps: Deps) {
     if (o instanceof Response) return o;
     const claim = await deps.db.claimDecline(o.id);
     if (!claim) return json({ error: o.payment_state === 'capturing' ? 'in_progress' : 'wrong_stage' }, 409, origin);
+    // The decline stands whatever happens to the cancel below, so the owner hears of it now (alerts never change the answer).
+    await alertForOrder(deps, o.id, 'declined', RESOLVED_BY.declined);
     if (claim.newState !== 'releasing' || !claim.intent) return json({ stage: 'declined', paymentState: claim.newState }, 200, origin);
 
     const intent = claim.intent;

@@ -63,6 +63,7 @@ async function viaPushover(deps: Deps, row: OwnerAlertRow, sound: string): Promi
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: form.toString(),
+      signal: AbortSignal.timeout(10_000), // a hung Pushover must not hold the function; a timeout is a failure (email next)
     });
     return res.ok;
   } catch {
@@ -110,4 +111,19 @@ export async function raiseAlert(
     id, order_id: a.orderId, kind: a.kind, dedupe_key: a.dedupeKey, priority, title,
     created_at: deps.now().toISOString(), sent_at: null, send_attempts: 0, dismissed_at: null,
   });
+}
+
+/**
+ * Raises an alert for an order that is already stored (number and plan read from it). An alert must never change a
+ * function's answer: any failure is logged as `alert_failed` (a reason code only) and swallowed.
+ * `dismiss` lists the kinds this event settles (RESOLVED_BY).
+ */
+export async function alertForOrder(deps: Deps, orderId: string, kind: AlertKind, dismiss: AlertKind[] = []): Promise<void> {
+  try {
+    const o = await deps.db.getOrder(orderId);
+    if (o) await raiseAlert(deps, { orderId, kind, dedupeKey: `${kind}:${orderId}`, order: { number: o.number, plan: o.plan } });
+    if (dismiss.length) await deps.db.dismissAlerts(orderId, dismiss);
+  } catch {
+    console.warn('alert_failed', kind);
+  }
 }

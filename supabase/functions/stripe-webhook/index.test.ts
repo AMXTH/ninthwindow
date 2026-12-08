@@ -180,7 +180,7 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   assertMatch(s.emails[0].subject, /We have your order #1001/);
   const token = tokenFromLink(s.emails[0].text)!;
   assertEquals(await hashToken(token), o.token_hash);
-  const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind);
+  const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind).filter((k) => !k.startsWith('owner_alert'));
   assertEquals(kinds, ['order_created', 'email_order_received', 'hold_placed', 'uploads_moved']);
   assert(s.db.stripeEvents.get('evt_1')?.processed_at, 'event marked processed at the end');
   // never logs secrets, email, token or body
@@ -639,4 +639,89 @@ Deno.test('with no summary, the order_received email lists the answers instead',
   await captureLogs(async () => void await deliver(s.deps, event('evt_c2', 'checkout.session.completed', session())));
   assertEquals(s.emails.length, 1);
   assert(s.emails[0].text.includes('Track my plants'), s.emails[0].text);
+});
+
+/** The same deps with Pushover wired in: `down` makes it answer 500, and OWNER_EMAIL is left out so the fallback fails too. */
+function withPushover(s: ReturnType<typeof setup>, down = false) {
+  const pushes: URLSearchParams[] = [];
+  const inner = s.deps.fetch;
+  const fetch = ((url: string, init: RequestInit = {}) => {
+    if (url !== 'https://api.pushover.net/1/messages.json') return inner(url as never, init);
+    if (down) return Promise.resolve(new Response('{}', { status: 500 }));
+    pushes.push(new URLSearchParams(String(init.body)));
+    return Promise.resolve(Response.json({ status: 1 }));
+  }) as typeof globalThis.fetch;
+  const env = (k: string) => ({ PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr' } as Record<string, string>)[k] ?? s.deps.env(k);
+  return { deps: { ...s.deps, fetch, env }, pushes };
+}
+
+Deno.test('a created order raises one new_order alert (kind, number and plan only); a replayed event raises none', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s);
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  assertEquals((await deliver(p.deps, ev)).status, 200);
+  const o = s.db.orders[0];
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title, a.order_id]), [['new_order', `new_order:${o.id}`, 'New order #1001 · two_weeks', o.id]]);
+  assertEquals(p.pushes.length, 1);
+  assertEquals(p.pushes[0].get('message'), 'New order #1001 · two_weeks');
+  assert(!p.pushes[0].toString().includes('Ann') && !p.pushes[0].toString().includes('example.com'));
+  assertEquals((await deliver(p.deps, ev)).status, 200);
+  assertEquals((await deliver(p.deps, event('evt_2', 'checkout.session.completed', session()))).status, 200);
+  assertEquals(s.db.ownerAlerts.length, 1);
+  assertEquals(p.pushes.length, 1);
+});
+
+Deno.test('no alert for a duplicate payment or a rejected session', async () => {
+  const s = setup();
+  const p = withPushover(s);
+  await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  await seedDraft(s.db);
+  await deliver(p.deps, event('evt_2', 'checkout.session.completed', session()));
+  await deliver(p.deps, event('evt_3', 'checkout.session.completed', session({ id: 'cs_test_2', payment_intent: 'pi_fee_2' })));
+  assertEquals(s.db.ownerAlerts.length, 1, 'only the real order; the duplicate waits for the hourly job');
+});
+
+Deno.test('a failing Pushover (and no email address) still answers 200 and the order is complete', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s, true);
+  const res = await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  assertEquals(res.status, 200);
+  assertEquals(s.db.orders[0].payment_state, 'held');
+  assertEquals(s.emails.length, 1, 'the client still got the order email');
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.sent_at, a.send_attempts]), [['new_order', null, 1]]);
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+});
+
+Deno.test('an alert that throws is logged as alert_failed and the event is still processed', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  s.db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  const logs: string[] = [];
+  const orig = console.warn;
+  console.warn = (...a: unknown[]) => void logs.push(a.map(String).join(' '));
+  let res: Response;
+  try {
+    res = await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  } finally {
+    console.warn = orig;
+  }
+  assertEquals(res.status, 200);
+  assert(logs.includes('alert_failed new_order'), logs.join('|'));
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+});
+
+Deno.test('payment_intent.succeeded raises one approved alert and dismisses the open ones; a redelivery raises none', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s);
+  await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  Object.assign(o, { stage: 'brief', payment_state: 'capturing' });
+  const succeeded = { id: 'pi_hold_1', object: 'payment_intent', status: 'succeeded' };
+  await deliver(p.deps, event('evt_s1', 'payment_intent.succeeded', succeeded));
+  await deliver(p.deps, event('evt_s2', 'payment_intent.succeeded', succeeded));
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title, !!a.dismissed_at]), [['new_order', 'New order #1001 · two_weeks', true], ['approved', 'Approved · #1001 · two_weeks', false]]);
+  assertEquals(p.pushes.length, 2);
 });
