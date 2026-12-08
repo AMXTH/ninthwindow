@@ -15,9 +15,12 @@ import { accessToken, config, signOut, NOT_OWNER, SIGNED_OUT } from './auth.ts';
  * body (the brief PDF upload, up to 8 MB on a phone's signal). The limit covers reading the answer too.
  */
 export class OwnerError extends Error {
+  /** True when the message is plain words for the owner (not the bare "<status> <code>"). */
+  readonly plain: boolean;
   constructor(readonly status: number, readonly code: string, words?: string) {
     super(words ?? `${status} ${code}`);
     this.name = 'OwnerError';
+    this.plain = words !== undefined;
   }
 }
 

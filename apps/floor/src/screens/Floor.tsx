@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
-import { ownerFetch, type FloorView, type OrderRow } from '../api.ts';
+import { ownerFetch, type FloorView, type OrderRow, type OwnerSettings } from '../api.ts';
 import { Chevron, failWords, GearIcon, hoursUntil, Loading, longDay, titleWords, useOwner } from './parts.tsx';
 
 /** Segments in the briefs-owed meter, and how close a due brief turns its segment amber. */
@@ -9,6 +9,13 @@ const SEGMENTS = 8;
 const SOON_HOURS = 12;
 /** Needs-you kinds whose work happens outside the app, so they carry a Done key. */
 const DONE_KINDS = new Set(['stuck', 'refund_needed']);
+
+/** A YYYY-MM-DD date a year on (29 Feb becomes 28 Feb). */
+export function yearOn(date: string): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const day = m === 2 && d === 29 ? 28 : d;
+  return `${y + 1}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
 
 const ledFor = (priority: number) => (priority >= 2 ? 'fl-led--red' : priority === 1 ? 'nw-led--amber' : 'nw-led--on');
 const PRIORITY_WORDS = ['', 'High', 'Emergency'];
@@ -29,7 +36,7 @@ function keyWhen(daysLeft: number): string {
 /**
  * The owner's first screen (docs/spec/shots/floor.jpg): briefs owed with its meter, what is on the line, and what needs
  * the owner. Each needs-you row opens its order; stuck and refund rows carry a Done key (the work is outside the app).
- * Key dates show as rows without Done: they are not alerts, and leave when the date passes or is changed in Settings.
+ * Key dates are not alerts: their Done key means "I renewed it" and asks for the new expiry date (KeyRow).
  */
 export function Floor() {
   const floor = useOwner<FloorView>('owner-floor', null, 'floor', { method: 'GET' });
@@ -118,18 +125,63 @@ export function Floor() {
                 {DONE_KINDS.has(n.kind) && <Key label={`Done: ${titleWords(n.title)}`} onPress={() => void done(n.id)}>Done</Key>}
               </li>
             ))}
-            {v.keys.map((k) => (
-              <li key={`key-${k.key}`} className="nw-card fl-need">
-                <a className="fl-need__open" href="#settings">
-                  <span className={`nw-led ${k.daysLeft <= 0 ? 'fl-led--red' : 'nw-led--amber'}`} />
-                  <span className="nw-grow fl-need__text"><b>{k.label}</b><span className="nw-sm">Key {keyWhen(k.daysLeft)}</span></span>
-                  <Chevron />
-                </a>
-              </li>
-            ))}
+            {v.keys.map((k) => <KeyRow key={`key-${k.key}`} k={k} onSaved={floor.reload} />)}
           </ul>
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * A key date due for renewal. Done opens a "New expiry date" field (the old date plus a year) with Save and Cancel.
+ * Save writes the settings' key dates with only this key's date changed, then reloads the Floor: the row leaves once
+ * the new date is more than 5 days away. Failures are said on the row.
+ */
+function KeyRow({ k, onSaved }: { k: FloorView['keys'][number]; onSaved: () => void }) {
+  const [date, setDate] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+
+  const save = async () => {
+    if (!date) return setError('Choose the new expiry date.');
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await ownerFetch<OwnerSettings>('owner-settings', { method: 'GET' });
+      if (!s.keyDates.some((x) => x.key === k.key)) throw new Error('gone');
+      const keyDates = s.keyDates.map((x) => (x.key === k.key ? { ...x, expires: date } : x));
+      await ownerFetch('owner-settings', { body: JSON.stringify({ keyDates }) });
+      setDate(null);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error && e.message === 'gone' ? 'This key date was removed in Settings.' : failWords(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <li className="nw-card fl-need fl-need--key">
+      <div className="fl-need__row">
+        <a className="fl-need__open" href="#settings">
+          <span className={`nw-led ${k.daysLeft <= 0 ? 'fl-led--red' : 'nw-led--amber'}`} />
+          <span className="nw-grow fl-need__text"><b>{k.label}</b><span className="nw-sm">Key {keyWhen(k.daysLeft)}</span></span>
+        </a>
+        {date === null && <Key label={`Done: ${k.label}`} onPress={() => { setError(null); setDate(yearOn(k.expires)); }}>Done</Key>}
+      </div>
+      {date !== null && (
+        <div className="fl-renew" role="group" aria-label={`Renewed ${k.label}`}>
+          <label className="nw-label" htmlFor={id}>New expiry date</label>
+          <input id={id} className="nw-field" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <div className="nw-row">
+            <Key tone="dark" className="nw-grow" disabled={busy} onPress={() => void save()}>Save</Key>
+            <Key disabled={busy} onPress={() => { setDate(null); setError(null); }}>Cancel</Key>
+          </div>
+        </div>
+      )}
+      {error && <p className="nw-error fl-renew__error" role="alert">{error}</p>}
+    </li>
   );
 }

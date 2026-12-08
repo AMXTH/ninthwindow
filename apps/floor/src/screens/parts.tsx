@@ -26,7 +26,7 @@ export const hoursUntil = (iso: string, now = Date.now()) => Math.ceil((Date.par
 /** What an owner call's failure says to the owner. A 401/403 has already signed out, so it says nothing. */
 export function failWords(e: unknown): string | null {
   if (e instanceof OwnerError && (e.status === 401 || e.status === 403)) return null;
-  if (e instanceof OwnerError && !/^\d+ /.test(e.message)) return e.message;
+  if (e instanceof OwnerError && e.plain) return e.message;
   return "Couldn't reach the server. Try again in a moment.";
 }
 

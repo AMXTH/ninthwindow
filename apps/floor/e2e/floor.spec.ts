@@ -50,9 +50,10 @@ test('the Floor shows briefs owed, the line and what needs the owner; Done dismi
 
   const needs = page.getByRole('list', { name: 'Needs you' });
   await expect(needs.getByRole('listitem')).toHaveCount(3);
-  // the emergency first, as the server orders them; Done only on the refund, not on the new order or the key date
+  // the emergency first, as the server orders them; Done on the refund and the key date, not on the new order
   await expect(needs.getByRole('listitem').nth(0)).toContainText('Refund needed · #9');
-  await expect(needs.getByRole('button', { name: /^Done/ })).toHaveCount(1);
+  await expect(needs.getByRole('button', { name: /^Done/ })).toHaveCount(2);
+  await expect(needs.getByRole('button', { name: /^Done: New order/ })).toHaveCount(0);
   await expect(needs.getByRole('listitem').nth(2)).toContainText('Stripe restricted key');
   await expect(needs.getByRole('listitem').nth(2)).toContainText('Key expires in 2 days');
 
@@ -179,4 +180,63 @@ test('Settings: key dates add, edit and remove; brief hours; texts switch', asyn
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with your fingerprint' })).toBeVisible();
+});
+
+test('Done on a key-date row takes the renewed date: only that key changes, and the row goes', async ({ page }) => {
+  await mockAuth(page);
+  const day = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+  let keyDates = [
+    { key: 'stripe', label: 'Stripe restricted key', expires: day(2), doc: 'https://docs.example/stripe' },
+    { key: 'resend', label: 'Resend key', expires: day(90), doc: '' },
+  ];
+  const daysLeft = (e: string) => Math.round((Date.parse(e) - Date.parse(day(0))) / 86_400_000);
+  const fns = await mockFunctions(page, {
+    'owner-floor': () => ({ json: {
+      ...floorView(), needsYou: [],
+      keys: keyDates.map((k) => ({ ...k, daysLeft: daysLeft(k.expires) })).filter((k) => k.daysLeft <= 5),
+    } }),
+    'owner-settings': (b) => {
+      if (b) keyDates = (b as { keyDates: typeof keyDates }).keyDates;
+      return { json: { smsEnabled: false, keyDates, alertSounds: {}, briefHours: 72 } };
+    },
+  });
+  await signIn(page);
+  const needs = page.getByRole('list', { name: 'Needs you' });
+  const row = needs.getByRole('listitem').filter({ hasText: 'Stripe restricted key' });
+  await expect(row).toContainText('Key expires in 2 days');
+
+  // Cancel leaves it as it was
+  await row.getByRole('button', { name: 'Done: Stripe restricted key' }).click();
+  const date = row.getByLabel('New expiry date');
+  const next = `${Number(day(2).slice(0, 4)) + 1}${day(2).slice(4)}`;
+  await expect(date).toHaveValue(next); // the old date plus a year
+  await row.getByRole('button', { name: 'Cancel' }).click();
+  await expect(date).toHaveCount(0);
+  await expect(row).toContainText('Key expires in 2 days');
+  expect(fns.filter((c) => c.path === 'owner-settings' && c.body)).toHaveLength(0);
+
+  await row.getByRole('button', { name: 'Done: Stripe restricted key' }).click();
+  await row.getByLabel('New expiry date').fill(day(200));
+  await row.getByRole('button', { name: 'Save' }).click();
+  await expect(needs.getByText('Stripe restricted key')).toHaveCount(0);
+  const posted = fns.filter((c) => c.path === 'owner-settings' && c.body);
+  expect(posted.map((c) => c.body)).toEqual([{ keyDates: [
+    { key: 'stripe', label: 'Stripe restricted key', expires: day(200), doc: 'https://docs.example/stripe' },
+    { key: 'resend', label: 'Resend key', expires: day(90), doc: '' },
+  ] }]);
+});
+
+test('a key date that fails to save says so on its row', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, {
+    'owner-floor': () => ({ json: floorView() }),
+    'owner-settings': (b) => (b ? { status: 500, json: { error: 'server_error' } }
+      : { json: { smsEnabled: false, keyDates: [{ key: 'stripe', label: 'Stripe restricted key', expires: '2026-12-10', doc: '' }], alertSounds: {}, briefHours: 72 } }),
+  });
+  await signIn(page);
+  const row = page.getByRole('list', { name: 'Needs you' }).getByRole('listitem').filter({ hasText: 'Stripe restricted key' });
+  await row.getByRole('button', { name: 'Done: Stripe restricted key' }).click();
+  await row.getByRole('button', { name: 'Save' }).click();
+  await expect(row.getByRole('alert')).toHaveText("Couldn't reach the server. Try again in a moment.");
+  await expect(row.getByLabel('New expiry date')).toHaveValue('2027-12-10');
 });

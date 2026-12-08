@@ -48,6 +48,10 @@
 }
 .fl-need__open:focus-visible, .fl-orderrow:focus-visible, .fl-photo:focus-visible { outline: none; box-shadow: var(--focus); }
 .fl-need__open > svg, .fl-orderrow > svg { color: var(--mute); flex: none; margin-right: 6px; }
+.fl-need--key { flex-direction: column; align-items: stretch; gap: 0; }
+.fl-need__row { display: flex; align-items: center; gap: 8px; }
+.fl-renew { display: grid; gap: 6px; padding: 4px 8px 10px 18px; }
+.fl-renew__error { padding: 0 8px 10px 18px; }
 .fl-need__text { display: grid; gap: 2px; min-width: 0; }
 .fl-need__text b { font-size: 16px; overflow-wrap: anywhere; }
 .fl-orderrow { padding: 14px 16px 14px 18px; }
