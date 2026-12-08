@@ -34,7 +34,8 @@ const photoCount = (uploads: unknown) =>
 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
- * other orders. confirmable: the order has a hold intent (Confirm your card can work). createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
+ * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -44,17 +45,35 @@ export function makeHandler(deps: Deps) {
       number: o.number, firstName: o.first_name ?? '', stage: o.stage, paymentState: o.payment_state, plan: o.plan,
       feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, createdAt: o.created_at ?? null,
       summary: cards(o.summary),
-      // a failed hold the client can finish with Confirm your card (hold-confirm needs the intent); never the id itself
-      confirmable: o.hold_intent != null,
+      // a failed hold the client can finish with Confirm your card (hold-confirm needs the intent); never the id itself.
+      // A second-chance hold (second_chance_used) only while its window is open, as hold-confirm decides.
+      confirmable: o.hold_intent != null
+        && !(o.second_chance_used && !(o.second_chance_until && new Date(o.second_chance_until) > deps.now())),
       // what the client asked for, beside the summary: their links and how many photos they added
       refLinks: refLinks(o.answers),
       photos: photoCount(o.uploads),
+      briefChanges: o.brief_changes ?? 0,
+      briefChangesMax: 3,
+      // spec §13: the end of the window to confirm the card again, only while it is open and unused
+      secondChanceUntil: o.stage === 'brief' && o.payment_state === 'hold_expired' && !o.second_chance_used && o.second_chance_until
+          && new Date(o.second_chance_until) > deps.now() ? o.second_chance_until : null,
+      // the order closed brief-only (the chance passed, or the owner closed it): the page says so
+      closedBriefOnly: o.stage === 'declined'
+        && (await deps.db.listOrderEvents(o.id).catch(() => [])).some((e) => e.kind === 'brief_only'),
     };
     if (o.brief_path) {
       // a storage hiccup must not hide the order: the page shows it without the download link
       const url = await deps.db.createBriefUrl(o.brief_path).catch(() => null);
-      if (url) body.briefUrl = url;
-      else console.warn('brief_url_failed');
+      if (url) {
+        body.briefUrl = url; // kept for one release: pages cached before `brief` read it
+        // the current version's text; a PDF-only brief (or an order from before versions) has none
+        const version = o.brief_version ?? 0;
+        const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => {
+          console.warn('brief_text_failed'); // the page still shows the brief's PDF link
+          return [];
+        })).find((r) => r.version === version) : undefined;
+        body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
+      } else console.warn('brief_url_failed');
     }
     return json(body, 200, origin);
   });

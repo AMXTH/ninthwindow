@@ -19,6 +19,8 @@ jobs:
       - run: npm test --workspaces --if-present
       # builds the site with a fake functions host and runs Playwright against vite preview (all functions mocked)
       - run: npm run e2e -w apps/client
+      # the Floor at /floor/, the same way (Supabase Auth, the fingerprint prompt and every owner function mocked)
+      - run: npm run e2e -w apps/floor
   functions:
     runs-on: ubuntu-latest
     steps:

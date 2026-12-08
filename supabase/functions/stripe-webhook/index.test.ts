@@ -180,7 +180,7 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   assertMatch(s.emails[0].subject, /We have your order #1001/);
   const token = tokenFromLink(s.emails[0].text)!;
   assertEquals(await hashToken(token), o.token_hash);
-  const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind);
+  const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind).filter((k) => !k.startsWith('owner_alert'));
   assertEquals(kinds, ['order_created', 'email_order_received', 'hold_placed', 'uploads_moved']);
   assert(s.db.stripeEvents.get('evt_1')?.processed_at, 'event marked processed at the end');
   // never logs secrets, email, token or body
@@ -457,6 +457,25 @@ Deno.test('payment_intent.amount_capturable_updated: a confirmed hold_failed hol
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_confirmed').length, 1);
 });
 
+Deno.test('payment_intent.amount_capturable_updated stores the card the client confirmed with (a changed payment method)', async () => {
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_action' } }) });
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  const before = o.stripe_payment_method;
+  assert(before && before !== 'pm_other_card');
+  const pi = (pm: unknown) => ({ id: 'pi_hold_1', object: 'payment_intent', status: 'requires_capture', amount_capturable: 8400, payment_method: pm });
+  await deliver(s.deps, event('evt_pm1', 'payment_intent.amount_capturable_updated', pi('pm_other_card')));
+  assertEquals([o.payment_state, o.stripe_payment_method], ['held', 'pm_other_card']);
+  // an expanded payment_method object counts too; a replay or a refused transition changes nothing
+  o.payment_state = 'hold_failed';
+  await deliver(s.deps, event('evt_pm2', 'payment_intent.amount_capturable_updated', pi({ id: 'pm_third' })));
+  assertEquals(o.stripe_payment_method, 'pm_third');
+  o.payment_state = 'released';
+  await deliver(s.deps, event('evt_pm3', 'payment_intent.amount_capturable_updated', pi('pm_ignored')));
+  assertEquals(o.stripe_payment_method, 'pm_third', 'a refused transition keeps the stored card');
+});
+
 Deno.test('a Stripe outage on the hold returns 500 so Stripe retries; the retry places the hold', async () => {
   let fail = true;
   const s = setup({ hold: (n) => fail ? { status: 500, body: { error: { type: 'api_error' } } } : { status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture' } } });
@@ -639,4 +658,202 @@ Deno.test('with no summary, the order_received email lists the answers instead',
   await captureLogs(async () => void await deliver(s.deps, event('evt_c2', 'checkout.session.completed', session())));
   assertEquals(s.emails.length, 1);
   assert(s.emails[0].text.includes('Track my plants'), s.emails[0].text);
+});
+
+/** The same deps with Pushover wired in: `down` makes it answer 500, and OWNER_EMAIL is left out so the fallback fails too. */
+function withPushover(s: ReturnType<typeof setup>, down = false) {
+  const pushes: URLSearchParams[] = [];
+  const inner = s.deps.fetch;
+  const fetch = ((url: string, init: RequestInit = {}) => {
+    if (url !== 'https://api.pushover.net/1/messages.json') return inner(url as never, init);
+    if (down) return Promise.resolve(new Response('{}', { status: 500 }));
+    pushes.push(new URLSearchParams(String(init.body)));
+    return Promise.resolve(Response.json({ status: 1 }));
+  }) as typeof globalThis.fetch;
+  const env = (k: string) => ({ PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr' } as Record<string, string>)[k] ?? s.deps.env(k);
+  return { deps: { ...s.deps, fetch, env }, pushes };
+}
+
+Deno.test('a created order raises one new_order alert (kind, number and plan only); a replayed event raises none', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s);
+  const ev = event('evt_1', 'checkout.session.completed', session());
+  assertEquals((await deliver(p.deps, ev)).status, 200);
+  const o = s.db.orders[0];
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title, a.order_id]), [['new_order', `new_order:${o.id}`, 'New order #1001 · two_weeks', o.id]]);
+  assertEquals(p.pushes.length, 1);
+  assertEquals(p.pushes[0].get('message'), 'New order #1001 · two_weeks');
+  assert(!p.pushes[0].toString().includes('Ann') && !p.pushes[0].toString().includes('example.com'));
+  assertEquals((await deliver(p.deps, ev)).status, 200);
+  assertEquals((await deliver(p.deps, event('evt_2', 'checkout.session.completed', session()))).status, 200);
+  assertEquals(s.db.ownerAlerts.length, 1);
+  assertEquals(p.pushes.length, 1);
+});
+
+Deno.test('no alert for a duplicate payment or a rejected session', async () => {
+  const s = setup();
+  const p = withPushover(s);
+  await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  await seedDraft(s.db);
+  await deliver(p.deps, event('evt_2', 'checkout.session.completed', session()));
+  await deliver(p.deps, event('evt_3', 'checkout.session.completed', session({ id: 'cs_test_2', payment_intent: 'pi_fee_2' })));
+  assertEquals(s.db.ownerAlerts.length, 1, 'only the real order; the duplicate waits for the hourly job');
+});
+
+Deno.test('a failing Pushover (and no email address) still answers 200 and the order is complete', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s, true);
+  const res = await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  assertEquals(res.status, 200);
+  assertEquals(s.db.orders[0].payment_state, 'held');
+  assertEquals(s.emails.length, 1, 'the client still got the order email');
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.sent_at, a.send_attempts]), [['new_order', null, 1]]);
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+});
+
+Deno.test('an alert that throws is logged as alert_failed and the event is still processed', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  s.db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  const logs: string[] = [];
+  const orig = console.warn;
+  console.warn = (...a: unknown[]) => void logs.push(a.map(String).join(' '));
+  let res: Response;
+  try {
+    res = await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  } finally {
+    console.warn = orig;
+  }
+  assertEquals(res.status, 200);
+  assert(logs.includes('alert_failed new_order'), logs.join('|'));
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+});
+
+Deno.test('payment_intent.succeeded raises one approved alert and dismisses the open ones; a redelivery raises none', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  const p = withPushover(s);
+  await deliver(p.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  Object.assign(o, { stage: 'brief', payment_state: 'capturing' });
+  const succeeded = { id: 'pi_hold_1', object: 'payment_intent', status: 'succeeded' };
+  await deliver(p.deps, event('evt_s1', 'payment_intent.succeeded', succeeded));
+  await deliver(p.deps, event('evt_s2', 'payment_intent.succeeded', succeeded));
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title, !!a.dismissed_at]), [['new_order', 'New order #1001 · two_weeks', true], ['approved', 'Approved · #1001 · two_weeks', false]]);
+  assertEquals(p.pushes.length, 2);
+});
+
+// ---------- spec §13: the second chance ----------
+
+/** The same deps, with texts switched on (Twilio answers 201) and every Twilio call recorded. */
+function withTexts(s: ReturnType<typeof setup>) {
+  const texts: string[] = [];
+  s.db.ownerSettings.smsEnabled = true;
+  const inner = s.deps.fetch;
+  const f = ((url: string, init: RequestInit = {}) => {
+    if (url.startsWith('https://api.twilio.com/')) {
+      texts.push(new URLSearchParams(init.body as string).get('Body') ?? '');
+      return Promise.resolve(Response.json({ sid: 'SM1' }, { status: 201 }));
+    }
+    return inner(url, init);
+  }) as typeof fetch;
+  const env = (k: string) => ({ TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 'tw', TWILIO_FROM: '+18005550100' } as Record<string, string>)[k]
+    ?? s.deps.env(k);
+  return { texts, deps: { ...s.deps, fetch: f, env } };
+}
+
+async function briefOrder(s: ReturnType<typeof setup>, over: Record<string, unknown> = {}) {
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  Object.assign(o, { stage: 'brief', phone: '+15551234567', sms_consent_at: T0.toISOString(), ...over });
+  s.emails.length = 0;
+  return o;
+}
+const canceledPi = (id = 'pi_hold_1') => ({ id, object: 'payment_intent', status: 'canceled', cancellation_reason: 'automatic' });
+
+Deno.test('second chance: a lapsed hold at stage brief opens the 3-day window, emails, texts and alerts the owner once', async () => {
+  const s = setup();
+  const t = withTexts(s);
+  const o = await briefOrder(s);
+  assertEquals((await deliver(t.deps, event('evt_c1', 'payment_intent.canceled', canceledPi()))).status, 200);
+  assertEquals(o.payment_state, 'hold_expired');
+  assertEquals(o.second_chance_until, '2026-12-09T10:00:00.000Z');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_lapsed_notified').length, 1);
+  assertEquals(s.emails.length, 1);
+  assertEquals(s.emails[0].subject, 'Your card hold ran out');
+  assert(s.emails[0].text.includes('Your card hold ran out — confirm your card to keep your order.'));
+  assert(s.emails[0].text.includes('Do this by Wed 9 Dec, 2:00 am PT.'));
+  const token = tokenFromLink(s.emails[0].text);
+  assertEquals(token, await orderToken(TOKEN_SECRET, 'cs_test_1'));
+  assert(s.emails[0].text.includes(`Confirm your card: https://ninthwindow.app/#order-${token}`));
+  assertEquals(t.texts, [`NinthWindow: your card hold ran out. Confirm your card to keep your order: https://ninthwindow.app/#order-${token}`]);
+  const lapsed = s.db.ownerAlerts.filter((a) => a.kind === 'hold_lapsed');
+  assertEquals(lapsed.map((a) => [a.dedupe_key, a.title]), [[`hold_lapsed:${o.id}`, `Hold lapsed · #${o.number} · two_weeks`]]);
+
+  // a replay of the event, and a second cancel event for the same intent, send nothing more
+  assertEquals((await deliver(t.deps, event('evt_c1', 'payment_intent.canceled', canceledPi()))).status, 200);
+  assertEquals((await deliver(t.deps, event('evt_c2', 'payment_intent.canceled', canceledPi()))).status, 200);
+  assertEquals([s.emails.length, t.texts.length, s.db.ownerAlerts.filter((a) => a.kind === 'hold_lapsed').length], [1, 1, 1]);
+  assertEquals(o.second_chance_until, '2026-12-09T10:00:00.000Z', 'the window is not moved');
+});
+
+Deno.test('second chance: a failed email is retried with the event (500), and the text and alert are not repeated', async () => {
+  const s = setup();
+  const t = withTexts(s);
+  await briefOrder(s);
+  let fail = 1; // the hold_lapsed email fails once
+  const failing = ((url: string, init: RequestInit = {}) => {
+    if (url.includes('resend') && fail > 0) {
+      fail--;
+      return Promise.resolve(new Response('down', { status: 503 }));
+    }
+    return t.deps.fetch(url, init);
+  }) as typeof fetch;
+  const deps = { ...t.deps, fetch: failing };
+  assertEquals((await deliver(deps, event('evt_c1', 'payment_intent.canceled', canceledPi()))).status, 500);
+  assertEquals([s.emails.length, t.texts.length], [0, 1]);
+  assertEquals((await deliver(deps, event('evt_c1', 'payment_intent.canceled', canceledPi()))).status, 200);
+  assertEquals([s.emails.length, t.texts.length], [1, 1]);
+  assertEquals(s.emails[0].subject, 'Your card hold ran out');
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'hold_lapsed').length, 1);
+});
+
+Deno.test('second chance: a hold lapsing before the brief (stage submitted) opens nothing; the owner is alerted', async () => {
+  const s = setup();
+  const o = await briefOrder(s, { stage: 'submitted' });
+  assertEquals((await deliver(s.deps, event('evt_c1', 'payment_intent.canceled', canceledPi()))).status, 200);
+  assertEquals([o.stage, o.payment_state, o.second_chance_until ?? null], ['submitted', 'hold_expired', null]);
+  assertEquals(s.emails.length, 0);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'hold_lapsed').map((a) => a.dedupe_key), [`hold_lapsed:${o.id}`]);
+});
+
+Deno.test('second chance: a second hold that also runs out (R16) opens no new chance and tells nobody', async () => {
+  const s = setup();
+  const t = withTexts(s);
+  const o = await briefOrder(s, {
+    payment_state: 'hold_failed', hold_intent: 'pi_rehold_1', second_chance_until: '2026-12-07T10:00:00.000Z', second_chance_used: true,
+  });
+  assertEquals((await deliver(t.deps, event('evt_c1', 'payment_intent.canceled', canceledPi('pi_rehold_1')))).status, 200);
+  assertEquals([o.stage, o.payment_state, o.second_chance_until], ['brief', 'hold_expired', '2026-12-07T10:00:00.000Z']);
+  assertEquals([s.emails.length, t.texts.length, s.db.ownerAlerts.filter((a) => a.kind === 'hold_lapsed').length], [0, 0, 0]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_lapsed_notified').length, 0);
+});
+
+Deno.test('second chance: the confirmed new hold becomes held with its own end, and the hold alerts are dismissed', async () => {
+  const s = setup();
+  const o = await briefOrder(s, {
+    payment_state: 'hold_failed', hold_intent: 'pi_rehold_1', second_chance_until: '2026-12-08T10:00:00.000Z', second_chance_used: true,
+  });
+  s.db.ownerAlerts.length = 0;
+  for (const [id, kind] of [[1, 'hold_lapsed'], [2, 'hold_ending'], [3, 'stuck']] as const) {
+    s.db.ownerAlerts.push({ id, order_id: o.id, kind, dedupe_key: `k${id}`, priority: 1, title: 't', created_at: T0.toISOString(),
+      sent_at: null, send_attempts: 0, dismissed_at: null });
+  }
+  const pi = { id: 'pi_rehold_1', object: 'payment_intent', status: 'requires_capture' };
+  assertEquals((await deliver(s.deps, event('evt_a1', 'payment_intent.amount_capturable_updated', pi))).status, 200);
+  assertEquals([o.stage, o.payment_state, o.hold_expires_at], ['brief', 'held', new Date(CAPTURE_BEFORE * 1000).toISOString()]);
+  assertEquals(s.db.ownerAlerts.map((a) => !!a.dismissed_at), [true, true, false]);
 });

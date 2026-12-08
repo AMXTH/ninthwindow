@@ -1,13 +1,32 @@
 import { useState, type ReactNode } from 'react';
 import './notes.css';
-import { useNotes, useGhToken, type Note, type NoteTag } from './store.ts';
-import { useProbe } from './probe.ts';
+import { devKeys, notesStore, useGhToken, type Note, type NoteTag } from './store.ts';
+import type { ProbeCtx } from './probe.ts';
 import { sendQueued, notesAsText, needsUpdate, nailIssue, reviseIssue, sendRating } from './github.ts';
-import { REVIEWS } from './reviews.ts';
-import { METRICS, GADGETS, averages, useRatings, type MetricKey } from './ratings.ts';
+import type { ReviewItem } from './reviews.ts';
+import { METRICS, averages, ratingsStore, type MetricKey } from './ratings.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Key } from '../ui/Key.tsx';
-import { parseRoute, redactedHref } from '../router.ts';
+
+/**
+ * What the panel needs from the app it sits in (the client site's /dev/ build, mount.tsx; or the Floor). The panel
+ * itself knows nothing of either app's routes.
+ */
+export type DevApp = {
+  /** Keeps this app's notes, ratings and reviewed marks apart from another app's on the same origin (store.ts
+   * `devKeys`). Left out by the client site's /dev/ build, which keeps its original keys. */
+  namespace?: string;
+  /** Where a note is written: the route with any token blanked (notes go to a public repo). */
+  here(): string;
+  /** The app's probe: extra context attached to every note (a hook, called on every render). */
+  useCtx(): ProbeCtx;
+  /** Edits Claude finished, waiting for the owner's review. */
+  reviews: readonly ReviewItem[];
+  /** The screens and gadgets offered in the Rate tab. */
+  gadgets: readonly { id: string; name: string }[];
+  /** The gadget for the screen on show. */
+  gadget(): string;
+};
 
 const TAGS: { tag: NoteTag; icon: IconName; label: string }[] = [
   { tag: 'bug', icon: 'bug', label: 'Bug' },
@@ -24,16 +43,14 @@ function Pad({ label, tone, onPress, children }: { label: string; tone: PadTone;
   return <Key tone={t} label={label} title={label} act="click" onPress={onPress}>{children}</Key>;
 }
 
-/** Where the note was written. Tokens are blanked: notes go to a public repo. */
-const here = () => redactedHref(parseRoute(location.hash));
-
 /** Developer tools: notes, review of finished edits, gadget ratings. */
-export function NotesTab() {
+export function NotesTab({ app }: { app: DevApp }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>('notes');
-  const unsent = useNotes((s) => s.notes.filter((n) => !n.sent || needsUpdate(n)).length);
-  const reviewed = useReviewed();
-  const pendingReviews = REVIEWS.filter((r) => !reviewed.map[r.issue]).length;
+  const keys = devKeys(app.namespace);
+  const unsent = notesStore(keys.notes)((s) => s.notes.filter((n) => !n.sent || needsUpdate(n)).length);
+  const reviewed = useReviewed(keys.reviews);
+  const pendingReviews = app.reviews.filter((r) => !reviewed.map[r.issue]).length;
   const badge = unsent + pendingReviews;
   return (
     <>
@@ -51,23 +68,24 @@ export function NotesTab() {
             <Pad label="Rate" tone={tab === 'rate' ? 'red' : 'black'} onPress={() => setTab('rate')}><Icon name="star" /></Pad>
             <Pad label="Close" tone="grey" onPress={() => setOpen(false)}><Icon name="x" /></Pad>
           </div>
-          {tab === 'notes' && <NotesPane />}
-          {tab === 'review' && <ReviewPane reviewed={reviewed} onSee={() => setOpen(false)} />}
-          {tab === 'rate' && <RatePane />}
+          {tab === 'notes' && <NotesPane app={app} />}
+          {tab === 'review' && <ReviewPane reviews={app.reviews} reviewed={reviewed} onSee={() => setOpen(false)} />}
+          {tab === 'rate' && <RatePane app={app} />}
         </div>
       )}
     </>
   );
 }
 
-function NotesPane() {
+function NotesPane({ app }: { app: DevApp }) {
+  const here = app.here;
   const [text, setText] = useState('');
   const [tag, setTag] = useState<NoteTag>('idea');
   const [hi, setHi] = useState(false);
   const [msg, setMsg] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const { notes, add, markSent, remove, edit } = useNotes();
-  const probe = useProbe((s) => s.ctx);
+  const { notes, add, markSent, remove, edit } = notesStore(devKeys(app.namespace).notes)();
+  const probe = app.useCtx();
   const token = useGhToken((s) => s.token);
   const pending = notes.filter((n) => !n.sent || needsUpdate(n)).length;
   const save = () => {
@@ -89,7 +107,7 @@ function NotesPane() {
   const sorted = [...notes].sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || b.at - a.at);
   return (
     <>
-      <div className="nt-ctx">{here()}{probe.screen ? ` · ${probe.screen}` : ''}{probe.question ? ` · ${probe.question}` : ''}{probe.stage ? ` · ${probe.stage}` : ''}</div>
+      <div className="nt-ctx">{[here(), ...Object.values(probe)].filter(Boolean).join(' · ')}</div>
       <div className="nt-row">
         {TAGS.map((t) => <Pad key={t.tag} label={t.label} tone={tag === t.tag ? 'red' : 'black'} onPress={() => setTag(t.tag)}><Icon name={t.icon} /></Pad>)}
         <span style={{ flex: 1 }} />
@@ -145,26 +163,26 @@ function NoteRow({ n, open, toggle, onEdit, onRemove }: { n: Note; open: boolean
 }
 
 type Reviewed = { map: Record<number, 'nailed' | 'revise'>; set(issue: number, v: 'nailed' | 'revise'): void };
-function useReviewed(): Reviewed {
-  const read = () => { try { return JSON.parse(localStorage.getItem('nw.reviews.v1') ?? '{}'); } catch { return {}; } };
+function useReviewed(key: string): Reviewed {
+  const read = () => { try { return JSON.parse(localStorage.getItem(key) ?? '{}'); } catch { return {}; } };
   const [map, setMap] = useState<Record<number, 'nailed' | 'revise'>>(read);
   return {
     map,
     set(issue, v) {
       const next = { ...map, [issue]: v };
       setMap(next);
-      try { localStorage.setItem('nw.reviews.v1', JSON.stringify(next)); } catch { /* memory only */ }
+      try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* memory only */ }
     },
   };
 }
 
-function ReviewPane({ reviewed, onSee }: { reviewed: Reviewed; onSee: () => void }) {
+function ReviewPane({ reviews, reviewed, onSee }: { reviews: readonly ReviewItem[]; reviewed: Reviewed; onSee: () => void }) {
   const token = useGhToken((s) => s.token);
   const [msg, setMsg] = useState('');
   const [revising, setRevising] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [showDone, setShowDone] = useState(false);
-  const items = REVIEWS.filter((r) => showDone || !reviewed.map[r.issue]);
+  const items = reviews.filter((r) => showDone || !reviewed.map[r.issue]);
   const act = async (issue: number, v: 'nailed' | 'revise', text = '') => {
     if (!token) { reviewed.set(issue, v); return setMsg('Saved on this device. Add a token to send it.'); }
     try {
@@ -180,7 +198,7 @@ function ReviewPane({ reviewed, onSee }: { reviewed: Reviewed; onSee: () => void
   return (
     <>
       <div className="nt-row" style={{ justifyContent: 'space-between' }}>
-        <span className="nt-ctx">{REVIEWS.filter((r) => !reviewed.map[r.issue]).length} to review</span>
+        <span className="nt-ctx">{reviews.filter((r) => !reviewed.map[r.issue]).length} to review</span>
         <Pad label="Show reviewed" tone={showDone ? 'amber' : 'black'} onPress={() => setShowDone((v) => !v)}><Icon name="list" size={16} /></Pad>
       </div>
       <div className="nt-msg" aria-live="polite">{msg}</div>
@@ -211,14 +229,6 @@ function ReviewPane({ reviewed, onSee }: { reviewed: Reviewed; onSee: () => void
       </div>
     </>
   );
-}
-
-const gadgetOptions = (): { id: string; name: string }[] => GADGETS.map((g) => ({ id: g.id, name: g.name }));
-
-/** The gadget for the screen on show: a question route rates "Questions", and so on. */
-function currentGadget(): string {
-  const r = parseRoute(location.hash);
-  return r.name === 'q' ? 'question' : r.name === 'start' || r.name === 'resume' ? 'home' : r.name;
 }
 
 /** The owner's GitHub token, kept on this device only. */
@@ -253,11 +263,11 @@ function TokenBox() {
   );
 }
 
-function RatePane() {
+function RatePane({ app }: { app: DevApp }) {
   const token = useGhToken((s) => s.token);
-  const { ratings, rater, add, setRater, markSent } = useRatings();
-  const opts = gadgetOptions();
-  const [gadget, setGadget] = useState(() => (opts.some((o) => o.id === currentGadget()) ? currentGadget() : opts[0]!.id));
+  const { ratings, rater, add, setRater, markSent } = ratingsStore(devKeys(app.namespace).ratings)();
+  const opts = app.gadgets;
+  const [gadget, setGadget] = useState(() => (opts.some((o) => o.id === app.gadget()) ? app.gadget() : opts[0]!.id));
   const [scores, setScores] = useState<Partial<Record<MetricKey, number>>>({});
   const [comment, setComment] = useState('');
   const [msg, setMsg] = useState('');

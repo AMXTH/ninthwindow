@@ -1,0 +1,41 @@
+/**
+ * The owner's order timeline, in plain words. `detail` is the event's detail; only counts and flags are read from it
+ * (never a name, email, phone or answer). Unknown kinds return null: the owner app hides them.
+ */
+export function timelineText(kind: string, detail: Record<string, unknown>): string | null {
+  switch (kind) {
+    case 'order_created': return 'Order placed';
+    case 'hold_placed':
+    case 'held': return 'Hold placed on the client\'s card';
+    case 'brief_sent': return 'Brief sent';
+    case 'brief_updated': {
+      if (detail.extra === true) return 'Brief updated (extra)';
+      const n = typeof detail.changes === 'number' ? detail.changes : null;
+      return n === null ? 'Brief updated' : `Brief changed (${n} of 3)`;
+    }
+    case 'approved': return 'Client approved the brief; the hold was charged';
+    case 'order_declined': return 'Client declined the brief';
+    case 'order_closed_by_owner': return 'You closed the order';
+    case 'hold_expired': return 'The hold ran out';
+    case 'hold_lapsed_notified': return 'Client told the hold has lapsed';
+    case 'second_chance_hold': return 'Client is confirming their card again (second chance)';
+    case 'hold_confirmed': return 'Client confirmed their card: hold placed';
+    case 'hold_released': return 'Hold released';
+    case 'brief_only': return 'Brief only: no build';
+    case 'release_failed': return 'The hold could not be released yet';
+    case 'release_failed_captured': return 'The hold was already charged: refund needed';
+    case 'sms_sent': return 'Text sent';
+    case 'sms_failed': return 'Text failed to send';
+    case 'sms_skipped': return 'Text not sent (no consent or opted out)';
+    case 'sms_opt_out_recorded':
+    case 'sms_opted_out': return 'Client replied STOP: no more texts';
+    case 'contact_revealed': return 'You viewed the contact details';
+    case 'stuck_fee_paid': return 'Stuck: the fee is paid but the order never finished';
+    case 'stuck_order_email': return 'Stuck: the order email was not sent';
+    case 'stuck_hold_orphaned': return 'Stuck: a hold could not be cancelled';
+    default:
+      if (kind.startsWith('sms_')) return 'Text update';
+      if (kind.startsWith('stuck_')) return 'Stuck: needs a look';
+      return null;
+  }
+}

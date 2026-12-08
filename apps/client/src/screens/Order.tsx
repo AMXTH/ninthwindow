@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { parseMarkdown } from '@ninthwindow/shared';
 import { api, ApiError, type OrderView } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { Belt } from '../ui/Belt.tsx';
 import { Card } from '../ui/Card.tsx';
 import { HoldButton } from '../ui/HoldButton.tsx';
 import { Key } from '../ui/Key.tsx';
+import { Markdown } from '../ui/Markdown.tsx';
 import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
@@ -37,23 +39,33 @@ function dueBy(createdAt: string | null): string {
   return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
 }
 const weekday = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { weekday: 'short' }) : '—');
+/** 'Thu 10 Dec', in the device's time zone (or `timeZone`), from Intl's parts. */
+export const shortDate = (iso: string, timeZone?: string) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { weekday: 'short', day: 'numeric', month: 'short', timeZone })
+    .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return `${p.weekday} ${p.day} ${p.month}`;
+};
+/** The page's brief link: the new `brief`, or the older `briefUrl` a cached page's server still sends. */
+const pdfUrlOf = (v: OrderView | null | undefined) => v?.brief?.pdfUrl ?? v?.briefUrl;
 const fullDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
 function headline(v: OrderView): string {
   if (v.stage === 'submitted') return 'Your brief is on its way';
   if (v.stage === 'brief') return 'Your brief is ready';
-  if (v.stage === 'declined') return 'Brief declined';
+  if (v.stage === 'declined') return v.closedBriefOnly ? 'Your order is closed' : 'Brief declined';
   return 'Your app is in the works';
 }
 
 /** One sentence for screen readers when the order moves on while the page is open (approve, decline, a poll). */
 function news(v: OrderView): string {
   const hold = dollars(v.holdCents);
-  if (v.stage === 'declined') return 'Brief declined. You keep your brief.';
+  if (v.stage === 'declined') return v.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'Brief declined. You keep your brief.';
   if (isBuilding(v.stage)) return "Approved. We're building your app.";
   if (v.paymentState === 'capturing') return "We're confirming your payment.";
   if (v.paymentState === 'hold_failed') return v.confirmable === false ? "We couldn't place the hold on your card." : 'Your card needs one more check.';
-  if (v.paymentState === 'hold_expired') return 'Your card hold expired.';
+  if (v.paymentState === 'hold_expired') {
+    return v.secondChanceUntil ? 'Your card hold ran out. Confirm your card to keep your order.' : 'Your card hold ran out.';
+  }
   if (v.stage === 'brief' && v.paymentState === 'held') return `Your brief is ready. ${hold} is held on your card.`;
   return headline(v);
 }
@@ -61,7 +73,9 @@ function news(v: OrderView): string {
 /**
  * The client's order page (`#order-<token>`): order number and first name, the Belt, then a card for the stage.
  * At `brief` the client reads the brief, then declines it (the hold is released) or holds to approve (the hold is
- * captured). A hold that failed is finished here with Stripe.js (Confirm your card).
+ * captured). A hold that failed is finished here with Stripe.js (Confirm your card). A hold that ran out gets one
+ * second chance (spec §13): while it is open, Confirm your card places a new hold with the client present; after it,
+ * the order closes brief-only and the client keeps the brief.
  *
  * The page asks order-view every 60 s while it is visible, at once when it becomes visible again, and every 5 s for up
  * to 2 minutes while a payment is being confirmed. Offline, the last view stays with a note. The token is used only for
@@ -295,12 +309,13 @@ export function Order({ token }: { token: string }) {
    */
   const readBrief = (e?: MouseEvent<HTMLAnchorElement>) => {
     setBriefError(null);
-    if (e && view?.briefUrl && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return;
+    if (e && pdfUrlOf(view) && Date.now() - fetchedAt.current < BRIEF_FRESH_MS) return;
     e?.preventDefault();
     const tab = window.open('about:blank', '_blank');
     if (tab) tab.opener = null;
     void refresh().then((v) => {
-      if (v?.briefUrl && tab) tab.location.replace(v.briefUrl);
+      const url = pdfUrlOf(v);
+      if (url && tab) tab.location.replace(url);
       else {
         tab?.close();
         if (live.current) setBriefError("We couldn't get the brief just now. Try again in a moment.");
@@ -354,17 +369,23 @@ export function Order({ token }: { token: string }) {
   const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
   const holdFailed = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
-  const needsCard = holdFailed && view.confirmable !== false;
+  /** spec §13: the hold ran out and the one second chance is open (order-view sends its end only while it is). */
+  const secondChance = ps === 'hold_expired' && view.stage === 'brief' && !!view.secondChanceUntil;
+  const needsCard = (holdFailed && view.confirmable !== false) || secondChance;
   const holdNote = view.stage === 'submitted' || view.stage === 'brief';
   const showHold = ps === 'held' || ps === 'capturing';
 
   const newTab = <span className="nw-sr"> (opens in a new tab)</span>;
-  const briefLink = view.briefUrl ? (
-    <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={view.briefUrl} target="_blank" rel="noopener noreferrer"
-      onClick={readBrief}>Read the brief{newTab}</a>
+  const pdfUrl = pdfUrlOf(view);
+  const briefLink = (label: string) => pdfUrl ? (
+    <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={pdfUrl} target="_blank" rel="noopener noreferrer"
+      onClick={readBrief}>{label}{newTab}</a>
   ) : (
-    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>Read the brief{newTab}</Key>
+    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>{label}{newTab}</Key>
   );
+  const briefMd = view.brief?.markdown ?? null;
+  const changesLeft = Math.max(0, (view.briefChangesMax ?? 3) - (view.briefChanges ?? 0));
+  const approveBy = ps === 'held' && view.holdExpiresAt && Date.parse(view.holdExpiresAt) > Date.now() ? shortDate(view.holdExpiresAt) : '';
 
   return (
     <section className="nw-screen nw-order">
@@ -394,8 +415,21 @@ export function Order({ token }: { token: string }) {
               <h2 className="nw-grow">Your brief</h2>
               <span className="nw-chip"><span aria-hidden="true">●</span> New</span>
             </div>
-            {view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>}
-            {briefLink}
+            {briefMd !== null ? <Markdown blocks={parseMarkdown(briefMd)} /> : (
+              view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>
+            )}
+            {briefLink(briefMd !== null ? 'Download a copy' : 'Read your brief')}
+            {(changesLeft > 0 ? (
+              <>
+                <p className="nw-sm">{changesLeft} of {view.briefChangesMax ?? 3} brief changes left{approveBy && ` · Approve by ${approveBy}`}</p>
+                <p className="nw-sm">Want something changed? Reply to the brief email.</p>
+              </>
+            ) : (
+              <>
+                <p className="nw-sm">This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.</p>
+                {approveBy && <p className="nw-sm">Approve by {approveBy}</p>}
+              </>
+            ))}
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>
           <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
@@ -424,10 +458,10 @@ export function Order({ token }: { token: string }) {
 
       {view.stage === 'declined' && (
         <Card className="nw-order__brief">
-          <p className="nw-body">You keep your brief. Thanks for trying NinthWindow.</p>
+          <p className="nw-body">{view.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'You keep your brief. Thanks for trying NinthWindow.'}</p>
           {ps === 'released' && <p className="nw-sm">The {hold} hold on your card is released.</p>}
           {ps === 'releasing' && <p className="nw-sm">We're releasing the {hold} hold on your card.</p>}
-          {view.briefUrl && briefLink}
+          {pdfUrl && briefLink('Read your brief')}
           {briefError && <p className="nw-error" role="alert">{briefError}</p>}
         </Card>
       )}
@@ -437,7 +471,7 @@ export function Order({ token }: { token: string }) {
           <p className="nw-row nw-body" role="status"><span className="nw-spin" aria-hidden="true" />We're confirming your payment — check back in a minute</p>
         </Card>
       )}
-      {holdNote && needsCard && (
+      {holdNote && needsCard && !secondChance && (
         <Card className="nw-order__note" tone="flag">
           <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />Your card needs one more check before we can hold {hold} for the build.</p>
           {cardError && <p className="nw-error" role="alert">{cardError}</p>}
@@ -448,12 +482,26 @@ export function Order({ token }: { token: string }) {
           <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />We couldn't place the hold on your card. We'll be in touch to sort it out.</p>
         </Card>
       )}
-      {holdNote && ps === 'hold_expired' && (
-        <Card className="nw-order__note">
-          <p className="nw-row nw-body"><span className="nw-led" aria-hidden="true" />Your card hold expired — we'll be in touch to set it up again.</p>
+      {secondChance && (
+        <Card className="nw-order__note" tone="flag">
+          <p className="nw-row nw-body">
+            <span className="nw-led nw-led--amber" aria-hidden="true" />
+            Your card hold ran out — confirm your card to keep your order. Do this by {shortDate(view.secondChanceUntil!)}.
+          </p>
+          {cardError && <p className="nw-error" role="alert">{cardError}</p>}
         </Card>
       )}
-      {holdNote && (ps === 'fee_paid' || ps === 'hold_pending') && (
+      {holdNote && ps === 'hold_expired' && !secondChance && (
+        <Card className="nw-order__note">
+          <p className="nw-row nw-body">
+            <span className="nw-led" aria-hidden="true" />
+            {view.stage === 'submitted'
+              ? 'Your card hold ran out. When your brief is ready, you can confirm your card to keep your order.'
+              : 'Your card hold ran out. This order will close, and you keep your brief.'}
+          </p>
+        </Card>
+      )}
+      {holdNote && ps === 'fee_paid' && (
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-spin" aria-hidden="true" />We're placing the {hold} hold on your card. This page updates by itself.</p>
         </Card>

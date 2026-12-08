@@ -4,7 +4,7 @@ import { makeHandler as approve } from './index.ts';
 import { makeHandler as decline } from '../order-decline/index.ts';
 
 const captures = (s: ReturnType<typeof setupOrder>) => s.calls.filter((c) => c.path.endsWith('/capture'));
-const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind);
+const kinds = (s: ReturnType<typeof setupOrder>) => s.db.orderEvents.map((e) => e.kind).filter((k) => !k.startsWith('owner_alert'));
 
 Deno.test('approve captures the hold (Idempotency-Key capture-<intent>-<attempt>) then sets approved / captured / approved_at', async () => {
   const s = setupOrder();
@@ -82,7 +82,7 @@ Deno.test('a capture error gives 402, the stage stays brief and the hold is held
   assertEquals(await res.json(), { error: 'capture_failed' });
   assertEquals([o.stage, o.payment_state, o.approved_at ?? null], ['brief', 'held', null]);
   assertEquals(kinds(s), ['capture_started', 'capture_failed']);
-  assertEquals(s.db.orderEvents[1].detail.code, 'card_declined');
+  assertEquals(s.db.orderEvents.find((e) => e.kind === 'capture_failed')!.detail.code, 'card_declined');
 });
 
 Deno.test('a capture outage (500, or a network error with the hold still uncaptured) gives 402 and reverts to held', async () => {
@@ -158,4 +158,68 @@ Deno.test('approve: unknown token 404, bad body 400, rate limit 30/min per token
     assertEquals((await approve(s.deps)(post({ orderToken: TOKEN }))).status, 429);
   });
   for (const x of [TOKEN, 'pi_hold_1', 'cus_1', 'ann@example.com']) assert(!logs.includes(x), x);
+});
+
+/** The same deps, with Pushover answering (or failing) and Resend recording, so the alert can be seen. */
+function withAlerts(s: ReturnType<typeof setupOrder>, pushover: 'ok' | 'down' | 'hang' = 'ok') {
+  const pushes: URLSearchParams[] = [];
+  const inner = s.deps.fetch;
+  const fetch = ((url: string, init: RequestInit = {}) => {
+    if (url === 'https://api.pushover.net/1/messages.json') {
+      if (pushover === 'hang') return Promise.reject(new DOMException('timeout', 'TimeoutError'));
+      if (pushover === 'down') return Promise.resolve(new Response('{}', { status: 500 }));
+      pushes.push(new URLSearchParams(String(init.body)));
+      return Promise.resolve(Response.json({ status: 1 }));
+    }
+    if (url.includes('resend')) return Promise.resolve(Response.json({ id: 'e' }));
+    return inner(url as never, init);
+  }) as typeof globalThis.fetch;
+  const env = (k: string) => ({ PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app', RESEND_API_KEY: 'rk',
+    EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>' } as Record<string, string>)[k] ?? s.deps.env(k);
+  return { deps: { ...s.deps, fetch, env }, pushes };
+}
+
+Deno.test('approve raises one approved alert (no client details) and dismisses the order\'s open alerts', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'new_order', dedupeKey: `new_order:${o.id}`, priority: 0, title: 'New order #1001' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'hold_ending', dedupeKey: `hold_ending:${o.id}:x`, priority: 1, title: 'Hold' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'stuck', dedupeKey: `event:1`, priority: 2, title: 'Stuck' });
+  const a = withAlerts(s);
+  assertEquals((await approve(a.deps)(post({ orderToken: TOKEN }))).status, 200);
+  const row = s.db.ownerAlerts.find((r) => r.dedupe_key === `approved:${o.id}`)!;
+  assertEquals([row.kind, row.title, row.priority], ['approved', 'Approved · #1001 · two_weeks', 0]);
+  assertEquals(a.pushes.length, 1);
+  assert(!a.pushes[0].toString().includes('ann') && !a.pushes[0].toString().includes('example.com'));
+  assertEquals(s.db.ownerAlerts.filter((r) => r.dismissed_at).map((r) => r.kind).sort(), ['hold_ending', 'new_order']);
+  // a second approve is refused and raises nothing more
+  assertEquals((await approve(a.deps)(post({ orderToken: TOKEN }))).status, 409);
+  assertEquals(a.pushes.length, 1);
+});
+
+Deno.test('a failing Pushover and email still answer 200 approved; the alert stays stored for the hourly retry', async () => {
+  for (const mode of ['down', 'hang'] as const) {
+    const s = setupOrder();
+    const o = await seedOrder(s.db);
+    const a = withAlerts(s, mode);
+    const deps = { ...a.deps, env: (k: string) => (k === 'OWNER_EMAIL' ? undefined : a.deps.env(k)) };
+    const logs = await captureLogs(async () => {
+      const res = await approve(deps)(post({ orderToken: TOKEN }));
+      assertEquals([res.status, await res.json()], [200, { stage: 'approved', paymentState: 'captured' }]);
+    });
+    assertEquals(o.stage, 'approved');
+    assertEquals(s.db.ownerAlerts.map((r) => [r.kind, r.sent_at, r.send_attempts]), [['approved', null, 1]]);
+    assert(!logs.includes('ann@'), logs);
+  }
+});
+
+Deno.test('an alert that throws is logged as alert_failed and never changes the answer', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db);
+  s.db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const res = await approve(s.deps)(post({ orderToken: TOKEN }));
+    assertEquals([res.status, await res.json()], [200, { stage: 'approved', paymentState: 'captured' }]);
+  });
+  assert(logs.includes('alert_failed approved'), logs);
 });

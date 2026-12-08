@@ -7,7 +7,9 @@
  * and frame, as Stripe documents it (js.stripe.com and *.js.stripe.com; hooks.stripe.com is the 3-D Secure frame;
  * m.stripe.network is framed by some Stripe flows); api.stripe.com for connect. A production build without the
  * functions or Supabase URL fails (the site could not work, and the policy would be wrong). Fonts are
- * self-hosted, so no font host. api.github.com only in a Dev tools build (VITE_DEVTOOLS=1).
+ * self-hosted, so no font host. api.github.com only in a Dev tools build (VITE_DEVTOOLS=1), and always in the Floor
+ * (`app: 'floor'`, the owner's app: its Dev tools are always on; it signs in with Supabase Auth on the Supabase origin,
+ * already allowed for connect and images).
  * The dev server additionally allows inline scripts/styles and websockets, which Vite's client and React refresh need.
  */
 
@@ -25,7 +27,7 @@ function originOf(name: string, value: string | undefined): string | null {
   return u.origin;
 }
 
-export function contentSecurityPolicy(env: Env, { dev }: { dev: boolean }): string {
+export function contentSecurityPolicy(env: Env, { dev, app = 'client' }: { dev: boolean; app?: 'client' | 'floor' }): string {
   const fn = originOf('VITE_FUNCTIONS_URL', env.VITE_FUNCTIONS_URL);
   const sb = originOf('VITE_SUPABASE_URL', env.VITE_SUPABASE_URL);
   if (!dev) {
@@ -42,7 +44,7 @@ export function contentSecurityPolicy(env: Env, { dev }: { dev: boolean }): stri
     'style-src': ["'self'", "'unsafe-inline'"],
     'img-src': uniq(["'self'", 'data:', 'blob:', sb]),
     'font-src': ["'self'"],
-    'connect-src': uniq(["'self'", fn, sb, 'https://api.stripe.com', env.VITE_DEVTOOLS === '1' && 'https://api.github.com', dev && 'ws:', dev && 'wss:']),
+    'connect-src': uniq(["'self'", fn, sb, 'https://api.stripe.com', (app === 'floor' || env.VITE_DEVTOOLS === '1') && 'https://api.github.com', dev && 'ws:', dev && 'wss:']),
     'frame-src': ['https://challenges.cloudflare.com', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
       'https://m.stripe.network'],
     'worker-src': ["'self'"],

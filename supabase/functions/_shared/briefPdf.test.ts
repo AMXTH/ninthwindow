@@ -1,0 +1,95 @@
+import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+import { PDFDocument, PDFRawStream, PDFArray, PDFRef, StandardFonts } from 'npm:pdf-lib@1.17.1';
+import { briefPdf, pdfSafe } from './briefPdf.ts';
+
+const META = { number: 1001, firstName: 'Ann', date: 'Tue 8 Dec 2026' };
+
+async function inflate(bytes: Uint8Array): Promise<Uint8Array> {
+  const out = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(out).arrayBuffer());
+}
+
+/** The text a page draws (pdf-lib writes each run as a hex string before Tj), decoded from WinAnsi (windows-1252). */
+async function pageText(pdf: Uint8Array, i: number): Promise<string> {
+  const doc = await PDFDocument.load(pdf);
+  const node = doc.getPage(i).node;
+  const c = node.Contents();
+  const streams = c instanceof PDFArray ? c.asArray().map((r) => doc.context.lookup(r as PDFRef)) : [c];
+  let ops = '';
+  for (const s of streams) {
+    if (!(s instanceof PDFRawStream)) continue;
+    const raw = s.getContents();
+    const bytes = s.dict.toString().includes('FlateDecode') ? await inflate(raw) : raw;
+    ops += new TextDecoder('latin1').decode(bytes);
+  }
+  const winAnsi = new TextDecoder('windows-1252');
+  return [...ops.matchAll(/<([0-9A-Fa-f]*)> Tj/g)].map((m) =>
+    winAnsi.decode(new Uint8Array((m[1]!.match(/../g) ?? []).map((h) => parseInt(h, 16))))).join('\n');
+}
+
+async function valid(pdf: Uint8Array): Promise<number> {
+  assertEquals(new TextDecoder().decode(pdf.slice(0, 5)), '%PDF-');
+  const n = (await PDFDocument.load(pdf)).getPageCount();
+  assert(n >= 1);
+  return n;
+}
+
+Deno.test('pdfSafe keeps WinAnsi (smart quotes, dashes, €, Latin-1) and replaces the rest with ?', async () => {
+  assertEquals(pdfSafe('“Hi” ‘you’ – — … € é ñ ß ·'), '“Hi” ‘you’ – — … € é ñ ß ·');
+  assertEquals(pdfSafe('Plants 🌱 植物'), 'Plants ? ??');
+  assertEquals(pdfSafe('👍🏽 ❤️'), '?? ?', 'a skin tone is its own code point; the emoji variation selector is dropped');
+  assertEquals(pdfSafe('a\tb\u0000c​d'), 'a bcd', 'a tab is a space; control and zero-width characters go');
+  // everything pdfSafe lets through, Helvetica can encode
+  const all = Array.from({ length: 0x2200 }, (_, i) => String.fromCodePoint(i)).join('');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  font.encodeText(pdfSafe(all));
+});
+
+Deno.test('briefPdf: the header and the Markdown blocks', async () => {
+  const md = '# Plant tracker\n\nA **calm** app for *your* plants.\n\n## Screens\n\n- Today\n- Plants\n\n1. Add a plant\n2. Water it\n\n---\n\nThe end.';
+  const pdf = await briefPdf(md, META);
+  assertEquals(await valid(pdf), 1);
+  const t = await pageText(pdf, 0);
+  assertStringIncludes(t, 'NinthWindow · Brief for order #1001');
+  assertStringIncludes(t, 'For Ann · Tue 8 Dec 2026');
+  for (const s of ['Plant tracker', 'calm', 'plants.', 'Screens', 'Today', 'Add a plant', '1.', 'The end.']) assertStringIncludes(t, s);
+  assert(!t.includes('**') && !t.includes('# '), 'Markdown marks are not drawn');
+});
+
+Deno.test('briefPdf: emoji, CJK and smart quotes still build (Review Focus 3)', async () => {
+  const pdf = await briefPdf('# 🌱 Plant app 植物\n\nIt’s “calm” — 日本語のテキスト 😀👍🏽 and more.\n\n- 中文 item', { ...META, firstName: '李' });
+  await valid(pdf);
+  const t = await pageText(pdf, 0);
+  assertStringIncludes(t, '? Plant app ??');
+  assertStringIncludes(t, 'It’s “calm” —');
+  assertStringIncludes(t, 'For ? ·');
+});
+
+Deno.test('briefPdf: a 2 000-character line with no spaces wraps inside the page (Review Focus 3)', async () => {
+  const pdf = await briefPdf(`Start ${'x'.repeat(2000)} end | a | b | c |`, META);
+  await valid(pdf);
+  const t = await pageText(pdf, 0);
+  assertEquals((t.match(/x/g) ?? []).length, 2000, 'every character is drawn');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const line of t.split('\n')) assert(font.widthOfTextAtSize(line, 11) <= 504 + 0.01, 'no drawn run is wider than the text column');
+});
+
+Deno.test('briefPdf: a 40 000-character brief breaks across pages (Review Focus 3)', async () => {
+  const para = 'Lorem ipsum dolor sit amet, **consectetur** adipiscing elit, sed do eiusmod tempor incididunt ut labore. ';
+  let md = '';
+  for (let i = 0; md.length < 40_000; i++) md += i % 10 === 0 ? `## Section ${i}\n\n` : `${para.repeat(3)}\n\n`;
+  const pdf = await briefPdf(md, META);
+  const pages = await valid(pdf);
+  assert(pages >= 8, `expected many pages, got ${pages}`);
+  assertStringIncludes(await pageText(pdf, pages - 1), 'Lorem');
+});
+
+Deno.test('briefPdf: an empty brief and no first name still give one page with the header', async () => {
+  const pdf = await briefPdf('', { number: 7, firstName: null, date: 'Tue 8 Dec 2026' });
+  assertEquals(await valid(pdf), 1);
+  const t = await pageText(pdf, 0);
+  assertStringIncludes(t, 'Brief for order #7');
+  assert(!t.includes('For '));
+});

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import type { Answers, PlanId, SummaryCard } from '@ninthwindow/shared';
+import { safeStorage } from './lib/storage.ts';
 
 /**
  * A reference photo the server issued a slot for (`drafts/<id>/<n>.jpg`). The server owns the real list;
@@ -77,17 +78,8 @@ export function migrateFlow(saved: unknown, version: number): Partial<FlowData> 
   return { ...s, roundsLeft: Math.min(MAX_ROUNDS, Math.max(0, left) + (MAX_ROUNDS - OLD_MAX_ROUNDS)) };
 }
 
-/** localStorage, or memory when it is blocked (private mode, storage full, sandboxed iframe). */
-export function safeStorage(): StateStorage {
-  try {
-    localStorage.setItem('nw.probe', '1');
-    localStorage.removeItem('nw.probe');
-    return localStorage;
-  } catch {
-    const m = new Map<string, string>();
-    return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
-  }
-}
+// Its own module, so the Dev tools (shared with the Floor) can use it without this app's stores.
+export { safeStorage };
 
 /**
  * The client's draft, kept on this phone so a lost tab or signal loses nothing. The order token is deliberately

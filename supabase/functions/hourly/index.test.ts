@@ -1,0 +1,415 @@
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { createFakeDb } from '../_shared/db.ts';
+import { captureLogs, seedOrder } from '../_shared/orderTestKit.ts';
+import { makeHandler as hourly } from './index.ts';
+
+const T0 = new Date('2026-12-08T09:41:00Z');
+const H = 3_600_000;
+const CRON = 'cron-secret-'.padEnd(40, 'c');
+const ago = (h: number) => new Date(T0.getTime() - h * H).toISOString();
+const ahead = (h: number) => new Date(T0.getTime() + h * H).toISOString();
+
+function setup(opts: {
+  pushover?: 'ok' | 'down'; resend?: 'ok' | 'down'; env?: Record<string, string | undefined>;
+  /** PaymentIntent id -> status, as Stripe answers a retrieve; a cancel answers canceled. */
+  stripe?: Record<string, string>;
+} = {}) {
+  let clock = T0;
+  const db = createFakeDb(() => clock);
+  const pushes: URLSearchParams[] = [];
+  const mail: string[] = [];
+  const mailText: string[] = [];
+  const stripeCalls: string[] = [];
+  let pushover = opts.pushover ?? 'ok';
+  let resend = opts.resend ?? 'ok';
+  const mailHtml: string[] = [];
+  const f = ((url: string, init: RequestInit = {}) => {
+    if (url === 'https://api.pushover.net/1/messages.json') {
+      if (pushover === 'down') return Promise.resolve(new Response('{}', { status: 500 }));
+      pushes.push(new URLSearchParams(String(init.body)));
+      return Promise.resolve(Response.json({ status: 1 }));
+    }
+    if (url === 'https://api.resend.com/emails') {
+      if (resend === 'down' && JSON.parse(String(init.body)).to !== 'owner@ninthwindow.app') return Promise.resolve(new Response('{}', { status: 500 }));
+      mailHtml.push(JSON.parse(String(init.body)).html);
+      mail.push(JSON.parse(String(init.body)).subject);
+      mailText.push(JSON.parse(String(init.body)).text);
+      return Promise.resolve(Response.json({ id: 'e1' }));
+    }
+    const pi = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/(\w+)(\/cancel)?$/.exec(url);
+    if (pi && opts.stripe?.[pi[1]]) {
+      stripeCalls.push(`${init.method ?? 'GET'} ${pi[1]}${pi[2] ?? ''} ${(init.headers as Record<string, string>)['idempotency-key'] ?? ''}`.trim());
+      return Promise.resolve(Response.json({ id: pi[1], status: pi[2] ? 'canceled' : opts.stripe[pi[1]] }));
+    }
+    return Promise.reject(new Error(`unexpected ${url}`));
+  }) as unknown as typeof fetch;
+  const vars: Record<string, string | undefined> = {
+    DAILY_CRON_SECRET: CRON, PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app',
+    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1',
+    ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', ...opts.env,
+  };
+  const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
+  return { db, pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+}
+
+const req = (secret: string | null = CRON, method = 'POST') =>
+  new Request('https://x/hourly', { method, headers: secret === null ? {} : { 'x-cron-secret': secret } });
+
+async function run(s: ReturnType<typeof setup>, secret: string | null = CRON) {
+  let res!: Response;
+  const logs = await captureLogs(async () => void (res = await hourly(s.deps)(req(secret))));
+  const text = await res.text();
+  return { status: res.status, body: JSON.parse(text), text, logs };
+}
+const keys = (s: ReturnType<typeof setup>) => s.db.ownerAlerts.map((a) => `${a.kind}|${a.dedupe_key}`).sort();
+
+Deno.test('hourly answers 401 without the secret, with a wrong or short one, and 405 for GET', async () => {
+  const s = setup();
+  assertEquals((await run(s, null)).status, 401);
+  assertEquals((await run(s, 'nope')).status, 401);
+  assertEquals((await hourly(setup({ env: { DAILY_CRON_SECRET: 'short' } }).deps)(req('short'))).status, 401);
+  assertEquals((await hourly(s.deps)(req(CRON, 'GET'))).status, 405);
+  assertEquals(s.db.ownerAlerts.length, 0);
+});
+
+Deno.test('briefDue raises brief_due:<orderId> for briefs due within 12 h (and late ones), not for later or sent briefs', async () => {
+  const s = setup();
+  const soon = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', created_at: ago(61) }); // due in 11 h
+  const late = await seedOrder(s.db, { number: 1002, stage: 'submitted', payment_state: 'held', created_at: ago(80) });
+  await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held', created_at: ago(10) });
+  await seedOrder(s.db, { number: 1004, stage: 'brief', payment_state: 'held', created_at: ago(100) });
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.steps.briefDue, { due: 2, raised: 2, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals(keys(s).filter((k) => k.startsWith('brief_due')), [`brief_due|brief_due:${late.id}`, `brief_due|brief_due:${soon.id}`].sort());
+  const t = (n: number) => s.db.ownerAlerts.find((a) => a.dedupe_key === `brief_due:${n === 1001 ? soon.id : late.id}`)!;
+  assertEquals([t(1001).title, t(1001).priority, t(1001).order_id], ['Brief due · #1001 · two_weeks', 1, soon.id]);
+  assertEquals(s.pushes.length, 2);
+});
+
+Deno.test('holdEnding raises hold_ending:<orderId>:<hold_expires_at>, with "final brief, not approved" only once all 3 changes are used', async () => {
+  const s = setup();
+  const exp1 = ahead(20);
+  const exp2 = ahead(3);
+  const exp3 = ahead(4);
+  const waiting = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', hold_expires_at: exp1 });
+  const final = await seedOrder(s.db, { number: 1002, stage: 'brief', payment_state: 'held', hold_expires_at: exp2, brief_changes: 3 });
+  const changing = await seedOrder(s.db, { number: 1005, stage: 'brief', payment_state: 'held', hold_expires_at: exp3, brief_changes: 2 });
+  await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held', hold_expires_at: ahead(30) });
+  await seedOrder(s.db, { number: 1004, stage: 'approved', payment_state: 'captured', hold_expires_at: ahead(2) });
+  const r = await run(s);
+  assertEquals(r.body.steps.holdEnding, { due: 3, raised: 3, duplicate: 0, failed: 0, deferred: 0 });
+  const rows = s.db.ownerAlerts.filter((a) => a.kind === 'hold_ending');
+  assertEquals(rows.map((a) => a.dedupe_key).sort(),
+    [`hold_ending:${waiting.id}:${exp1}`, `hold_ending:${final.id}:${exp2}`, `hold_ending:${changing.id}:${exp3}`].sort());
+  assertEquals(rows.find((a) => a.order_id === waiting.id)!.title, 'Hold ends in under a day · #1001 · two_weeks');
+  assertEquals(rows.find((a) => a.order_id === final.id)!.title, 'Hold ends in under a day · #1002 · two_weeks · final brief, not approved');
+  assertEquals(rows.find((a) => a.order_id === changing.id)!.title, 'Hold ends in under a day · #1005 · two_weeks', 'a change is still left: not final');
+});
+
+Deno.test('events raises stuck or refund_needed per event, dedupe event:<event_id>; refund kinds and the rest', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'brief', payment_state: 'held' });
+  const push = (kind: string, order_id: string | null = o.id, at = T0.toISOString()) => s.db.orderEvents.push({ order_id, kind, detail: {}, at });
+  const kinds = ['stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned', 'release_failed', 'capture_unexpected', 'hold_needs_owner',
+    'checkout_rejected', 'duplicate_payment', 'release_failed_captured'];
+  for (const k of kinds) push(k, k === 'checkout_rejected' ? null : o.id);
+  push('email_order_received'); // not alertable
+  push('stuck_fee_paid', o.id, ago(60)); // older than 2 days
+  const r = await run(s);
+  assertEquals(r.body.steps.events, { due: 9, raised: 9, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  const byKind = (k: string) => s.db.ownerAlerts.filter((a) => a.kind === k).length;
+  assertEquals([byKind('stuck'), byKind('refund_needed')], [6, 3]);
+  const evs = await s.db.alertableEvents();
+  const idOf = (kind: string) => evs.find((e) => e.kind === kind)!.eventId;
+  const dup = s.db.ownerAlerts.find((a) => a.dedupe_key === `event:${idOf('duplicate_payment')}`)!;
+  assertEquals([dup.kind, dup.priority, dup.title], ['refund_needed', 2, 'Refund needed · #1001 · two_weeks · duplicate payment']);
+  const rej = s.db.ownerAlerts.find((a) => a.dedupe_key === `event:${idOf('checkout_rejected')}`)!;
+  assertEquals([rej.kind, rej.order_id, rej.title], ['refund_needed', null, 'Refund needed · checkout rejected']);
+  const orph = s.db.ownerAlerts.find((a) => a.dedupe_key === `event:${idOf('stuck_hold_orphaned')}`)!;
+  assertEquals([orph.kind, orph.priority], ['stuck', 2]);
+  assert(s.db.ownerAlerts.every((a) => /^event:\d+$/.test(a.dedupe_key)));
+});
+
+Deno.test('a second hourly run raises nothing new and sends no second push', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', created_at: ago(70), hold_expires_at: ahead(5) });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_fee_paid', detail: {}, at: T0.toISOString() });
+  const first = await run(s);
+  assertEquals([first.body.steps.briefDue.raised, first.body.steps.holdEnding.raised, first.body.steps.events.raised], [1, 1, 1]);
+  const n = s.pushes.length;
+  assertEquals(n, 3);
+  const second = await run(s);
+  assertEquals(second.body.steps.briefDue, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.holdEnding, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals(second.body.steps.events, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0, repeated: 0 });
+  assertEquals(second.body.steps.retry, { due: 0, sent: 0, failed: 0, deferred: 0 });
+  assertEquals(s.db.ownerAlerts.length, 3);
+  assertEquals(s.pushes.length, n);
+  assertEquals(second.body.ok, true);
+});
+
+Deno.test('a stuck order is told again the next UTC day (a new event), once, by re-sending its open alert: no second row', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
+  await s.db.flagStuckOrders();
+  await run(s);
+  assertEquals(s.pushes.length, 1);
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 1, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 1 });
+  const again = await run(s);
+  assertEquals(again.body.steps.events, { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  assertEquals(again.body.steps.retry.due, 0, 'the repeat was delivered: nothing left to retry');
+  const rows = s.db.ownerAlerts.filter((a) => a.order_id === o.id && a.kind === 'stuck');
+  assertEquals(rows.length, 1, 'one row on the Floor, however many days');
+  assertEquals(rows[0].sent_at, new Date(T0.getTime() + 24 * H).toISOString(), 'sent again on day 2');
+  assertEquals(s.pushes.length, 2, 'the siren once a day');
+  assertEquals(s.pushes[1].get('priority'), '2');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'owner_alert_repeated').length, 1);
+});
+
+Deno.test('after Done, a still-stuck order raises no new stuck alert for that reason; another reason still alerts', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
+  await s.db.flagStuckOrders();
+  await run(s);
+  const [first] = s.db.ownerAlerts;
+  assertEquals(await s.db.dismissAlert(first.id), true); // the owner taps Done
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  s.setClock(new Date(T0.getTime() + 48 * H));
+  await s.db.flagStuckOrders();
+  await run(s);
+  assertEquals(s.db.ownerAlerts.length, 1, 'no new row');
+  assertEquals(s.pushes.length, 1, 'no new siren');
+  assert(first.dismissed_at, 'and the dismissed one stays dismissed');
+
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_hold_orphaned', detail: {}, at: s.deps.now().toISOString() });
+  const other = await run(s);
+  assertEquals(other.body.steps.events.raised, 1, 'a different stuck reason is its own alert');
+  assertEquals(s.db.ownerAlerts.filter((a) => !a.dismissed_at).length, 1);
+});
+
+Deno.test('several days of unhandled stuck events (e.g. after an outage) raise one alert, from the newest', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(50), client_email: null });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_fee_paid', detail: {}, at: ago(30) });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'stuck_fee_paid', detail: {}, at: ago(6) });
+  const r = await run(s);
+  assertEquals(r.body.steps.events, { due: 1, raised: 1, duplicate: 0, failed: 0, deferred: 0, repeated: 0 });
+  assertEquals(s.db.ownerAlerts.length, 1);
+});
+
+Deno.test('a repeat that cannot be delivered stays unsent for the retry step', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'fee_paid', created_at: ago(5), client_email: null });
+  await s.db.flagStuckOrders();
+  await run(s);
+  s.setPushover('down');
+  const env = s.deps.env;
+  s.deps.env = (k: string) => (k === 'OWNER_EMAIL' ? undefined : env(k)); // and no email fallback
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  await s.db.flagStuckOrders();
+  const day2 = await run(s);
+  assertEquals(day2.body.steps.events, { due: 1, raised: 0, duplicate: 0, failed: 1, deferred: 0, repeated: 1 });
+  assertEquals(day2.body.ok, false);
+  const [row] = s.db.ownerAlerts.filter((a) => a.order_id === o.id);
+  assertEquals([row.sent_at, row.send_attempts], [null, 1]);
+});
+
+Deno.test('retry delivers stored alerts that failed, and the answer is counts only', async () => {
+  const s = setup({ pushover: 'down', env: { OWNER_EMAIL: undefined } });
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', created_at: ago(70) });
+  const down = await run(s);
+  assertEquals(down.body.ok, false);
+  assertEquals(down.body.steps.briefDue.failed, 1);
+  assertEquals(down.body.steps.retry, { due: 0, sent: 0, failed: 0, deferred: 0 }, 'what this run raised is not retried in it');
+  assertEquals(s.db.ownerAlerts[0].send_attempts, 1);
+  assertEquals((await run(s)).body.steps.retry, { due: 1, sent: 0, failed: 1, deferred: 0 });
+  assertEquals(s.db.ownerAlerts[0].send_attempts, 2, 'the next hour retries it');
+  s.setPushover('ok');
+  const up = await run(s);
+  assertEquals(up.body.ok, true);
+  assertEquals(up.body.steps.retry, { due: 1, sent: 1, failed: 0, deferred: 0 });
+  assert(s.db.ownerAlerts[0].sent_at);
+  assertEquals((await run(s)).body.steps.retry.due, 0);
+  for (const text of [down.text, up.text]) {
+    assert(!text.includes(o.id) && !text.includes('1001') && !text.includes('owner@') && !text.includes('ann@'), text);
+  }
+});
+
+Deno.test('a step that throws is reported, the others still run, and the status is 500', async () => {
+  const s = setup();
+  await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', hold_expires_at: ahead(5) });
+  s.db.briefsDueSoon = () => Promise.reject(new Error('db_error'));
+  const r = await run(s);
+  assertEquals(r.status, 500);
+  assertEquals(r.body.ok, false);
+  assertEquals(r.body.steps.briefDue, { error: 'db_error' });
+  assertEquals(r.body.steps.holdEnding.raised, 1);
+  assert(r.logs.includes('hourly_step_failed briefDue db_error'), r.logs);
+});
+
+Deno.test('an alert that throws on one item does not stop the rest', async () => {
+  const s = setup();
+  const a = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held', created_at: ago(70) });
+  await seedOrder(s.db, { number: 1002, stage: 'submitted', payment_state: 'held', created_at: ago(71) });
+  const real = s.db.addOwnerAlert;
+  s.db.addOwnerAlert = (x) => (x.orderId === a.id ? Promise.reject(new Error('db_error')) : real(x));
+  const r = await run(s);
+  assertEquals(r.body.steps.briefDue, { due: 2, raised: 1, duplicate: 0, failed: 1, deferred: 0 });
+  assert(r.logs.includes('alert_failed brief_due'), r.logs);
+});
+
+Deno.test('a run stops raising and retrying after 45 s: the rest are deferred, stay unsent, and are picked up next hour', async () => {
+  const s = setup();
+  for (let i = 0; i < 4; i++) await seedOrder(s.db, { number: 1001 + i, stage: 'submitted', payment_state: 'held', created_at: ago(70), id: crypto.randomUUID() });
+  const inner = s.deps.fetch;
+  // every Pushover call "takes" 20 s on the injected clock
+  const slow = ((u: string, i: RequestInit) => (s.setClock(new Date(s.deps.now().getTime() + 20_000)), inner(u, i))) as typeof fetch;
+  s.deps.fetch = slow;
+  const r = await run(s);
+  assertEquals(r.body.steps.briefDue, { due: 4, raised: 3, duplicate: 0, failed: 0, deferred: 1 });
+  assertEquals(r.body.steps.holdEnding.due + r.body.steps.events.due, 0);
+  assertEquals(r.body.steps.retry.due, 0);
+  assertEquals(s.db.ownerAlerts.length, 3);
+  // next hour (clock reset): the fourth is raised
+  s.setClock(T0);
+  const next = await run(s);
+  assertEquals(next.body.steps.briefDue.raised, 1);
+  assertEquals(s.db.ownerAlerts.length, 4);
+});
+
+Deno.test('the retry step also stops at the budget and defers the rest', async () => {
+  const s = setup({ pushover: 'down', env: { OWNER_EMAIL: undefined } });
+  for (let i = 0; i < 3; i++) {
+    await s.db.addOwnerAlert({ orderId: null, kind: 'stuck', dedupeKey: `old:${i}`, priority: 2, title: 'Order stuck' });
+  }
+  const inner = s.deps.fetch;
+  s.deps.fetch = ((u: string, i: RequestInit) => (s.setClock(new Date(s.deps.now().getTime() + 30_000)), inner(u, i))) as typeof fetch;
+  const r = await run(s);
+  assertEquals(r.body.steps.retry, { due: 3, sent: 0, failed: 2, deferred: 1 });
+});
+
+// ---------- spec §13: secondChance closes lapsed chances brief-only ----------
+
+const LAPSED = { stage: 'brief', second_chance_until: ago(1) };
+
+Deno.test('secondChance: an expired hold whose window passed closes brief-only, emails the client once, dismisses the alerts', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' } });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'hold_lapsed', dedupeKey: `hold_lapsed:${o.id}`, priority: 1, title: 'Hold lapsed' });
+  s.db.ownerAlerts[0].sent_at = T0.toISOString();
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals([o.stage, o.payment_state], ['declined', 'hold_expired']);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_only').length, 1);
+  assertEquals(s.stripeCalls, ['GET pi_old'], 'an intent already cancelled is not cancelled again');
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(s.mailText[0].includes('Your order is closed. Your brief is yours to keep. You can start a new order any time.'));
+  assert(s.mailText[0].includes('https://ninthwindow.app/#order-'));
+  assert(s.db.ownerAlerts[0].dismissed_at, 'hold_lapsed dismissed');
+  assert(!r.text.includes(o.id) && !r.text.includes('1001'), 'counts only');
+
+  const again = await run(s);
+  assertEquals(again.body.steps.secondChance, { due: 0, closed: 0, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail.length, 1);
+});
+
+Deno.test('secondChance: an unconfirmed second hold is cancelled (cancel-<pi>-brief-only) before the close', async () => {
+  const s = setup({ stripe: { pi_rehold: 'requires_confirmation' } });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_rehold', second_chance_used: true });
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance.closed, 1);
+  assertEquals(s.stripeCalls, ['GET pi_rehold', 'POST pi_rehold/cancel cancel-pi_rehold-brief-only']);
+  assertEquals([o.stage, o.payment_state], ['declined', 'released']);
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+});
+
+Deno.test('secondChance (Review Focus 5): a second hold already requires_capture is never closed or cancelled', async () => {
+  for (const status of ['requires_capture', 'processing', 'succeeded']) {
+    const s = setup({ stripe: { pi_rehold: status } });
+    const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_rehold', second_chance_used: true });
+    const r = await run(s);
+    assertEquals(r.body.steps.secondChance, { due: 1, closed: 0, skipped: 1, failed: 0, deferred: 0 }, status);
+    assertEquals(s.stripeCalls, ['GET pi_rehold'], 'read, never cancelled');
+    assertEquals([o.stage, o.payment_state], ['brief', 'hold_failed']);
+    assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_only').length, 0);
+    assertEquals(s.mail, []);
+  }
+});
+
+Deno.test('secondChance (R16): a second hold that also ran out closes brief-only once the window has passed', async () => {
+  const s = setup({ stripe: { pi_rehold: 'canceled' } });
+  const open = await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_expired', hold_intent: 'pi_rehold', second_chance_used: true,
+    second_chance_until: ahead(5) });
+  const r1 = await run(s);
+  assertEquals(r1.body.steps.secondChance.due, 0, 'not before the window passes');
+  s.setClock(new Date(T0.getTime() + 6 * H));
+  const r2 = await run(s);
+  assertEquals(r2.body.steps.secondChance.closed, 1);
+  assertEquals([open.stage, open.payment_state], ['declined', 'hold_expired']);
+});
+
+Deno.test('secondChance: a Stripe failure leaves the order for next hour (failed, ok false); open windows and held orders are left alone', async () => {
+  const s = setup({ stripe: {} });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_unknown', second_chance_used: true });
+  await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_expired', second_chance_until: ahead(1), id: crypto.randomUUID(), number: 1002 });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'held', id: crypto.randomUUID(), number: 1003 });
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.ok, false);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 0, skipped: 0, failed: 1, deferred: 0 });
+  assertEquals([o.stage, o.payment_state], ['brief', 'hold_failed']);
+  assert(r.logs.includes('second_chance_failed'), r.logs);
+});
+
+// ---------- the brief_only_closed email is claimed, retried and never sent with an empty link ----------
+
+Deno.test('secondChance: a failed brief_only_closed email is retried on a later run, once, with the claim released between', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' }, resend: 'down' });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  const first = await run(s);
+  assertEquals(first.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 1, deferred: 0 });
+  assertEquals(first.body.ok, false);
+  assertEquals([o.stage, s.mail.length], ['declined', 0]);
+  assert(!s.db.orderEvents.some((e) => e.kind === 'email_brief_only_closed'), 'the claim was released');
+  assert(first.logs.includes('brief_only_email_failed'));
+
+  s.setResend('ok');
+  const second = await run(s);
+  assertEquals(second.body.steps.secondChance, { due: 0, closed: 0, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(s.mailText[0].includes('https://ninthwindow.app/#order-'));
+  assertEquals(second.body.ok, true);
+
+  const third = await run(s);
+  assertEquals(s.mail.length, 1, 'sent once, marked sent, never again');
+  assertEquals(third.body.steps.secondChance.failed, 0);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_brief_only_closed' && e.detail.sent_at).length, 1);
+});
+
+Deno.test('secondChance: the retry gives up quietly for an order with no client email, and an in-flight claim is left alone', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled', pi_two: 'canceled' } });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old', client_email: null });
+  const flight = await seedOrder(s.db, { ...LAPSED, id: crypto.randomUUID(), number: 1002, payment_state: 'hold_expired', hold_intent: 'pi_two' });
+  await s.db.claimOrderEmail(flight.id, 'email_brief_only_closed'); // another run is sending it right now
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance, { due: 2, closed: 2, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail.length, 0);
+});
+
+Deno.test('secondChance: with no order link available the email goes out without the button, never with an empty href', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' }, env: { ORDER_TOKEN_SECRET: undefined } });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(!/href=""/.test(s.mailHtml[0]) && !s.mailHtml[0].includes('Read your brief'), 'no button');
+  assert(s.mailText[0].includes('Your order is closed.'));
+});

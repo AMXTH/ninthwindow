@@ -457,6 +457,8 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-plan__breakdown { text-align: center; color: var(--ink-2); padding: 0 6px; }
 .nw-plan__breakdown > span { white-space: nowrap; }
 .nw-plan__fields { display: grid; gap: 8px; }
+.nw-check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.nw-check input { width: 24px; height: 24px; flex: none; accent-color: currentColor; }
 .nw-plan__problem { display: grid; gap: 10px; justify-items: start; }
 
 /* ---------- paid ---------- */
@@ -516,3 +518,12 @@ a.nw-order__read { text-decoration: none; }
 .nw-order__keys > .nw-pill:first-child:not(:only-child) { flex: 1; padding: 0 16px; }
 .nw-order__main { flex: 2; min-width: 0; }
 .nw-order__fine { text-align: center; }
+
+/* the brief's text on the order page: plain blocks, wrapping at any width */
+.nw-md { color: var(--ink-2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; display: grid; gap: 8px; }
+.nw-md h3, .nw-md h4, .nw-md h5 { color: var(--ink); line-height: 1.25; margin-top: 4px; }
+.nw-md h3 { font-size: 18px; }
+.nw-md h4 { font-size: 16px; }
+.nw-md h5 { font-size: 14px; }
+.nw-md ul, .nw-md ol { padding-left: 20px; display: grid; gap: 4px; }
+.nw-md hr { border: 0; border-top: 1px solid var(--line, #e3e6ea); width: 100%; }

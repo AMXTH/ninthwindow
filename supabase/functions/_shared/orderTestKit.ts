@@ -70,3 +70,34 @@ export async function captureLogs(fn: () => Promise<void>): Promise<string> {
   }
   return logs.join('\n');
 }
+
+export const OWNER_ID = 'aaaaaaaa-2222-3333-4444-555555555555';
+
+/**
+ * Fake Supabase Auth (the owner check), plus whatever else `other` answers, for the owner functions' tests.
+ * user: the id Auth reports (null: the token is not valid).
+ */
+export function setupOwner(opts: {
+  user?: string | null; env?: Record<string, string>; other?: (url: string, init?: RequestInit) => Response | undefined;
+} = {}) {
+  const db = createFakeDb(() => T0);
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const f = ((url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    if (String(url).endsWith('/auth/v1/user')) {
+      return Promise.resolve(opts.user === null ? new Response('{}', { status: 401 }) : Response.json({ id: opts.user ?? OWNER_ID }));
+    }
+    const r = opts.other?.(String(url), init);
+    if (r) return Promise.resolve(r);
+    throw new Error(`unexpected ${url}`);
+  }) as unknown as typeof fetch;
+  const e: Record<string, string> = {
+    SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_ANON_KEY: 'anon', OWNER_USER_ID: OWNER_ID, STRIPE_SECRET_KEY: 'sk_test_123', ...opts.env,
+  };
+  return { db, calls, deps: { db, fetch: f, now: () => T0, env: (k: string) => e[k] } };
+}
+
+/** An owner-function request: a bearer token, and a JSON body unless GET. */
+export const ownerReq = (body?: unknown, method = 'POST', auth = 'Bearer owner-jwt') => new Request('https://x/fn', {
+  method, headers: { origin: 'https://ninthwindow.app', authorization: auth }, ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
+});

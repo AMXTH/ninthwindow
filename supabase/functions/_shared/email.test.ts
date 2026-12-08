@@ -77,3 +77,118 @@ Deno.test('emailCards skips answers that are not text (a number, object or true)
   assertEquals(emailCards(null, { purpose: 5, users: { a: 1 }, frequency: true, look: 'Calm', must_haves: ['x', 3] }),
     [{ title: 'How should it look and feel?', text: 'Calm' }, { title: 'What absolutely must be in it?', text: 'x' }]);
 });
+
+Deno.test('owner_alert_one is internal, one line, subject NinthWindow: <title>', () => {
+  const r = renderEmail('owner_alert_one', { title: 'New order #12 · 2 weeks' });
+  assertEquals(r.subject, 'NinthWindow: New order #12 · 2 weeks');
+  assertEquals(r.internal, true);
+  assertEquals(r.text.trim(), 'New order #12 · 2 weeks\n\n\n\nNinthWindow');
+});
+
+const BRIEF_VARS = { link: 'https://ninthwindow.app/#order-x', number: '1001', date: 'Thu 10 Dec', left: '3' };
+const FINAL = 'This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.';
+const LAPSED = 'Your card hold ran out. Confirm your card on your order page to keep your order.';
+
+Deno.test('brief_ready: subject, order number, changes left and approve-by date, reply line, CTA', () => {
+  const r = renderEmail('brief_ready', BRIEF_VARS);
+  assertEquals(r.subject, 'Your NinthWindow brief is ready');
+  assertEquals(r.internal, false);
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, '#1001');
+    assertStringIncludes(part, '3 of 3 brief changes left · Approve by Thu 10 Dec');
+    assertStringIncludes(part, 'Want something changed? Just reply to this email.');
+    assertStringIncludes(part, 'Read and approve your brief');
+    assert(!part.includes(LAPSED));
+    assert(!part.includes('final brief'));
+  }
+  assertStringIncludes(r.text, 'Read and approve your brief: https://ninthwindow.app/#order-x');
+  assertStringIncludes(r.html, `src="${EMAIL_CUBE}"`);
+});
+
+Deno.test('brief_updated: the changes left, or the final wording when all 3 are used', () => {
+  const r = renderEmail('brief_updated', { ...BRIEF_VARS, left: '1' });
+  assertEquals(r.subject, 'Your NinthWindow brief was updated');
+  assertStringIncludes(r.text, '1 of 3 brief changes left · Approve by Thu 10 Dec');
+  assertStringIncludes(r.text, 'Want something changed? Just reply to this email.');
+  assert(!r.text.includes(FINAL));
+
+  const f = renderEmail('brief_updated', { ...BRIEF_VARS, left: '0', final: '1' });
+  for (const part of [f.text, f.html]) {
+    assertStringIncludes(part, FINAL);
+    assertStringIncludes(part, 'Approve by Thu 10 Dec');
+    assert(!part.includes('brief changes left'));
+    assert(!part.includes('Just reply to this email'));
+    assertStringIncludes(part, 'Read and approve your brief');
+  }
+});
+
+Deno.test('brief emails: an expired hold adds the confirm-your-card line; no date leaves the date out', () => {
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    assertStringIncludes(renderEmail(t, { ...BRIEF_VARS, hold_expired: '1' }).text, LAPSED);
+    const n = renderEmail(t, { ...BRIEF_VARS, date: '' }).text;
+    assertStringIncludes(n, '3 of 3 brief changes left');
+    assert(!n.includes('Approve by'));
+  }
+});
+
+Deno.test('brief emails with an open second chance (§13): Confirm your card is the CTA, with the until date', () => {
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    const r = renderEmail(t, { ...BRIEF_VARS, date: '', hold_expired: '1', until: 'Sat 12 Dec' });
+    for (const part of [r.text, r.html]) {
+      assertStringIncludes(part, LAPSED);
+      assertStringIncludes(part, 'Do this by Sat 12 Dec.');
+      assertStringIncludes(part, 'Confirm your card');
+      assert(!part.includes('Read and approve your brief'));
+    }
+    assertStringIncludes(r.text, 'Confirm your card: https://ninthwindow.app/#order-x');
+  }
+});
+
+Deno.test('hold_lapsed: confirm your card by the until date, CTA to the order page', () => {
+  const r = renderEmail('hold_lapsed', { link: 'https://ninthwindow.app/#order-x', number: '1001', until: 'Wed 9 Dec' });
+  assertEquals(r.subject, 'Your card hold ran out');
+  assertEquals(r.internal, false);
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, 'Your card hold ran out — confirm your card to keep your order.');
+    assertStringIncludes(part, 'Do this by Wed 9 Dec.');
+    assertStringIncludes(part, '#1001');
+  }
+  assertStringIncludes(r.text, 'Confirm your card: https://ninthwindow.app/#order-x');
+});
+
+Deno.test('brief_only_closed: closed, the brief is theirs, a new order any time', () => {
+  const r = renderEmail('brief_only_closed', { link: 'https://ninthwindow.app/#order-x', number: '1001' });
+  assertEquals(r.subject, 'Your NinthWindow order is closed');
+  assertEquals(r.internal, false);
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, 'Your order is closed. Your brief is yours to keep. You can start a new order any time.');
+  }
+  assertStringIncludes(r.text, 'Read your brief: https://ninthwindow.app/#order-x');
+});
+
+Deno.test('sendEmail sends attachments to Resend as base64; none when not given', async () => {
+  let body: Record<string, unknown> = {};
+  const f = ((_u: string, init: RequestInit) => {
+    body = JSON.parse(String(init.body));
+    return Promise.resolve(new Response('{}', { status: 200 }));
+  }) as unknown as typeof fetch;
+  const pdf = new TextEncoder().encode('%PDF-1.7 hello');
+  await sendEmail('a@b.co', 'brief_ready', BRIEF_VARS, { ...opts, attachments: [{ filename: 'NinthWindow-brief-1001.pdf', content: pdf }] }, f);
+  assertEquals(body.attachments, [{ filename: 'NinthWindow-brief-1001.pdf', content: btoa('%PDF-1.7 hello') }]);
+  assertEquals(body.reply_to, REPLY_TO);
+  await sendEmail('a@b.co', 'brief_ready', BRIEF_VARS, opts, f);
+  assert(!('attachments' in body));
+});
+
+Deno.test('base64 of a large attachment matches btoa', async () => {
+  let body: { attachments?: { content: string }[] } = {};
+  const f = ((_u: string, init: RequestInit) => {
+    body = JSON.parse(String(init.body));
+    return Promise.resolve(new Response('{}', { status: 200 }));
+  }) as unknown as typeof fetch;
+  const big = new Uint8Array(200_001).map((_, i) => (i * 7) % 256);
+  await sendEmail('a@b.co', 'brief_ready', BRIEF_VARS, { ...opts, attachments: [{ filename: 'x.pdf', content: big }] }, f);
+  let bin = '';
+  for (const b of big) bin += String.fromCharCode(b);
+  assertEquals(body.attachments?.[0]?.content, btoa(bin));
+});

@@ -173,3 +173,44 @@ Deno.test('409 price_changed, and no Stripe session, when the client saw other p
   assertEquals(s.stripe.length + t.stripe.length + u.stripe.length, 0);
   assertEquals(s.db.visits.length + t.db.visits.length + u.db.visits.length, 0);
 });
+
+const SMS = { phone: '(555) 123-4567', smsConsent: true };
+
+Deno.test('texts on, consent ticked and a good number: the E.164 phone and consent go on the draft', async () => {
+  const s = setup();
+  await seed(s.db);
+  s.db.ownerSettings.smsEnabled = true;
+  assertEquals((await checkout(s.deps)(post({ ...base, ...SMS }))).status, 200);
+  const d = s.db.drafts[0];
+  assertEquals(d.phone, '+15551234567');
+  assertEquals(d.sms_consent_at, T0.toISOString());
+  assertEquals(d.sms_consent_version, 'v1');
+});
+
+Deno.test('texts on but no consent ticked: no phone is stored, and an earlier one is cleared', async () => {
+  const s = setup();
+  await seed(s.db, { phone: '+15559990000', sms_consent_at: T0.toISOString(), sms_consent_version: 'v1' });
+  s.db.ownerSettings.smsEnabled = true;
+  assertEquals((await checkout(s.deps)(post({ ...base, phone: '5551234567', smsConsent: false }))).status, 200);
+  assertEquals([s.db.drafts[0].phone, s.db.drafts[0].sms_consent_at, s.db.drafts[0].sms_consent_version], [null, null, null]);
+});
+
+Deno.test('texts off: a phone is ignored, even a bad one', async () => {
+  const s = setup();
+  await seed(s.db);
+  assertEquals((await checkout(s.deps)(post({ ...base, phone: 'nonsense', smsConsent: true }))).status, 200);
+  assertEquals(s.db.drafts[0].phone ?? null, null);
+  assertEquals(s.db.drafts[0].sms_consent_at ?? null, null);
+});
+
+Deno.test('texts on, consent ticked, bad or missing number: 400 bad_phone and no Stripe session', async () => {
+  for (const phone of ['555-1234', '+44 20 7946 0958', '', undefined, 5551234567]) {
+    const s = setup();
+    await seed(s.db);
+    s.db.ownerSettings.smsEnabled = true;
+    const res = await checkout(s.deps)(post({ ...base, phone, smsConsent: true }));
+    assertEquals(res.status, 400);
+    assertEquals((await res.json()).error, 'bad_phone');
+    assertEquals(s.stripe.length, 0);
+  }
+});

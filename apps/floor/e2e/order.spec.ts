@@ -1,0 +1,244 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mockAuth, mockFunctions } from './mock.ts';
+
+const ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+const DRAFT_KEY = `nw-floor-brief-${ID}`;
+
+const orderView = (o: Record<string, unknown> = {}) => ({
+  order: {
+    id: ID, number: 12, firstName: 'Maria', plan: 'two_weeks', stage: 'submitted', paymentState: 'held',
+    feeCents: 1500, holdCents: 8400, holdExpiresAt: '2030-12-10T12:00:00Z', createdAt: '2026-12-08T10:00:00Z',
+    dueAt: '2026-12-11T10:00:00Z', briefVersion: 0, briefChanges: 0, secondChanceUntil: null, ...o,
+  },
+  summary: [
+    { key: 'what', title: 'What it does', text: 'Tracks which plants need water.', flagged: false, note: '' },
+    { key: 'look', title: 'How it looks', text: 'Green and calm.', flagged: true, note: 'Darker at night' },
+  ],
+  refLinks: [{ url: 'https://example.com/plants', note: 'like this list' }],
+  photos: [],
+  briefs: [],
+  timeline: [{ kind: 'paid', at: '2026-12-08T10:00:00Z', text: 'Paid the brief fee' }],
+});
+
+const CLAUDE_TEXT = [
+  '# Order #12 · 2 weeks',
+  '## What they asked for',
+  '### What it does',
+  'Tracks which plants need water.',
+  '### How it looks',
+  'Green and calm.',
+  '> Client note: Darker at night',
+  '## Links',
+  '- https://example.com/plants — like this list',
+  '## Photos',
+  '0 photo(s): saved separately.',
+].join('\n');
+
+async function signIn(page: Page) {
+  await page.getByRole('button', { name: 'Sign in with your fingerprint' }).click();
+}
+async function open(page: Page) {
+  await page.goto(`/floor/#order-${ID}`);
+  await signIn(page);
+  await expect(page.getByRole('heading', { name: '#12 · Maria' })).toBeVisible();
+}
+
+test('the order: belt, header, payment line, cards, links and timeline', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, { 'owner-order': () => ({ json: orderView() }) });
+  await open(page);
+  expect(fns.find((c) => c.path === 'owner-order')?.body).toEqual({ orderId: ID });
+  await expect(page.getByRole('img', { name: 'Order progress: Submitted, step 1 of 5' })).toBeVisible();
+  await expect(page.getByTestId('payment')).toHaveText('$15 paid · $84 held · approve by Tue 10 Dec');
+  await expect(page.getByText('Client note: Darker at night')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'example.com/plants' })).toBeVisible();
+  await expect(page.getByText('Paid the brief fee')).toBeVisible();
+  // a submitted order can't be closed for the client (only at stage brief)
+  await expect(page.getByRole('button', { name: 'Close for the client' })).toHaveCount(0);
+});
+
+test('Copy for Claude puts the order on the clipboard', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView() }) });
+  await open(page);
+  await page.getByRole('button', { name: 'Copy for Claude' }).click();
+  await expect(page.getByText('Copied. Paste it into the Claude app.')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CLAUDE_TEXT);
+});
+
+test('Contact client shows the email and phone only after the tap', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': (b) => ({ json: (b as { reveal?: boolean }).reveal ? { ...orderView(), contact: { email: 'maria@example.test', phone: '+15555550123' } } : orderView() }),
+  });
+  await open(page);
+  await expect(page.getByText('maria@example.test')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Contact client' }).click();
+  await expect(page.getByRole('link', { name: 'Email maria@example.test' })).toHaveAttribute('href', 'mailto:maria@example.test');
+  await expect(page.getByRole('link', { name: 'Call +15555550123' })).toHaveAttribute('href', 'tel:+15555550123');
+  await expect(page.getByRole('link', { name: 'Text +15555550123' })).toHaveAttribute('href', 'sms:+15555550123');
+  expect(fns.filter((c) => c.path === 'owner-order').map((c) => c.body)).toContainEqual({ orderId: ID, reveal: true });
+});
+
+test('Close for the client is a hold at stage brief, and says so if the order moved on', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage: 'brief', briefVersion: 1 }) }),
+    'owner-close': () => ({ status: 409, json: { error: 'wrong_stage' } }),
+  });
+  await open(page);
+  await expect(page.getByText('Close this order? The hold is released and they keep the brief.')).toBeVisible();
+  const hold = page.getByRole('button', { name: 'Close for the client' });
+  await hold.focus();
+  await page.keyboard.down('Enter');
+  await expect.poll(() => fns.find((c) => c.path === 'owner-close')?.body).toEqual({ orderId: ID });
+  await page.keyboard.up('Enter');
+  await expect(page.getByRole('alert')).toHaveText("This order can't be closed now: it isn't waiting on the client's approval.");
+});
+
+test('the composer previews the Markdown and sends the first brief', async ({ page }) => {
+  await mockAuth(page);
+  let sent = false;
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView(sent ? { stage: 'brief', briefVersion: 1 } : {}) }),
+    'owner-brief': () => { sent = true; return { json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: false } }; },
+  });
+  await open(page);
+  const box = page.getByRole('textbox', { name: /Brief text/ });
+  await box.fill('### The plan\n\n- **Water** reminders');
+  const preview = page.getByRole('region', { name: 'Preview' });
+  await expect(preview.getByRole('heading', { name: 'The plan' })).toBeVisible();
+  await expect(preview.locator('strong')).toHaveText('Water');
+  await expect(page.getByText('35 / 60,000 characters')).toBeVisible();
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toHaveText('Sent. Emailed ✓ · Texted —');
+  expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({ orderId: ID, expectedVersion: 0, markdown: '### The plan\n\n- **Water** reminders' });
+  // sent: the draft is gone and the order is reloaded at its new version
+  await expect(box).toHaveValue('');
+  expect(await page.evaluate((k) => localStorage.getItem(k), DRAFT_KEY)).toBeNull();
+  await expect(page.getByRole('button', { name: 'Send updated brief (uses 1 of 3)' })).toBeVisible();
+});
+
+test('after the third change the button says so and asks first, then sends with force', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage: 'brief', briefVersion: 4, briefChanges: 3 }) }),
+    'owner-brief': () => ({ json: { outcome: 'updated', version: 5, changes: 3, emailed: true, texted: true } }),
+  });
+  await open(page);
+  await page.getByRole('textbox', { name: /Brief text/ }).fill('A fix on my side.');
+  await page.getByRole('button', { name: 'Send updated brief (beyond the 3 changes)' }).click();
+  await expect(page.getByText('This is beyond the 3 changes.')).toBeVisible();
+  expect(fns.filter((c) => c.path === 'owner-brief')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Send anyway' }).click();
+  await expect(page.getByText('Sent. Emailed ✓ · Texted ✓')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({ orderId: ID, expectedVersion: 4, markdown: 'A fix on my side.', force: true });
+});
+
+test('a stale send says the brief changed elsewhere and reloads the order', async ({ page }) => {
+  await mockAuth(page);
+  let version = 0;
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage: version ? 'brief' : 'submitted', briefVersion: version }) }),
+    'owner-brief': () => { version = 1; return { status: 409, json: { error: 'stale', version: 1 } }; },
+  });
+  await open(page);
+  const loads = () => fns.filter((c) => c.path === 'owner-order').length;
+  const before = loads();
+  await page.getByRole('textbox', { name: /Brief text/ }).fill('My brief');
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByRole('alert')).toHaveText('This brief changed on another device. Check it and send again.');
+  await expect.poll(loads).toBeGreaterThan(before);
+  await expect(page.getByRole('button', { name: 'Send updated brief (uses 1 of 3)' })).toBeVisible();
+  // the draft is kept to check and send again
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue('My brief');
+});
+
+test('the draft survives a reload, and a sign-out (401) and sign-in in between', async ({ page }) => {
+  await mockAuth(page);
+  let status = 200;
+  await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView() }),
+    'owner-brief': () => ({ status, json: { error: 'signed_out' } }),
+  });
+  await open(page);
+  const box = page.getByRole('textbox', { name: /Brief text/ });
+  await box.fill('Half a brief');
+  await page.reload();
+  await expect(box).toHaveValue('Half a brief');
+
+  status = 401;
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByText('You were signed out. Sign in again.')).toBeVisible();
+  await signIn(page);
+  await expect(page).toHaveURL(new RegExp(`#order-${ID}$`));
+  await expect(box).toHaveValue('Half a brief');
+});
+
+test('the PDF tab takes a PDF and sends it as base64', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView() }),
+    'owner-brief': () => ({ json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: false } }),
+  });
+  await open(page);
+  await page.getByRole('tab', { name: 'Upload PDF' }).click();
+  const input = page.getByLabel('The brief as a PDF (at most 8 MB)');
+  await expect(input).toHaveAttribute('accept', 'application/pdf');
+  await input.setInputFiles({ name: 'brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') });
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByText('Sent. Emailed ✓ · Texted —')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({ orderId: ID, expectedVersion: 0, pdfBase64: Buffer.from('%PDF-1.4 test').toString('base64') });
+});
+
+test('photos open full size, and Save photos downloads each one', async ({ page }) => {
+  await mockAuth(page);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await page.route('https://sb.test/storage/**', (r) => r.fulfill({ status: 200, headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' }, body: png }));
+  await mockFunctions(page, {
+    'owner-order': () => ({ json: { ...orderView(), photos: [{ url: 'https://sb.test/storage/v1/object/sign/p1.png?token=a' }, { url: 'https://sb.test/storage/v1/object/sign/p2.png?token=b' }] } }),
+  });
+  await open(page);
+  // the sign-in key swallows the ghost click at its spot for 600 ms, and photo 2 can land right there
+  await page.waitForTimeout(700);
+  await page.getByRole('button', { name: 'Open photo 2 of 2' }).click();
+  await expect(page.getByRole('dialog', { name: 'Photo 2 of 2' }).getByRole('img')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+
+  const names: string[] = [];
+  page.on('download', (d) => names.push(d.suggestedFilename()));
+  await page.getByRole('button', { name: 'Save photos' }).click();
+  await expect(page.getByText('Saved 2 photos.')).toBeVisible();
+  await expect.poll(() => names.sort()).toEqual(['order-12-photo-1.jpg', 'order-12-photo-2.jpg']);
+});
+
+const SCREENS = { floor: '#floor', orders: '#orders', order: `#order-${ID}`, settings: '#settings' };
+for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
+  test(`no sideways scroll on any screen at ${size.width}×${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await mockAuth(page);
+    await mockFunctions(page, {
+      'owner-floor': () => ({ json: {
+        briefsOwed: 9, nextDue: { orderId: ID, number: 12, firstName: 'Maximiliana-Josephine', dueAt: new Date(Date.now() + 5 * 3_600_000).toISOString() },
+        line: { submitted: 120, brief: 2, approved: 1, declined: 40 },
+        needsYou: [{ id: 1, kind: 'stuck', orderId: ID, number: 12, title: 'Order stuck · #12 · thirty_days · hold_orphaned', createdAt: new Date().toISOString(), priority: 2 }],
+        keys: [{ key: 'k', label: 'A rather long key renewal label here', expires: '2026-12-01', doc: '', daysLeft: -7 }],
+      } }),
+      'owner-order': (b) => ((b as { list?: boolean }).list
+        ? { json: { orders: [{ id: ID, number: 12, firstName: 'Maximiliana-Josephine', plan: 'thirty_days', stage: 'brief', paymentState: 'hold_expired', nextDeadline: null }] } }
+        : { json: { ...orderView({ stage: 'brief', briefVersion: 2, briefChanges: 1 }), refLinks: [{ url: 'https://example.com/a/very/long/path/that/keeps/going/and/going/and/going', note: 'note' }],
+          briefs: [{ version: 1, markdown: 'x', pdfUrl: 'https://sb.test/b.pdf', counted: false, createdAt: '2026-12-08T11:00:00Z' }] } }),
+      'owner-settings': () => ({ json: { smsEnabled: true, keyDates: [{ key: 'k', label: 'Stripe restricted key', expires: '2027-03-01', doc: 'https://docs.example/a/long/renewal/page' }], alertSounds: {}, briefHours: 72 } }),
+    });
+    await page.goto('/floor/');
+    await signIn(page);
+    for (const [name, hash] of Object.entries(SCREENS)) {
+      await page.goto(`/floor/${hash}`);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByText('Loading…')).toHaveCount(0);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(over, name).toBe(0);
+    }
+  });
+}

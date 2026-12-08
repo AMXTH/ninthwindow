@@ -1,11 +1,13 @@
 import { json } from '../_shared/http.ts';
-import { dbFromEnv, type Deps, type StuckOrder } from '../_shared/db.ts';
+import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
-import { draftToken, hasTokenSecret, MIN_SECRET } from '../_shared/orderToken.ts';
+import { draftToken, hasTokenSecret } from '../_shared/orderToken.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { resumeLink } from '../_shared/orders.ts';
 import { createStripe } from '../_shared/stripe.ts';
 import { stripeReason } from '../_shared/orderAccess.ts';
+import { secretMatches } from '../_shared/cron.ts';
+import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 
 /**
  * POST, called once a day at 09:17 UTC by pg_cron + pg_net (migration 0007) with the header `x-cron-secret`.
@@ -24,8 +26,14 @@ import { stripeReason } from '../_shared/orderAccess.ts';
  *   rateHits   rate_hits windows older than 1 day.
  *   capturing  orders stuck in 'capturing' for 10+ minutes, settled from the hold PaymentIntent's status.
  *   stuck      orders still in fee_paid (no hold) an hour after payment, or whose order email has not gone out
- *              (migration 0010, at most once per order, reason and UTC day): one email to OWNER_EMAIL listing their
- *              numbers. No OWNER_EMAIL, or a failed send, counts as failed (ok:false); the events are written anyway.
+ *              (migration 0010, at most once per order, reason and UTC day): the events only. The hourly job raises the
+ *              owner alerts from them.
+ *   orphanUploads  drafts/<id>/ folders in the uploads bucket that have no draft row (and no order made from the draft)
+ *              and whose newest object is over a day old: the objects are removed. Counts only, at most 200 folders a run.
+ *   orphanBriefs   objects in the briefs bucket over a day old that no briefs row (nor orders.brief_path) points at (a
+ *              send that threw after the upload): removed. Counts only, at most 200 a run.
+ *   The two sweeps are housekeeping, so they run last and stop 45 s after the run started (inside pg_net's 60 s): what
+ *   they did not reach, or what is past the 200 a run, is counted as `deferred` and waits for tomorrow.
  */
 const MAX_REMINDERS = 50;
 const SEND_GAP_MS = 600;
@@ -33,23 +41,6 @@ const RETRY_429_MS = 1500;
 
 type Sleep = (ms: number) => Promise<void>;
 const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Constant-time compare of two strings of any length (compares their SHA-256 digests). */
-async function secretMatches(given: string | null, expected: string | undefined): Promise<boolean> {
-  if (!given || !expected || expected.length < MIN_SECRET) return false;
-  const enc = new TextEncoder();
-  const [a, b] = await Promise.all([given, expected].map(async (s) =>
-    new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))));
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const STUCK_LINE: Record<StuckOrder['reason'], string> = {
-  fee_paid: 'fee paid, but no hold on the card yet.',
-  order_email: 'the order email has not gone out.',
-};
 
 const reason = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,64}$/.test(e.message) ? e.message : 'error');
 
@@ -107,6 +98,55 @@ async function expire(deps: Deps) {
   return c;
 }
 
+const ORPHAN_AGE_MS = 24 * 3_600_000;
+const MAX_ORPHANS = 200;
+/** The sweeps stop this long after the run started (deps.now), inside pg_net's 60 s. */
+const BUDGET_MS = 45_000;
+
+/** When the run started, for the sweeps' time budget. */
+interface Run { started: number }
+const overBudget = (deps: Deps, run: Run) => deps.now().getTime() - run.started >= BUDGET_MS;
+
+async function orphanUploads(deps: Deps, _sleep: Sleep, run: Run) {
+  const c = { folders: 0, objects: 0, failed: 0, deferred: 0 };
+  const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
+  for (const f of await deps.db.listDraftFolders()) {
+    if (c.folders >= MAX_ORPHANS || overBudget(deps, run)) {
+      c.deferred++; // not looked at: tomorrow's run does
+      continue;
+    }
+    try {
+      if (new Date(f.newest).getTime() >= cutoff || await deps.db.draftExists(f.draftId)) continue;
+      c.objects += await deps.db.removeDraftObjects(f.draftId);
+      c.folders++;
+    } catch (e) {
+      c.failed++;
+      console.warn('orphan_uploads_failed', reason(e));
+    }
+  }
+  return c;
+}
+
+async function orphanBriefs(deps: Deps, _sleep: Sleep, run: Run) {
+  const c = { removed: 0, failed: 0, deferred: 0 };
+  const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
+  for (const o of await deps.db.listBriefObjects()) {
+    if (c.removed >= MAX_ORPHANS || overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    try {
+      if (new Date(o.created).getTime() >= cutoff || await deps.db.briefPathReferenced(o.path)) continue;
+      await deps.db.deleteBriefObject(o.path);
+      c.removed++;
+    } catch (e) {
+      c.failed++;
+      console.warn('orphan_briefs_failed', reason(e));
+    }
+  }
+  return c;
+}
+
 async function capturing(deps: Deps) {
   const stuck = await deps.db.stuckCapturingOrders();
   const c = { stuck: stuck.length, approved: 0, held: 0, expired: 0, unresolved: 0, failed: 0 };
@@ -130,8 +170,10 @@ async function capturing(deps: Deps) {
     // Each outcome goes through a guarded SQL path, which writes the order_events row. A captured hold is the truth
     // whoever captured it (complete_approve); a revert is applied only while the claim is still stale.
     if (status === 'succeeded') {
-      if (await deps.db.completeApprove(o.id, detail)) c.approved++;
-      else c.unresolved++;
+      if (await deps.db.completeApprove(o.id, detail)) {
+        c.approved++;
+        await alertForOrder(deps, o.id, 'approved', RESOLVED_BY.approved);
+      } else c.unresolved++;
     } else if (status === 'requires_capture' || status === 'canceled') {
       const to = status === 'canceled' ? 'hold_expired' : 'held';
       if (await deps.db.revertStaleCapture(o.id, to, detail)) c[to === 'held' ? 'held' : 'expired']++;
@@ -144,29 +186,12 @@ async function capturing(deps: Deps) {
   return c;
 }
 
+/** Writes the stuck events (once per order, reason and UTC day). The hourly job turns them into owner alerts. */
 async function stuck(deps: Deps) {
-  const rows = await deps.db.flagStuckOrders();
-  const c = { flagged: rows.length, emailed: 0, failed: 0 };
-  if (rows.length === 0) return c;
-  const to = deps.env('OWNER_EMAIL');
-  if (!to || !EMAIL_RE.test(to)) {
-    c.failed++;
-    console.warn('owner_alert_failed', 'no_owner_email');
-    return c;
-  }
-  const orders = rows.map((r) => `Order #${r.number}: ${STUCK_LINE[r.reason]}`).join('\n');
-  try {
-    await sendEmail(to, 'owner_alert', { count: String(new Set(rows.map((r) => r.number)).size), orders },
-      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
-    c.emailed = 1;
-  } catch (e) {
-    c.failed++;
-    console.warn('owner_alert_failed', reason(e));
-  }
-  return c;
+  return { flagged: (await deps.db.flagStuckOrders()).length };
 }
 
-const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [
+const STEPS: [string, (deps: Deps, sleep: Sleep, run: Run) => Promise<Record<string, unknown>>][] = [
   ['reminders', reminders],
   ['expire', expire],
   ['holds', async (deps) => ({ flagged: await deps.db.flagExpiringHolds() })],
@@ -174,6 +199,9 @@ const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unkno
   ['rateHits', async (deps) => ({ deleted: await deps.db.purgeRateHits() })],
   ['capturing', capturing],
   ['stuck', stuck],
+  // housekeeping last, under the time budget: the steps above must never wait on a large storage sweep
+  ['orphanUploads', orphanUploads],
+  ['orphanBriefs', orphanBriefs],
 ];
 
 /** `sleep` is injectable so tests do not wait for the send pacing. */
@@ -183,12 +211,13 @@ export function makeHandler(deps: Deps, sleep: Sleep = realSleep) {
     if (!(await secretMatches(req.headers.get('x-cron-secret'), deps.env('DAILY_CRON_SECRET')))) {
       return json({ error: 'unauthorized' }, 401);
     }
+    const run: Run = { started: deps.now().getTime() };
     const steps: Record<string, unknown> = {};
     let ok = true;
     let threw = false;
     for (const [name, step] of STEPS) {
       try {
-        const r = await step(deps, sleep);
+        const r = await step(deps, sleep, run);
         steps[name] = r;
         if (typeof r.failed === 'number' && r.failed > 0) ok = false;
       } catch (e) {

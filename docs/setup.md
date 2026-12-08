@@ -190,7 +190,10 @@ time. Either way the result is the same.
 | `STRIPE_WEBHOOK_SECRET` | Proves that a payment message really came from Stripe | Stripe → your webhook endpoint → Signing secret (`whsec_…`) |
 | `RESEND_API_KEY` | Sends the emails (saved draft, reminder, order link, card check) | Resend → API Keys (`re_…`) |
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
-| `OWNER_EMAIL` | Where the daily job tells you about a paid order it could not finish (no hold yet, or its order email not sent). Order numbers only | Your own address (not secret, but set here) |
+| `OWNER_EMAIL` | Where the hourly job emails an owner alert when Pushover cannot be reached (an order it could not finish, a refund to make). Alert kind, order number and plan only | Your own address (not secret, but set here) |
+| `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | Send your phone alerts through Pushover (step 12.1). Without them the alert goes to `OWNER_EMAIL` instead | Pushover → your NinthWindow application's API Token, and your own User Key |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | **Optional.** Send order-update texts to clients (step 12.5). Leave them out until Twilio approves your number; without them no text is ever sent | Twilio console home page (Account SID, Auth Token) and your toll-free number, as `+18885550100` |
+| `OWNER_USER_ID` | The one account allowed into the owner app: every owner function refuses any other signed-in user. A user id, not secret, but set here | Supabase → Authentication → Users → your row → User UID (step 12.4) |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
 | `ORDER_TOKEN_SECRET` | Makes the private order and resume links | You make it: `openssl rand -base64 48` |
@@ -209,6 +212,18 @@ Then delete that query from the SQL Editor's list, so the secret does not stay i
 runs at 09:17 UTC. Until both entries exist it does nothing. Run this after the first Supabase deploy (step 9), because
 that deploy creates the job. To change the secret later, set the function secret again and run
 `select vault.update_secret((select id from vault.secrets where name = 'cron_secret'), '<new value>');`
+
+### 8c-2. The hourly job's Vault entry
+
+The hourly job (alerts for briefs coming due, holds ending, stuck orders and refunds; it also retries alerts that did
+not reach you) uses the **same** `cron_secret` as the daily job, plus its own address. In the SQL Editor run, with your
+`<ref>`:
+
+    select vault.create_secret('https://<ref>.supabase.co/functions/v1/hourly', 'hourly_url');
+
+Delete that query from the SQL Editor's list afterwards. The job runs at minute 41 of every hour; until `hourly_url`
+exists it does nothing. Check it with `select public.invoke_hourly();`, then
+`select status_code, content from net._http_response order by created desc limit 1;`: `200`.
 
 ### 8d. GitHub: variables and secrets for the deploys
 
@@ -300,6 +315,8 @@ desktop Chrome with **DevTools → Console** open for the CSP checks, and also t
    `select status_code, content from net._http_response order by created desc limit 1;`. Expect `200` and a short
    summary of steps with `"ok":true`. A `401` means the Vault `cron_secret` and the `DAILY_CRON_SECRET` function secret
    differ.
+   Then the hourly job: `select public.invoke_hourly();`, wait 10 seconds and read the same table. Expect `200`
+   and `"ok":true` (see 8c for its Vault entry).
 6. **Photo upload into Storage.** After step 1, Supabase → **Storage → uploads** shows the photo under
    `orders/…` (or under `drafts/…` if you stopped before paying). It is a JPEG under 1 MB or so.
 7. **Emails arrive.** Check that each of these reached the inbox (not spam):
@@ -324,8 +341,9 @@ desktop Chrome with **DevTools → Console** open for the CSP checks, and also t
     header the caller can set: tell your developer (final review M-7).
 11. **The owner alert.** Make a test order whose hold cannot be placed, or simply run in the SQL Editor
     `update orders set payment_state = 'fee_paid', created_at = now() - interval '2 hours' where number = <a test order>;`
-    then `select public.invoke_daily();`. Within a minute an email "NinthWindow: 1 order needs you" reaches
-    `OWNER_EMAIL`. Put the order back afterwards (or clear all test orders in step 11.4).
+    then `select public.invoke_daily();` (it writes the stuck event) and `select public.invoke_hourly();` (it raises the
+    alert). Within a minute "Order stuck · #<number>" reaches your phone through Pushover, or `OWNER_EMAIL` if
+    Pushover is not set up yet. Put the order back afterwards (or clear all test orders in step 11.4).
 
 Write down anything odd and send it as a Dev tools note from `/dev/`.
 
@@ -359,3 +377,151 @@ Write down anything odd and send it as a Dev tools note from `/dev/`.
    20 founding-price slots. Use `/dev/` for notes, not for test payments.
 
 The site is live.
+
+---
+
+## 12. Business app: phone alerts and uptime
+
+Five small jobs (the last one optional), about an hour in all. Do 12.1 first, because 12.2 uses it. Step 8c-2 (the hourly job's Vault
+entry) belongs here too: do it before 12.2 so the alerts have somewhere to come from.
+
+### 12.1 Pushover: alerts on your phone
+
+Pushover is a small app that turns the server's messages into loud phone alerts. It costs a **one-off $4.99 per
+platform** (one for iPhone/iPad, or one for Android) with a 30-day free trial and no subscription. Source:
+pushover.net/pricing. Check the price on that page when you buy, as it can change.
+
+1. Install **Pushover** on your phone and make an account at pushover.net. Your **User Key** is shown on the front page
+   after you log in (a 30-character code). Copy it into your private note.
+2. On pushover.net scroll to **Your Applications** → **Create an Application/API Token**. Name: `NinthWindow`. Leave the
+   rest, tick the box, **Create Application**. Copy the **API Token** into your note.
+3. Set the two function secrets (the same way as step 8b, in a terminal):
+
+       npx supabase@3.5.0 secrets set --project-ref <ref> PUSHOVER_APP_TOKEN='<the API Token>' PUSHOVER_USER_KEY='<your User Key>'
+
+4. Check it: run `select public.invoke_hourly();` or place a test order (step 10). If no alert arrives within a minute,
+   the email to `OWNER_EMAIL` is your fallback; tell your developer.
+
+Never paste these two values into GitHub, a chat or an email.
+
+### 12.2 Uptime checker: UptimeRobot, free
+
+UptimeRobot looks at your site every 5 minutes on its free plan, and sends you a Pushover alert when a page stops
+answering and again when it is back. It never sees anything private: it only loads public pages.
+
+You will watch three addresses:
+
+| Name | Address |
+|---|---|
+| NinthWindow home | `https://ninthwindow.app/` |
+| NinthWindow floor | `https://ninthwindow.app/floor/` |
+| NinthWindow server | `https://<ref>.supabase.co/functions/v1/health` |
+
+1. Go to uptimerobot.com → **Register for FREE**. Confirm your email and log in.
+2. **Connect Pushover first.** Open **Integrations** (or **Integrations & API**) → **Pushover** → **Add integration**.
+   Paste your Pushover **User Key** from 12.1. When you add Pushover, make sure you can choose Emergency priority for
+   "down" alerts. If you can't, stop and tell Claude: we'll switch to the fallback checker.
+   Under priority, choose **Emergency** (the loud alert that repeats until you
+   tap it) for "down". If the list also asks about "up" (back online), choose **Normal**: a quiet "all clear". If you
+   are asked for a retry time and an expiry, use 60 seconds and 1 hour. Save, then press **Send test notification**: your
+   phone must ring.
+3. **+ New monitor** (button at top left), for each row of the table above:
+   - Monitor type: **HTTP(s)**
+   - HTTP method: **GET** (or **HEAD**: the health address answers both)
+   - Friendly name: the name in the table
+   - URL: the address in the table
+   - Monitoring interval: **5 minutes** (the free plan's setting)
+   - Alert contacts: tick **Pushover** (untick email if you do not want both)
+   - **Create monitor**
+4. Check each monitor shows a green **Up** after a few minutes. The health address should show `{"ok":true}` if you open
+   it in a browser.
+5. Try it once: edit the *server* monitor's URL to `.../functions/v1/health-x`, wait up to 10 minutes
+   for the emergency alert, then change it back and wait for the all-clear.
+
+**If UptimeRobot has no Emergency choice** for Pushover on the free plan (the screens change), tell your developer
+before moving on. The fallback is UptimeObserver (uptimeobserver.com), which offers Pushover Emergency alerts with a
+5-minute free plan; the same three addresses apply.
+
+The health address also keeps the free database from going to sleep.
+
+### 12.3 Gmail: a label for client mail
+
+Replies from clients arrive at `team@ninthwindow.app`. This puts a label on them so you can find them in one click.
+
+1. In Gmail click the gear → **See all settings** → **Filters and Blocked Addresses** → **Create a new filter**.
+2. In **To**, type `team@ninthwindow.app`. Click **Create filter**.
+3. Tick **Apply the label** → **New label…** → name it `NinthWindow · client mail` (with the dot between the words) →
+   **Create**. Also tick **Never send it to Spam**. Click **Create filter**.
+4. Check it: send yourself a test email from another address to `team@ninthwindow.app`. It appears in the new label
+   in the left-hand list.
+
+If the label does not show in the list, hover over **More** in the left-hand list, find the label and click **Show**.
+
+### 12.4 The owner account: sign-in to the business app
+
+Only your account may use the owner app. Supabase Auth holds the account; nobody can sign up for it.
+
+1. In Supabase → **Authentication** → **Users** → **Add user** → **Send invitation**. Use the same address as `OWNER_EMAIL`.
+   Open the invitation email and follow it to set up the account.
+2. Back in **Users**, click your row and copy **User UID** (a long id with dashes).
+3. Save it as a function secret. In a terminal on your computer:
+   `supabase secrets set OWNER_USER_ID='<the User UID>'`
+   Until this is set, every owner function answers with an error and nobody gets in.
+4. **Authentication** → **URL Configuration** → **Redirect URLs** → **Add URL** → `https://ninthwindow.app/floor/` → **Save**.
+   The recovery email link lands there.
+5. **Authentication** → **Sign In / Providers** (or **Settings**) → turn on **Passkeys** (beta). If the switch is not there,
+   tell your developer; the email link still works meanwhile.
+   Passkeys are a beta, so the exact screen and field names may differ from what is written here. Check them on screen.
+   Beside the switch, set the passkey site settings to:
+   - **Relying party ID** (also shown as the **site** or **domain**): `ninthwindow.app`
+   - **Origin** (the allowed origin): `https://ninthwindow.app`
+
+   A passkey only works on the address it was made for, so the ID has no `https://` and no path, and the origin has no
+   trailing slash. If a field is missing or named differently, tell your developer rather than guessing.
+6. Also in **Authentication**, make sure **Allow new users to sign up** is off, so the invitation is the only way in.
+7. Check it after the owner app is deployed: open `https://ninthwindow.app/floor/`, ask for the sign-in link, and open it from
+   your email. If you lose your passkey, the same email link signs you in again.
+
+### 12.5 Twilio: optional text updates to clients (leave off until approved)
+
+Clients can tick "Text me order updates" at checkout. Nothing is shown or sent until you switch texts on at the end of
+these steps. Carriers take days to approve a sender, so start early; the rest of the app works without it.
+
+1. Make an account at `https://www.twilio.com` and upgrade it (a trial account can only text numbers you have verified).
+2. **Phone Numbers** → **Buy a number** → choose a **toll-free** number that can send SMS. Note it in the form
+   `+18885550100`.
+3. Register it: **Messaging** → **Regulatory Compliance** (or **Toll-Free Verification**) → submit the toll-free
+   verification. Use these answers: the messages are order updates for people who ticked a box on the checkout page, never
+   marketing; the opt-in wording is the line shown under the mobile number field ("Order updates only, never marketing. Msg
+   & data rates may apply. Reply STOP to opt out."); expected volume is a handful of messages a week. Wait for **Approved**.
+4. Copy your **Account SID** and **Auth Token** (Twilio console home page). Save the three as function secrets, in a terminal
+   on your computer:
+   `supabase secrets set TWILIO_ACCOUNT_SID='AC...' TWILIO_AUTH_TOKEN='...' TWILIO_FROM='+18885550100'`
+   They are never written in a file in this repository.
+5. Only once the verification says Approved: open the business app → **Settings** → turn on **Texts to clients**
+   (`sms_enabled`). To switch off again, turn it off there; clients who replied STOP stay opted out.
+
+### 12.6 After the first deploy of the business app
+
+Three small checks, once.
+
+1. **Add the Dev tools GitHub token as a key date.** The Floor reminds you of keys from 5 days before they expire. The
+   Supabase token and the Anthropic key are already listed; the Dev tools GitHub token (step 9, 90 days) is not, because
+   only you know the day you made it. Open the business app → gear (**Settings**) → **Key dates** → **Add a key date**:
+   - **Name:** `Dev tools GitHub token`
+   - **Expires on:** the expiry date GitHub showed when you made the token (GitHub → your picture → **Settings →
+     Developer settings → Fine-grained tokens** lists it)
+   - **Doc link:** `setup.md §9`
+
+   When it is due, make a new token the same way (step 9), paste it into the Dev tools panel on `/dev/` (and the business
+   app's panel, if you use it there), then tap **Done** on the Floor and give the new expiry date.
+2. **If `/floor/` shows the client site** (the order form instead of the sign-in) right after the first deploy, reload
+   the page once. The phone still had the public site's older offline copy, which answered `/floor/` before the new
+   one arrived; after one reload it never does again.
+3. **Watch the first daily run's clean-up counts.** The daily job (09:17 UTC) now also removes leftover photo folders
+   and unused brief PDFs older than a day. Within a few hours of its first run (the database keeps the answer for about
+   6 hours), open Supabase → **SQL Editor** and run
+   `select created, status_code, content from net._http_response order by created desc limit 5;`
+   The daily answer is the one with `"orphanUploads"` in it (the hourly job's answers are there too). Look at
+   `orphanUploads` (`folders`, `objects`) and `orphanBriefs` (`removed`). A few, or none, is normal. If either shows hundreds, or `failed` above 0, tell your developer before the next run.
+   `deferred` means some were left for the next day (the run has a time limit); that is fine.

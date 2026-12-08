@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { safeStorage } from '../state.ts';
+import { safeStorage } from '../lib/storage.ts';
 
 export const METRICS = [
   { key: 'creativity', label: 'Creativity', hint: 'Fresh idea?' },
@@ -40,7 +40,7 @@ export function averages(all: Rating[], gadget: string): { count: number; scores
 
 type RatingsState = { ratings: Rating[]; rater: string; add(r: Rating): void; markSent(id: string, issue: number): void; setRater(n: string): void; remove(id: string): void };
 
-export const useRatings = create<RatingsState>()(
+const makeRatings = (name: string) => create<RatingsState>()(
   persist(
     (set) => ({
       ratings: [],
@@ -50,6 +50,13 @@ export const useRatings = create<RatingsState>()(
       setRater: (rater) => set({ rater }),
       remove: (id) => set((s) => ({ ratings: s.ratings.filter((r) => r.id !== id) })),
     }),
-    { name: 'nw.ratings.v1', storage: createJSONStorage(safeStorage) },
+    { name, storage: createJSONStorage(safeStorage) },
   ),
 );
+const ratingsStores = new Map<string, ReturnType<typeof makeRatings>>();
+/** The ratings store kept under `key` (store.ts `devKeys`; one per key, made on first use). */
+export function ratingsStore(key: string): ReturnType<typeof makeRatings> {
+  let s = ratingsStores.get(key);
+  if (!s) ratingsStores.set(key, (s = makeRatings(key)));
+  return s;
+}

@@ -8,7 +8,7 @@
 #   secret   SUPABASE_DB_PASSWORD   the database password chosen when the project was created
 # Until those three are set (setup.md step 8d), a push to main skips the deploy with a notice instead of failing; a run
 # started by hand fails with an error naming what is missing, because the owner asked for a deploy.
-# Function secrets (Stripe, Resend, Anthropic, Turnstile, ORDER_TOKEN_SECRET, DAILY_CRON_SECRET, OWNER_EMAIL) are NOT set here:
+# Function secrets (Stripe, Resend, Anthropic, Turnstile, ORDER_TOKEN_SECRET, DAILY_CRON_SECRET, OWNER_EMAIL, PUSHOVER_*) are NOT set here:
 # the owner sets them once with `supabase secrets set` (docs/setup.md). This workflow never prints a secret.
 name: Deploy Supabase
 
@@ -80,7 +80,7 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         # CLI 3.x pushes to the local stack unless --remote is given. --skip-vault only skips syncing Vault secrets
         # *declared in supabase/config.jsonc* (there are none); db push never touches the Vault entries the owner made
-        # by hand (daily_url, cron_secret) either way. Migrations already applied are skipped (history table), so a
+        # by hand (daily_url, hourly_url, cron_secret) either way. Migrations already applied are skipped (history table), so a
         # re-run after a failed function deploy is safe.
         run: supabase db push --remote --skip-vault --yes
       - name: Deploy every function
@@ -89,7 +89,8 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         # Every function is deployed with --no-verify-jwt (docs/decisions.md, "Deploy"):
         #   stripe-webhook  Stripe sends no Supabase JWT; the Stripe signature is the guard.
-        #   daily           pg_net sends no Supabase JWT; the x-cron-secret header is the guard.
+        #   daily, hourly   pg_net sends no Supabase JWT; the x-cron-secret header is the guard.
+        #   health          the uptime checker sends no Supabase JWT; it only reads {ok}, rate limited per IP.
         #   the client-facing functions guard themselves (Turnstile, 256-bit tokens, rate limits) and must work
         #   with both a legacy anon JWT and a new sb_publishable_ key, which is not a JWT.
         # Functions import only from inside supabase/functions (relative paths, npm: and jsr: specifiers), so no

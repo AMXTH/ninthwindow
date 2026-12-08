@@ -1,0 +1,131 @@
+/* The Floor's own pieces, on top of the client's theme (@nw/theme.css): the briefs-owed meter, the needs-you rows,
+   the bottom bar and the order and settings parts. Same tokens, same light; docs/spec/shots/floor.jpg is the look. */
+
+.fl-title { font-size: 32px; line-height: 1.05; overflow-wrap: anywhere; }
+.fl-link { color: var(--ink-2); font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+.fl-link:hover { text-decoration: underline; }
+.fl-back { align-self: flex-start; margin: -8px 0 -6px; color: var(--mute); }
+.fl-ok { font-size: 14px; color: var(--acc-deep); font-weight: 600; }
+.fl-plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.fl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.fl-head h2, .fl-floor h2 { font-size: 22px; }
+.fl-led--red { background: radial-gradient(#ffc9bd, #ff5a3c); box-shadow: 0 0 8px #ff5a3c; }
+
+/* ---------- the top of the Floor: date, title, the gear ---------- */
+.fl-top { display: flex; align-items: flex-start; gap: 12px; padding-top: 4px; }
+.fl-top .nw-sm { font-size: 15px; margin-bottom: 4px; }
+.fl-gear { width: 56px; height: 56px; border-radius: 18px; padding: 0; flex: none; }
+
+/* ---------- briefs owed: the dark card and its meter ---------- */
+.fl-owed { border-radius: 28px; padding: 18px 20px 20px; display: grid; gap: 12px; }
+.fl-owed__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.fl-owed__label { color: #a2a6ad; font-size: 15px; }
+.fl-owed__n { font: 800 44px/1 var(--display); margin-top: 4px; }
+.fl-owed__next { color: #c9ccd2; font-size: 15px; }
+.fl-owed__next a { color: inherit; text-decoration: none; display: inline-block; min-height: 24px; }
+.fl-meter {
+  display: flex; gap: 5px; padding: 9px 10px; border-radius: 14px; background: #0b0c0e;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .7), 0 1px 0 rgba(255, 255, 255, .06);
+}
+.fl-meter i { width: 11px; height: 28px; border-radius: 4px; background: #2a2224; box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5); }
+.fl-meter i.fl-seg--on { background: linear-gradient(#6ff0c0, var(--acc)); box-shadow: 0 0 10px rgba(60, 207, 154, .7); }
+.fl-meter i.fl-seg--amber { background: linear-gradient(#ffe08a, #ffbf2e); box-shadow: 0 0 10px rgba(255, 191, 46, .7); }
+
+/* ---------- on the line ---------- */
+.fl-line { border-radius: 28px; padding: 16px 20px 14px; display: grid; gap: 8px; }
+.fl-line__counts { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; text-align: center; }
+.fl-line__counts div { display: flex; flex-direction: column-reverse; gap: 2px; }
+.fl-line__counts dd { margin: 0; font: 800 30px/1.1 var(--display); }
+.fl-line__counts dt { font-size: 14px; color: var(--mute); }
+.fl-line__fine { text-align: right; }
+
+/* ---------- needs you, and the order list ---------- */
+.fl-needs, .fl-orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.fl-need { display: flex; align-items: center; gap: 8px; border-radius: 24px; padding: 6px 10px 6px 0; }
+.fl-need__open, .fl-orderrow {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; color: inherit; text-decoration: none;
+  padding: 10px 8px 10px 18px; min-height: 56px; border-radius: 24px;
+}
+.fl-need__open:focus-visible, .fl-orderrow:focus-visible, .fl-photo:focus-visible { outline: none; box-shadow: var(--focus); }
+.fl-need__open > svg, .fl-orderrow > svg { color: var(--mute); flex: none; margin-right: 6px; }
+.fl-need--key { flex-direction: column; align-items: stretch; gap: 0; }
+.fl-need__row { display: flex; align-items: center; gap: 8px; }
+.fl-renew { display: grid; gap: 6px; padding: 4px 8px 10px 18px; }
+.fl-renew__error { padding: 0 8px 10px 18px; }
+.fl-need__text { display: grid; gap: 2px; min-width: 0; }
+.fl-need__text b { font-size: 16px; overflow-wrap: anywhere; }
+.fl-orderrow { padding: 14px 16px 14px 18px; }
+.fl-due { font-size: 13px; font-weight: 600; color: #8a6200; }
+
+/* ---------- orders: the stage filter ---------- */
+.fl-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+.fl-filter .nw-key { border-radius: 99px; padding: 0 16px; }
+
+/* ---------- the bottom bar: Floor and Orders ---------- */
+.fl-bar {
+  /* stays at the foot of the screen while the page scrolls under it; on a short page it sits at the bottom */
+  position: sticky; z-index: 30; bottom: max(12px, env(safe-area-inset-bottom)); margin-top: auto;
+  display: flex; justify-content: space-around; gap: 8px; padding: 6px 10px; border-radius: 28px;
+  background: var(--card); box-shadow: 0 1px 1px rgba(20, 21, 24, .05), 0 18px 34px -16px rgba(20, 21, 24, .35);
+}
+.fl-bar__tab {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; border-radius: 22px;
+  color: var(--mute); text-decoration: none; font-weight: 700; font-size: 14px;
+}
+.fl-bar__tab[aria-current='page'] { color: var(--ink); background: #f1f2f4; box-shadow: inset 0 1px 3px rgba(20, 21, 24, .1); }
+.fl-bar__tab:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* ---------- an order ---------- */
+.fl-order h2 { font-size: 20px; margin-top: 6px; }
+.fl-order .nw-card h2, .fl-settings .nw-card h2 { margin-top: 0; }
+.fl-pay p { font-weight: 600; }
+.fl-ask { display: grid; gap: 4px; }
+.fl-ask h3 { font-size: 16px; }
+.fl-ask__note { font-size: 14px; color: #8a6200; }
+.fl-photos { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.fl-photo {
+  display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; border-radius: 16px; overflow: hidden; cursor: zoom-in;
+  background: #e6e8ec; box-shadow: var(--lift-card);
+}
+.fl-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fl-full { width: 100%; max-height: 70dvh; object-fit: contain; border-radius: 16px; background: #e6e8ec; }
+.fl-reflinks a { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.fl-keys { display: flex; flex-wrap: wrap; gap: 10px; }
+.fl-keys .nw-key { flex: 1 1 140px; }
+.fl-brief, .fl-set, .fl-sent, .fl-contact, .fl-close, .fl-timeline { display: grid; gap: 10px; }
+.fl-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fl-brief__pane { display: grid; gap: 8px; }
+textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.fl-preview { display: grid; gap: 8px; padding: 14px; border-radius: 16px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
+.fl-file { font: inherit; max-width: 100%; min-height: 44px; }
+.fl-confirm { display: grid; gap: 10px; padding: 12px 14px; border-radius: 16px; background: #fff4d6; color: #4a3500; }
+.fl-confirm .nw-pill { padding: 0 16px; }
+.fl-contact__ways { display: grid; gap: 8px; }
+.fl-contact__ways .nw-key { text-decoration: none; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; }
+.fl-close .nw-hold { width: 100%; }
+.fl-timeline li { font-size: 14px; }
+.fl-sent li { font-size: 14px; }
+
+/* ---------- settings ---------- */
+.fl-alerts li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 140px) auto; gap: 8px; align-items: center; }
+.fl-alerts__kind { font-weight: 600; }
+.fl-select { width: 100%; padding: 10px 12px; min-height: 44px; }
+.fl-date { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fl-form { display: grid; gap: 6px; }
+.fl-form .nw-row { margin-top: 6px; }
+.fl-hours { width: 110px; flex: none; }
+.fl-switch {
+  appearance: none; border: 0; cursor: pointer; flex: none; position: relative; width: 60px; height: 36px; border-radius: 99px;
+  background: #d6d9de; box-shadow: inset 0 2px 4px rgba(20, 21, 24, .18); transition: background-color .2s;
+  /* a 44 px target around a 36 px track */
+  outline-offset: 4px; margin: 4px 0;
+}
+.fl-switch span {
+  position: absolute; top: 3px; left: 3px; width: 30px; height: 30px; border-radius: 50%;
+  background: radial-gradient(130% 120% at 30% 15%, #fff, #eceef1); box-shadow: var(--lift-key); transition: transform .2s;
+}
+.fl-switch[aria-checked='true'] { background: var(--acc); }
+.fl-switch[aria-checked='true'] span { transform: translateX(24px); }
+.fl-switch:focus-visible { outline: none; box-shadow: inset 0 2px 4px rgba(20, 21, 24, .18), var(--focus); }
+.fl-switch:disabled { opacity: .6; }
+.fl-switch::after { content: ''; position: absolute; inset: -4px; }

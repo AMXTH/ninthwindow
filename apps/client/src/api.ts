@@ -182,10 +182,12 @@ export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
 /** Today's prices from the `prices` function: exactly what checkout will charge (cents; hold = total − fee). */
 export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number };
-export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }> };
+export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }>;
+  /** The owner has order-update texts switched on: Plan then offers the opt-in. */
+  smsEnabled?: boolean };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
-  | 'fee_paid' | 'hold_pending' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
+  | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
 export type OrderView = {
   number: number;
   firstName: string;
@@ -200,11 +202,21 @@ export type OrderView = {
   summary: SummaryCard[];
   /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
   confirmable?: boolean;
+  /** The current brief: its text (null for an uploaded PDF) and a 10-minute signed link to the PDF. */
+  brief?: { markdown: string | null; pdfUrl: string };
+  /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
+  /** Brief changes used, of briefChangesMax. Missing on an older server. */
+  briefChanges?: number;
+  briefChangesMax?: number;
   /** The links the client added (https only). Missing on an older server: treated as none. */
   refLinks?: { url: string; note: string }[];
   /** How many photos the client added. */
   photos?: number;
+  /** The hold ran out and the one second chance is open until then (ISO): Confirm your card places a new hold. */
+  secondChanceUntil?: string | null;
+  /** The order closed as brief-only (the hold ran out and was not confirmed again): the client keeps the brief. */
+  closedBriefOnly?: boolean;
 };
 export type OrderAction = { stage: Stage; paymentState: PaymentState | null };
 
@@ -256,7 +268,7 @@ export const api = {
     guarded<SummaryResult>('summarize', { resumeToken, mode, ...(key === undefined ? {} : { key }) }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   /** `quote` is what the client was shown for this plan (from `prices`): checkout answers 409 price_changed, and
    * makes no payment page, when today's price differs. */
-  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote }) => guarded<{ url: string }>('checkout', c),
+  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote; phone?: string; smsConsent?: boolean }) => guarded<{ url: string }>('checkout', c),
   /** Public and rate-limited: no Turnstile. */
   prices: () => call<Prices>('prices', {}),
   /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:

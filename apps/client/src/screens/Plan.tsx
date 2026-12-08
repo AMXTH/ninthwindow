@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { PlanId } from '@ninthwindow/shared';
+import { normaliseUsPhone, SMS_CONSENT_V1, type PlanId } from '@ninthwindow/shared';
 import { api, ApiError, type Prices } from '../api.ts';
 import { go } from '../router.ts';
 import { useFlow } from '../state.ts';
@@ -16,6 +16,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_NAME = 60;
 /** The brief promise (settings.briefHours). */
 const BRIEF_HOURS = 72;
+
+/** Focus a field after the pointer press that triggered the check: the pressed button takes focus after pointerdown. */
+const focusLater = (ref: { current: HTMLInputElement | null }) => { setTimeout(() => ref.current?.focus(), 0); };
 
 /** Whole dollars without cents ($15), otherwise with them ($15.50). */
 export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
@@ -51,11 +54,16 @@ export function Plan() {
   const [email, setEmail] = useState(() => useFlow.getState().email);
   const [nameErr, setNameErr] = useState<string | null>(null);
   const [emailErr, setEmailErr] = useState<string | null>(null);
+  const [texts, setTexts] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [phoneErr, setPhoneErr] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
-  const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId() };
+  const phoneRef = useRef<HTMLInputElement>(null);
+  const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId(), texts: useId(), phone: useId(),
+    phoneErr: useId(), consent: useId() };
 
   const fetchPrices = useCallback(() => {
     let live = true;
@@ -68,6 +76,7 @@ export function Plan() {
   const setPlan = (p: PlanId) => useFlow.getState().setPlan(p);
   const prices = load.state === 'ok' ? load.prices : null;
   const q = prices?.plans[plan];
+  const smsOn = prices?.smsEnabled === true;
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -76,11 +85,16 @@ export function Plan() {
     const addr = email.trim();
     const nErr = first ? null : 'Add your first name.';
     const eErr = EMAIL.test(addr) && addr.length <= 254 ? null : 'Check the email address.';
+    const wantsText = smsOn && texts;
+    const e164 = wantsText ? normaliseUsPhone(phone) : null;
+    const pErr = wantsText && !e164 ? 'Check the mobile number.' : null;
     setNameErr(nErr);
     setEmailErr(eErr);
+    setPhoneErr(pErr);
     setProblem(null);
-    if (nErr) return nameRef.current?.focus();
-    if (eErr) return emailRef.current?.focus();
+    if (nErr) return focusLater(nameRef);
+    if (eErr) return focusLater(emailRef);
+    if (pErr) return focusLater(phoneRef);
     const f = useFlow.getState();
     f.setFirstName(first);
     f.setEmail(addr);
@@ -94,12 +108,14 @@ export function Plan() {
       if (!token) return setProblem(checkoutProblem(saved.ok ? new ApiError(0, 'network') : saved.error, false));
       const shown = prices.plans[plan];
       const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first,
-        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents } });
+        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents },
+        ...(e164 ? { phone: e164, smsConsent: true } : {}) });
       location.assign(url);
     } catch (x) {
       const err = x instanceof ApiError ? x : new ApiError(0, 'network');
-      if (err.code === 'bad_email') { setEmailErr('Check the email address.'); emailRef.current?.focus(); return; }
-      if (err.code === 'bad_name') { setNameErr('Add your first name.'); nameRef.current?.focus(); return; }
+      if (err.code === 'bad_email') { setEmailErr('Check the email address.'); focusLater(emailRef); return; }
+      if (err.code === 'bad_phone') { setPhoneErr('Check the mobile number.'); focusLater(phoneRef); return; }
+      if (err.code === 'bad_name') { setNameErr('Add your first name.'); focusLater(nameRef); return; }
       // show today's prices; the client must look and press Continue again
       if (err.code === 'price_changed') fetchPrices();
       setProblem(checkoutProblem(err, useFlow.getState().uploads.length > 0));
@@ -175,6 +191,27 @@ export function Plan() {
             aria-invalid={!!emailErr || undefined} aria-describedby={emailErr ? ids.emailErr : undefined} />
           {emailErr && <p id={ids.emailErr} className="nw-error">{emailErr}</p>}
           <p className="nw-sm">Your order link comes to this address.</p>
+          {smsOn && (
+            <>
+              <label className="nw-check" htmlFor={ids.texts}>
+                <input id={ids.texts} type="checkbox" checked={texts}
+                  onChange={(e) => { setTexts(e.target.checked); setPhoneErr(null); }} />
+                <span>Text me order updates (optional)</span>
+              </label>
+              {texts && (
+                <>
+                  <label className="nw-label" htmlFor={ids.phone}>Mobile number (US)</label>
+                  <input ref={phoneRef} id={ids.phone} className="nw-field" type="tel" inputMode="tel" autoComplete="tel"
+                    value={phone} maxLength={24}
+                    onChange={(e) => { setPhone(e.target.value); setPhoneErr(null); }}
+                    aria-invalid={!!phoneErr || undefined}
+                    aria-describedby={phoneErr ? `${ids.phoneErr} ${ids.consent}` : ids.consent} />
+                  {phoneErr && <p id={ids.phoneErr} className="nw-error">{phoneErr}</p>}
+                  <p id={ids.consent} className="nw-sm">{SMS_CONSENT_V1}</p>
+                </>
+              )}
+            </>
+          )}
           <button type="submit" hidden tabIndex={-1} />
         </form>
       </Card>

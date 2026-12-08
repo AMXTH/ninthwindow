@@ -15,6 +15,10 @@ export interface DraftRow {
   created_at?: string; // ISO (database default)
   /** Set when the day-5 reminder is claimed (daily job); null again if the send failed. */
   reminded_at?: string | null;
+  /** Set with the consent when the client opts in to order-update texts at checkout (0015); cleared when they do not. */
+  phone?: string | null;
+  sms_consent_at?: string | null; // ISO
+  sms_consent_version?: string | null;
 }
 
 export interface OrderRow {
@@ -46,7 +50,25 @@ export interface OrderRow {
   brief_path?: string | null;
   approved_at?: string | null; // ISO
   created_at?: string; // ISO (database default)
+  /** Order-update texts (0015): E.164 phone and the consent, copied from the draft; set once the client has replied STOP. */
+  phone?: string | null;
+  sms_consent_at?: string | null; // ISO
+  sms_consent_version?: string | null;
+  sms_opted_out_at?: string | null; // ISO
+  /** Briefs (0016): the current version (0 before the first brief) and the client's changes used (0..3). */
+  brief_version?: number;
+  brief_changes?: number;
+  /** The second chance (0018): the end of the 3-day window to confirm the card again (null until it opens), and
+   * whether the client started the one new hold. */
+  second_chance_until?: string | null; // ISO
+  second_chance_used?: boolean;
 }
+
+/** One version of an order's brief (0016). markdown is null for an uploaded PDF. */
+export interface BriefRow { id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string }
+/** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
+export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
+export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -126,7 +148,7 @@ export interface Db {
   /** Guarded transition + order_events row in one transaction. False (nothing written) when the state is not in `from`. */
   setPaymentState(
     orderId: string, from: string[], to: string, kind: string, detail: Record<string, unknown>,
-    patch?: { holdIntent?: string | null; holdExpiresAt?: string | null },
+    patch?: { holdIntent?: string | null; holdExpiresAt?: string | null; paymentMethod?: string | null },
   ): Promise<boolean>;
   /**
    * order-approve step 1 (SQL claim_approve, row lock): while stage='brief' and payment_state='held' with an unexpired
@@ -147,8 +169,48 @@ export interface Db {
    * (release_retry event). Null when nothing was claimed.
    */
   claimDecline(orderId: string): Promise<DeclineClaim | null>;
+  /**
+   * SQL close_for_client (0017, row lock): the owner closes an order for the client. The claim_decline claim with event
+   * order_closed_by_owner, from stage 'brief' only. Null when nothing was claimed.
+   */
+  closeForClient(orderId: string): Promise<DeclineClaim | null>;
+  /** SQL open_second_chance (0018, row lock): stage brief + hold_expired and the window never opened -> until = now() + 3
+   * days, hold_lapsed_notified event. Returns until (ISO), or null when nothing opened. */
+  openSecondChance(orderId: string): Promise<string | null>;
+  /** SQL start_second_chance_hold (0018): inside the window, unused, hold_expired -> used, hold_intent = intent,
+   * hold_failed, second_chance_hold event. False when refused. */
+  startSecondChanceHold(orderId: string, intent: string): Promise<boolean>;
+  /** SQL close_brief_only (0018): stage brief, window passed, hold_expired | hold_failed -> declined (hold_failed ->
+   * released), brief_only event. False when refused. */
+  closeBriefOnly(orderId: string): Promise<boolean>;
+  /** SQL lapsed_second_chances (0018): the orders close_brief_only would close now. */
+  lapsedSecondChances(): Promise<LapsedChance[]>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
+  /** Writes a new PDF to the private `briefs` bucket (no upsert: every send attempt has its own path). */
+  uploadBriefPdf(path: string, pdf: Uint8Array): Promise<void>;
+  /** Deletes one object from the `briefs` bucket; an object that is already gone is fine. */
+  deleteBriefObject(path: string): Promise<void>;
+  /** Objects in the `briefs` bucket (paths `<orderId>/<file>`, at most 2000 scanned) with their creation time (ISO). */
+  listBriefObjects(): Promise<{ path: string; created: string }[]>;
+  /** True when a `briefs` row (a sent version) or an order's `brief_path` points at this path. */
+  briefPathReferenced(path: string): Promise<boolean>;
+  /** Orders closed brief-only by the hourly job in the last 3 days whose brief_only_closed email is not marked sent. */
+  unsentClosedEmails(): Promise<string[]>;
+  /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
+  sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
+  /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
+  createUploadUrl(path: string): Promise<string>;
+  /** Orders newest first (optionally one stage), at most `limit`. */
+  listOrders(o: { stage?: string; limit: number }): Promise<OrderRow[]>;
+  /** SQL order_stage_counts (0017): orders per stage (stages with none are absent). */
+  stageCounts(): Promise<Record<string, number>>;
+  /** The order's events, oldest first. */
+  listOrderEvents(orderId: string): Promise<{ kind: string; at: string; detail: Record<string, unknown> }[]>;
+  /** Alerts not yet dismissed. */
+  listOpenAlerts(): Promise<OwnerAlertRow[]>;
+  /** Every version of the order's brief, oldest first. */
+  listBriefs(orderId: string): Promise<BriefRow[]>;
   setOrderUploads(orderId: string, uploads: { path: string }[]): Promise<void>;
   /** Claims an email_* send for an order: true only for the first caller (unique partial index), or for a
    * taker-over of a claim still unsent after 10 minutes. */
@@ -177,6 +239,10 @@ export interface Db {
   expiredDrafts(): Promise<string[]>;
   /** Removes every object under `drafts/<id>/` in the `uploads` bucket; returns how many were removed (0 if none). */
   removeDraftObjects(draftId: string): Promise<number>;
+  /** Every folder under `drafts/` in the `uploads` bucket (at most 1000) with the newest object's time (ISO); a folder with no objects is left out. */
+  listDraftFolders(): Promise<{ draftId: string; newest: string }[]>;
+  /** True while the draft has a row, or an order was made from it (its photos may still be on their way to the order). */
+  draftExists(draftId: string): Promise<boolean>;
   /** Deletes the draft row if it is (still) deletable under the expiredDrafts rule. */
   deleteExpiredDraft(draftId: string): Promise<boolean>;
   /** Writes hold_expiring for held orders (stage submitted/brief) whose hold ends within 24 h, at most once per order per
@@ -193,15 +259,80 @@ export interface Db {
    * stuck_order_email (order_received unsent over an hour, for 7 days) at most once per order, kind and UTC day.
    * Returns what it wrote: order numbers and reasons only. */
   flagStuckOrders(): Promise<StuckOrder[]>;
+  /** SQL add_owner_alert (0013): the new alert's id, or null when the dedupe key already exists. */
+  addOwnerAlert(a: { orderId: string | null; kind: AlertKind; dedupeKey: string; priority: -1 | 0 | 1 | 2; title: string }): Promise<number | null>;
+  markAlertSent(id: number): Promise<void>;
+  noteAlertAttempt(id: number): Promise<void>;
+  /** Unsent alerts with fewer than 5 attempts, made within 2 days. */
+  unsentAlerts(): Promise<OwnerAlertRow[]>;
+  /** Dismisses the order's open alerts of these kinds; returns how many. */
+  dismissAlerts(orderId: string, kinds: AlertKind[]): Promise<number>;
+  /** False when the alert is unknown or already dismissed. */
+  dismissAlert(id: number): Promise<boolean>;
+  /** SQL briefs_due_soon (0014): paid orders at stage 'submitted' whose brief is due within `hours` (or is late). */
+  briefsDueSoon(hours: number): Promise<DueBrief[]>;
+  /** SQL holds_ending_soon (0014, `final` from 0020): held orders (stage submitted/brief) whose hold ends within 24 h. */
+  holdsEndingSoon(): Promise<EndingHold[]>;
+  /**
+   * SQL alertable_events (0014, 0020): the owner-facing order events of the last 2 days, with the order's number and
+   * plan. A daily stuck event (stuck_fee_paid, stuck_order_email, stuck_hold_orphaned) is listed only while it is its
+   * order's newest of that kind, not yet repeated, and the owner has not tapped Done on an alert for that order and
+   * kind; `repeatOf` is then the order's open alert for that kind, when there is one (re-send it, add no row).
+   */
+  alertableEvents(): Promise<AlertableEvent[]>;
+  /**
+   * SQL repeat_owner_alert (0020): the daily repeat of an open stuck alert for a new stuck event. Marks it unsent
+   * (attempts back to 0) and records owner_alert_repeated { alert, event }. Null when the alert is dismissed or unknown,
+   * or this event was already repeated.
+   */
+  repeatOwnerAlert(alertId: number, eventId: number): Promise<OwnerAlertRow | null>;
+  /** SQL mark_sms_opted_out (0015): the client replied STOP. True the first time; false when already recorded or unknown. */
+  markSmsOptedOut(orderId: string): Promise<boolean>;
+  getOwnerSettings(): Promise<OwnerSettings>;
+  updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
 
-export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' };
+export interface LapsedChance { id: string; number: number; plan: string | null; holdIntent: string | null }
+
+export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' | 'hold_orphaned' };
+
+export interface DueBrief { id: string; number: number; plan: string | null }
+/** `final`: the client has used all 3 brief changes (spec §12), so only their approval is missing. */
+export interface EndingHold { id: string; number: number; plan: string | null; holdExpiresAt: string; final: boolean }
+/** orderId, number and plan are null for an event with no order (checkout_rejected). */
+export interface AlertableEvent {
+  eventId: number; orderId: string | null; number: number | null; plan: string | null; kind: string;
+  /** The order's open alert raised from an earlier stuck event of the same kind: re-send it instead of adding one. */
+  repeatOf: number | null;
+}
+
+export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'test';
+export interface OwnerAlertRow {
+  id: number;
+  order_id: string | null;
+  kind: AlertKind;
+  dedupe_key: string;
+  priority: -1 | 0 | 1 | 2;
+  title: string;
+  created_at: string; // ISO
+  sent_at: string | null;
+  send_attempts: number;
+  dismissed_at: string | null;
+}
+export interface KeyDate { key: string; label: string; expires: string; doc: string }
+export interface OwnerSettings {
+  smsEnabled: boolean;
+  keyDates: KeyDate[];
+  alertSounds: Partial<Record<AlertKind, string>>;
+  briefHours: number;
+}
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
-  + 'brief_path,approved_at,created_at';
+  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes,'
+  + 'second_chance_until,second_chance_used';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -215,8 +346,9 @@ export interface Deps {
   env: (k: string) => string | undefined;
 }
 
-export function createDb(url: string, serviceRoleKey: string): Db {
-  const sb = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+/** `fetchFn` is for tests only (the real functions use the global fetch). */
+export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof fetch): Db {
+  const sb = createClient(url, serviceRoleKey, { auth: { persistSession: false }, ...(fetchFn ? { global: { fetch: fetchFn } } : {}) });
   return {
     async hitRate(key, windowStart) {
       return must(await sb.rpc('hit_rate', { p_key: key, p_window: windowStart.toISOString() })) as number;
@@ -286,6 +418,7 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       return must(await sb.rpc('set_payment_state', {
         p_order: orderId, p_from: from, p_to: to, p_kind: kind, p_detail: detail,
         p_hold_intent: patch.holdIntent ?? null, p_hold_expires_at: patch.holdExpiresAt ?? null,
+        p_payment_method: patch.paymentMethod ?? null,
       })) as boolean;
     },
     async claimApprove(orderId) {
@@ -303,9 +436,103 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       const r = rows?.[0];
       return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
     },
+    async closeForClient(orderId) {
+      const rows = must(await sb.rpc('close_for_client', { p_order: orderId })) as
+        { new_state: string; intent: string | null; attempt: number }[];
+      const r = rows?.[0];
+      return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
+    },
+    async openSecondChance(orderId) {
+      return (must(await sb.rpc('open_second_chance', { p_order: orderId })) as string | null) ?? null;
+    },
+    async startSecondChanceHold(orderId, intent) {
+      return must(await sb.rpc('start_second_chance_hold', { p_order: orderId, p_intent: intent })) === true;
+    },
+    async closeBriefOnly(orderId) {
+      return must(await sb.rpc('close_brief_only', { p_order: orderId })) === true;
+    },
+    async lapsedSecondChances() {
+      const rows = (must(await sb.rpc('lapsed_second_chances')) as
+        { id: string; number: number; plan: string | null; hold_intent: string | null }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdIntent: r.hold_intent }));
+    },
+    async createUploadUrl(path) {
+      const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
+      return must(r)!.signedUrl;
+    },
+    async listOrders(o) {
+      let q = sb.from('orders').select(ORDER_COLS);
+      if (o.stage) q = q.eq('stage', o.stage);
+      return (must(await q.order('created_at', { ascending: false }).limit(o.limit)) as OrderRow[] | null) ?? [];
+    },
+    async stageCounts() {
+      const rows = (must(await sb.rpc('order_stage_counts')) as { stage: string; n: number }[] | null) ?? [];
+      return Object.fromEntries(rows.map((r) => [r.stage, r.n]));
+    },
+    async listOrderEvents(orderId) {
+      const rows = (must(await sb.from('order_events').select('kind,at,detail').eq('order_id', orderId).order('id')) as
+        { kind: string; at: string; detail: Record<string, unknown> | null }[] | null) ?? [];
+      return rows.map((r) => ({ kind: r.kind, at: r.at, detail: r.detail ?? {} }));
+    },
+    async listOpenAlerts() {
+      return (must(await sb.from('owner_alerts')
+        .select('id,order_id,kind,dedupe_key,priority,title,created_at,sent_at,send_attempts,dismissed_at')
+        .is('dismissed_at', null)) as OwnerAlertRow[] | null) ?? [];
+    },
     async createBriefUrl(path) {
       const r = await sb.storage.from('briefs').createSignedUrl(path, 600);
       return must(r)!.signedUrl;
+    },
+    async uploadBriefPdf(path, pdf) {
+      const r = await sb.storage.from('briefs').upload(path, pdf, { contentType: 'application/pdf', upsert: false });
+      if (r.error) throw new Error('storage_error');
+    },
+    async deleteBriefObject(path) {
+      const r = await sb.storage.from('briefs').remove([path]);
+      if (r.error) throw new Error('storage_error');
+    },
+    async listBriefObjects() {
+      const bucket = sb.storage.from('briefs');
+      const top = await bucket.list('', { limit: 1000 });
+      if (top.error) throw new Error('storage_error');
+      const out: { path: string; created: string }[] = [];
+      for (const dir of (top.data ?? []).filter((f) => f.id === null)) {
+        if (out.length >= 2000) break;
+        const r = await bucket.list(dir.name, { limit: 100 });
+        if (r.error) throw new Error('storage_error');
+        for (const f of (r.data ?? []).filter((x) => x.id !== null)) {
+          out.push({ path: `${dir.name}/${f.name}`, created: f.created_at ?? new Date().toISOString() });
+        }
+      }
+      return out;
+    },
+    async briefPathReferenced(path) {
+      const r = must(await sb.from('briefs').select('id').eq('pdf_path', path).limit(1)) as { id: number }[] | null;
+      if ((r?.length ?? 0) > 0) return true;
+      const o = must(await sb.from('orders').select('id').eq('brief_path', path).limit(1)) as { id: string }[] | null;
+      return (o?.length ?? 0) > 0;
+    },
+    async unsentClosedEmails() {
+      const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      const closed = (must(await sb.from('order_events').select('order_id').eq('kind', 'brief_only').eq('detail->>via', 'hourly')
+        .gte('at', since).limit(100)) as { order_id: string }[] | null) ?? [];
+      const ids = [...new Set(closed.map((r) => r.order_id))];
+      if (ids.length === 0) return [];
+      const mails = (must(await sb.from('order_events').select('order_id,detail').eq('kind', 'email_brief_only_closed').in('order_id', ids)) as
+        { order_id: string; detail: { sent_at?: unknown } | null }[] | null) ?? [];
+      const sent = new Set(mails.filter((m) => !!m.detail?.sent_at).map((m) => m.order_id));
+      return ids.filter((id) => !sent.has(id));
+    },
+    async sendBrief(b) {
+      const rows = must(await sb.rpc('send_brief', {
+        p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
+      })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
+      if (!rows?.[0]?.outcome) throw new Error('db_error');
+      return rows[0];
+    },
+    async listBriefs(orderId) {
+      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at').eq('order_id', orderId)
+        .order('version')) as BriefRow[] | null) ?? [];
     },
     async setOrderUploads(orderId, uploads) {
       must(await sb.from('orders').update({ uploads }).eq('id', orderId));
@@ -371,6 +598,25 @@ export function createDb(url: string, serviceRoleKey: string): Db {
       if (d.error) throw new Error('storage_error');
       return (d.data ?? []).length;
     },
+    async listDraftFolders() {
+      const bucket = sb.storage.from('uploads');
+      const top = await bucket.list('drafts', { limit: 1000 });
+      if (top.error) throw new Error('storage_error');
+      const out: { draftId: string; newest: string }[] = [];
+      for (const dir of (top.data ?? []).filter((f) => f.id === null)) {
+        const r = await bucket.list(`drafts/${dir.name}`, { limit: 100 });
+        if (r.error) throw new Error('storage_error');
+        const times = (r.data ?? []).filter((f) => f.id !== null).map((f) => f.created_at ?? f.updated_at ?? '').filter(Boolean);
+        if (times.length) out.push({ draftId: dir.name, newest: times.sort().at(-1)! });
+      }
+      return out;
+    },
+    async draftExists(draftId) {
+      const d = must(await sb.from('drafts').select('id').eq('id', draftId).limit(1)) as { id: string }[] | null;
+      if ((d?.length ?? 0) > 0) return true;
+      const o = must(await sb.from('orders').select('id').eq('draft_id', draftId).limit(1)) as { id: string }[] | null;
+      return (o?.length ?? 0) > 0;
+    },
     async deleteExpiredDraft(draftId) {
       return must(await sb.rpc('delete_expired_draft', { p_draft: draftId })) as boolean;
     },
@@ -389,6 +635,60 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     },
     async flagStuckOrders() {
       return (must(await sb.rpc('flag_stuck_orders')) as StuckOrder[] | null) ?? [];
+    },
+    async addOwnerAlert(a) {
+      return must(await sb.rpc('add_owner_alert', {
+        p_order: a.orderId, p_kind: a.kind, p_dedupe: a.dedupeKey, p_priority: a.priority, p_title: a.title,
+      })) as number | null;
+    },
+    async markAlertSent(id) {
+      must(await sb.rpc('mark_alert_sent', { p_id: id }));
+    },
+    async noteAlertAttempt(id) {
+      must(await sb.rpc('note_alert_attempt', { p_id: id }));
+    },
+    async unsentAlerts() {
+      return (must(await sb.rpc('unsent_alerts')) as OwnerAlertRow[] | null) ?? [];
+    },
+    async dismissAlerts(orderId, kinds) {
+      return must(await sb.rpc('dismiss_alerts', { p_order: orderId, p_kinds: kinds })) as number;
+    },
+    async dismissAlert(id) {
+      return must(await sb.rpc('dismiss_alert', { p_id: id })) as boolean;
+    },
+    async briefsDueSoon(hours) {
+      return (must(await sb.rpc('briefs_due_soon', { p_hours: hours })) as DueBrief[] | null) ?? [];
+    },
+    async holdsEndingSoon() {
+      const rows = (must(await sb.rpc('holds_ending_soon')) as
+        { id: string; number: number; plan: string | null; hold_expires_at: string; final: boolean }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdExpiresAt: r.hold_expires_at, final: r.final }));
+    },
+    async alertableEvents() {
+      const rows = (must(await sb.rpc('alertable_events', { p_since: new Date(Date.now() - 2 * 86_400_000).toISOString() })) as
+        { event_id: number; order_id: string | null; number: number | null; plan: string | null; kind: string; repeat_of: number | null }[] | null) ?? [];
+      return rows.map((r) => ({ eventId: r.event_id, orderId: r.order_id, number: r.number, plan: r.plan, kind: r.kind, repeatOf: r.repeat_of ?? null }));
+    },
+    async repeatOwnerAlert(alertId, eventId) {
+      const rows = (must(await sb.rpc('repeat_owner_alert', { p_alert: alertId, p_event: eventId })) as OwnerAlertRow[] | null) ?? [];
+      return rows[0] ?? null;
+    },
+    async markSmsOptedOut(orderId) {
+      return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
+    },
+    async getOwnerSettings() {
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours').eq('id', 1).single()) as
+        { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number };
+      return { smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours };
+    },
+    async updateOwnerSettings(p) {
+      const row: Record<string, unknown> = {};
+      if (p.smsEnabled !== undefined) row.sms_enabled = p.smsEnabled;
+      if (p.keyDates !== undefined) row.key_dates = p.keyDates;
+      if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
+      if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
+      if (Object.keys(row).length === 0) return;
+      must(await sb.from('settings').update(row).eq('id', 1));
     },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
@@ -413,6 +713,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
   settings: { prices: unknown; paid_orders_count: number; founding_limit: number };
   objects: Set<string>;
+  ownerAlerts: OwnerAlertRow[];
+  ownerSettings: OwnerSettings;
+  briefs: (BriefRow & { order_id: string })[];
+  /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
+  briefObjects: Map<string, Uint8Array>;
+  /** Creation times (ISO) for tests: a path missing here counts as created now. */
+  objectTimes: Map<string, string>;
+  briefObjectTimes: Map<string, string>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -422,6 +730,21 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = { prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20 };
   const objects = new Set<string>();
+  const ownerAlerts: OwnerAlertRow[] = [];
+  const ownerSettings: OwnerSettings = {
+    smsEnabled: false,
+    keyDates: [
+      { key: 'supabase_token', label: 'Supabase access token', expires: '2027-03-07', doc: 'setup.md §3.6 and §8d' },
+      { key: 'anthropic_key', label: 'Anthropic API key', expires: '2027-12-07', doc: 'setup.md §7 and §8b' },
+    ],
+    alertSounds: {},
+    briefHours: 72,
+  };
+  let alertSeq = 0;
+  const briefs: (BriefRow & { order_id: string })[] = [];
+  const briefObjects = new Map<string, Uint8Array>();
+  const objectTimes = new Map<string, string>();
+  const briefObjectTimes = new Map<string, string>();
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
@@ -432,7 +755,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -517,7 +840,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         first_name: o.firstName, plan: o.plan, tier: o.tier, fee_cents: o.fee, total_cents: o.total, hold_cents: o.hold, stage: 'submitted',
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [], answers: d.answers ?? {},
-        created_at: now().toISOString(),
+        created_at: now().toISOString(), phone: d.phone ?? null, sms_consent_at: d.sms_consent_at ?? null,
+        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null,
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;
@@ -540,6 +864,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       o.payment_state = to;
       if (patch.holdIntent) o.hold_intent = patch.holdIntent;
       if (patch.holdExpiresAt) o.hold_expires_at = patch.holdExpiresAt;
+      if (patch.paymentMethod) o.stripe_payment_method = patch.paymentMethod;
       return Promise.resolve(true);
     },
     // Mirror claim_approve / complete_approve / claim_decline (pgTAP tests the real ones, incl. the 5-minute takeover
@@ -584,7 +909,117 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'order_declined', { from, to });
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
+    // Mirrors SQL close_for_client (pgTAP tests the real one).
+    closeForClient(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve(null);
+      if (o.stage === 'declined' && o.payment_state === 'releasing' && o.hold_intent) {
+        ev(orderId, 'release_retry', {});
+        return Promise.resolve({ newState: 'releasing', intent: o.hold_intent, attempt: orderEvents.length });
+      }
+      if (o.stage !== 'brief' || ['capturing', 'releasing', 'captured'].includes(o.payment_state ?? '')) {
+        return Promise.resolve(null);
+      }
+      const from = o.payment_state;
+      const to = o.hold_intent && ['fee_paid', 'hold_pending', 'held', 'hold_failed'].includes(from ?? '') ? 'releasing'
+        : from === 'hold_expired' ? 'hold_expired' : 'released';
+      const fromStage = o.stage;
+      Object.assign(o, { stage: 'declined', payment_state: to });
+      ev(orderId, 'order_closed_by_owner', { from_stage: fromStage, from, to });
+      if (from === 'hold_expired' || (from === 'hold_failed' && o.second_chance_used)) ev(orderId, 'brief_only', { via: 'owner', from, to });
+      return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
+    },
+    // Mirror the 0018 second-chance functions (pgTAP tests the real ones).
+    openSecondChance(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || o.payment_state !== 'hold_expired' || o.second_chance_until) return Promise.resolve(null);
+      const until = new Date(now().getTime() + 3 * DAY).toISOString();
+      o.second_chance_until = until;
+      ev(orderId, 'hold_lapsed_notified', { until });
+      return Promise.resolve(until);
+    },
+    startSecondChanceHold(orderId, intent) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!intent || !o || o.stage !== 'brief' || o.payment_state !== 'hold_expired' || o.second_chance_used
+        || !o.second_chance_until || now() >= new Date(o.second_chance_until)) return Promise.resolve(false);
+      Object.assign(o, { second_chance_used: true, hold_intent: intent, payment_state: 'hold_failed' });
+      ev(orderId, 'second_chance_hold', { intent, from: 'hold_expired', to: 'hold_failed' });
+      return Promise.resolve(true);
+    },
+    closeBriefOnly(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || !o.second_chance_until || new Date(o.second_chance_until) >= now()
+        || !['hold_expired', 'hold_failed'].includes(o.payment_state ?? '')) return Promise.resolve(false);
+      const from = o.payment_state;
+      const to = from === 'hold_failed' ? 'released' : from;
+      Object.assign(o, { stage: 'declined', payment_state: to });
+      ev(orderId, 'brief_only', { via: 'hourly', from, to });
+      return Promise.resolve(true);
+    },
+    lapsedSecondChances: () => Promise.resolve(orders
+      .filter((o) => o.stage === 'brief' && !!o.second_chance_until && new Date(o.second_chance_until) < now()
+        && ['hold_expired', 'hold_failed'].includes(o.payment_state ?? ''))
+      .sort((a, b) => a.number - b.number)
+      .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
+    createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
+    listOrders: (o) => Promise.resolve(orders.filter((x) => !o.stage || x.stage === o.stage)
+      .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.number - a.number).slice(0, o.limit)
+      .map((x) => structuredClone(x))),
+    stageCounts() {
+      const out: Record<string, number> = {};
+      for (const o of orders) out[o.stage] = (out[o.stage] ?? 0) + 1;
+      return Promise.resolve(out);
+    },
+    listOrderEvents: (orderId) => Promise.resolve(orderEvents.filter((e) => e.order_id === orderId)
+      .map((e) => ({ kind: e.kind, at: e.at ?? now().toISOString(), detail: structuredClone(e.detail) }))),
+    listOpenAlerts: () => Promise.resolve(ownerAlerts.filter((r) => !r.dismissed_at).map((r) => ({ ...r }))),
     createBriefUrl: (path) => Promise.resolve(`https://signed.test/briefs/${path}?expiresIn=600`),
+    uploadBriefPdf(path, pdf) {
+      if (briefObjects.has(path)) return Promise.reject(new Error('storage_error')); // no upsert
+      briefObjects.set(path, pdf);
+      return Promise.resolve();
+    },
+    deleteBriefObject(path) {
+      briefObjects.delete(path);
+      briefObjectTimes.delete(path);
+      return Promise.resolve();
+    },
+    listBriefObjects: () => Promise.resolve([...briefObjects.keys()].map((path) => ({ path, created: briefObjectTimes.get(path) ?? now().toISOString() }))),
+    briefPathReferenced: (path) => Promise.resolve(briefs.some((b) => b.pdf_path === path) || orders.some((o) => o.brief_path === path)),
+    unsentClosedEmails() {
+      const ids = new Set(orderEvents.filter((e) => e.kind === 'brief_only' && e.detail.via === 'hourly'
+        && now().getTime() - new Date(e.at ?? now()).getTime() <= 3 * DAY).map((e) => e.order_id!));
+      return Promise.resolve([...ids].filter((id) => !orderEvents.some((e) => e.order_id === id && e.kind === 'email_brief_only_closed' && !!e.detail.sent_at)));
+    },
+    // Mirrors SQL send_brief (pgTAP tests the real one, including the row lock).
+    sendBrief(b) {
+      const o = orders.find((x) => x.id === b.orderId);
+      if (!o) return Promise.resolve({ outcome: 'not_found' as const, version: null, changes: null });
+      const version = o.brief_version ?? 0;
+      const changes = o.brief_changes ?? 0;
+      const no = (outcome: BriefOutcome) => Promise.resolve({ outcome, version, changes });
+      if (version !== b.expectedVersion) return no('stale');
+      if (!['submitted', 'brief'].includes(o.stage)) return no('wrong_stage');
+      if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return no('not_paid');
+      const counted = version > 0 && changes < 3;
+      const extra = version > 0 && !counted;
+      if (extra && !b.force) return no('limit');
+      const next = { version: version + 1, changes: changes + (counted ? 1 : 0) };
+      briefs.push({
+        id: briefs.length + 1, order_id: o.id, version: next.version, markdown: b.markdown, pdf_path: b.pdfPath, counted,
+        created_at: now().toISOString(),
+      });
+      const fromStage = o.stage;
+      Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
+      if (version === 0) {
+        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null });
+        return Promise.resolve({ outcome: 'sent' as const, ...next });
+      }
+      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null });
+      return Promise.resolve({ outcome: 'updated' as const, ...next });
+    },
+    listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
+      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r }))),
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;
@@ -645,6 +1080,17 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       for (const p of [...objects]) if (p.startsWith(`drafts/${draftId}/`)) n += objects.delete(p) ? 1 : 0;
       return Promise.resolve(n);
     },
+    listDraftFolders() {
+      const newest = new Map<string, string>();
+      for (const p of objects) {
+        const m = /^drafts\/([^/]+)\//.exec(p);
+        if (!m) continue;
+        const t = objectTimes.get(p) ?? now().toISOString();
+        if (t > (newest.get(m[1]) ?? '')) newest.set(m[1], t);
+      }
+      return Promise.resolve([...newest].map(([draftId, n]) => ({ draftId, newest: n })));
+    },
+    draftExists: (draftId) => Promise.resolve(drafts.some((d) => d.id === draftId) || orders.some((o) => o.draft_id === draftId)),
     deleteExpiredDraft(draftId) {
       const i = drafts.findIndex((d) => d.id === draftId && deletable(d));
       if (i >= 0) drafts.splice(i, 1);
@@ -693,8 +1139,119 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (o.payment_state === 'fee_paid' && age(o) > 3_600_000) flag(o, 'stuck_fee_paid', 'fee_paid');
         const sent = orderEvents.some((e) => e.order_id === o.id && e.kind === 'email_order_received' && !!e.detail.sent_at);
         if (o.client_email && !sent && age(o) > 3_600_000 && age(o) < 7 * DAY) flag(o, 'stuck_order_email', 'order_email');
+        if (orderEvents.some((e) => e.order_id === o.id && e.kind === 'hold_orphaned' && e.detail.cancelled === false)) {
+          flag(o, 'stuck_hold_orphaned', 'hold_orphaned');
+        }
       }
       return Promise.resolve(out.sort((a, b) => a.number - b.number || a.reason.localeCompare(b.reason)));
+    },
+    addOwnerAlert(a) {
+      if (ownerAlerts.some((r) => r.dedupe_key === a.dedupeKey)) return Promise.resolve(null);
+      if (a.priority < -1 || a.priority > 2) throw new Error('db_error');
+      const id = ++alertSeq;
+      ownerAlerts.push({
+        id, order_id: a.orderId, kind: a.kind, dedupe_key: a.dedupeKey, priority: a.priority, title: a.title,
+        created_at: now().toISOString(), sent_at: null, send_attempts: 0, dismissed_at: null,
+      });
+      if (a.orderId) ev(a.orderId, 'owner_alert_added', { alert: id, kind: a.kind });
+      return Promise.resolve(id);
+    },
+    markAlertSent(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (r && !r.sent_at) {
+        r.sent_at = now().toISOString();
+        if (r.order_id) ev(r.order_id, 'owner_alert_sent', { alert: id });
+      }
+      return Promise.resolve();
+    },
+    noteAlertAttempt(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (r) {
+        r.send_attempts++;
+        if (r.order_id) ev(r.order_id, 'owner_alert_attempt', { alert: id, attempts: r.send_attempts });
+      }
+      return Promise.resolve();
+    },
+    unsentAlerts: () => Promise.resolve(ownerAlerts.filter((r) => !r.sent_at && r.send_attempts < 5
+      && new Date(r.created_at).getTime() > now().getTime() - 2 * DAY).map((r) => ({ ...r }))),
+    dismissAlerts(orderId, kinds) {
+      const hit = ownerAlerts.filter((r) => r.order_id === orderId && kinds.includes(r.kind) && !r.dismissed_at);
+      for (const r of hit) r.dismissed_at = now().toISOString();
+      if (hit.length) ev(orderId, 'owner_alerts_dismissed', { count: hit.length, kinds });
+      return Promise.resolve(hit.length);
+    },
+    dismissAlert(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (!r || r.dismissed_at) return Promise.resolve(false);
+      r.dismissed_at = now().toISOString();
+      if (r.order_id) ev(r.order_id, 'owner_alerts_dismissed', { count: 1, alert: id });
+      return Promise.resolve(true);
+    },
+    briefsDueSoon(hours) {
+      const t = now().getTime();
+      return Promise.resolve(orders
+        .filter((o) => o.stage === 'submitted' && !!o.payment_state
+          && new Date(o.created_at ?? now().toISOString()).getTime() + ownerSettings.briefHours * 3_600_000 < t + hours * 3_600_000)
+        .sort((a, b) => a.number - b.number).map((o) => ({ id: o.id, number: o.number, plan: o.plan })));
+    },
+    holdsEndingSoon() {
+      const t = now().getTime();
+      return Promise.resolve(orders
+        .filter((o) => {
+          const exp = o.hold_expires_at ? new Date(o.hold_expires_at).getTime() : NaN;
+          return o.payment_state === 'held' && ['submitted', 'brief'].includes(o.stage) && exp > t && exp <= t + DAY;
+        })
+        .sort((a, b) => a.number - b.number)
+        .map((o) => ({
+          id: o.id, number: o.number, plan: o.plan, holdExpiresAt: o.hold_expires_at as string, final: o.stage === 'brief' && (o.brief_changes ?? 0) >= 3,
+        })));
+    },
+    alertableEvents() {
+      const since = now().getTime() - 2 * DAY;
+      const daily = ['stuck_fee_paid', 'stuck_order_email', 'stuck_hold_orphaned'];
+      const kinds = [...daily, 'checkout_rejected', 'duplicate_payment', 'release_failed', 'release_failed_captured', 'capture_unexpected', 'hold_needs_owner'];
+      // alerts raised from a daily stuck event (dedupe event:<id>, the id being the event's position + 1)
+      const dailyAlerts = ownerAlerts.flatMap((a) => {
+        const m = /^event:(\d+)$/.exec(a.dedupe_key);
+        const e = m ? orderEvents[Number(m[1]) - 1] : undefined;
+        return e && daily.includes(e.kind) ? [{ a, eventId: Number(m![1]), orderId: e.order_id, kind: e.kind }] : [];
+      });
+      return Promise.resolve(orderEvents.flatMap((e, i) => {
+        if (!kinds.includes(e.kind) || new Date(e.at ?? 0).getTime() < since) return [];
+        const id = i + 1;
+        let repeatOf: number | null = null;
+        if (daily.includes(e.kind)) {
+          const same = dailyAlerts.filter((d) => d.orderId === e.order_id && d.kind === e.kind);
+          if (same.some((d) => d.a.dismissed_at)) return []; // the owner tapped Done for this order and reason
+          const at = new Date(e.at ?? 0).getTime();
+          if (orderEvents.some((n) => n.order_id === e.order_id && n.kind === e.kind && new Date(n.at ?? 0).getTime() > at)) return []; // a newer one stands for it
+          if (orderEvents.some((r) => r.order_id === e.order_id && r.kind === 'owner_alert_repeated' && r.detail.event === id)) return [];
+          if (!same.some((d) => d.eventId === id)) repeatOf = same.filter((d) => !d.a.dismissed_at).reduce<number | null>((m, d) => Math.max(m ?? 0, d.a.id), null);
+        }
+        const o = e.order_id ? orders.find((x) => x.id === e.order_id) : undefined;
+        return [{ eventId: id, orderId: e.order_id, number: o?.number ?? null, plan: o?.plan ?? null, kind: e.kind, repeatOf }];
+      }));
+    },
+    repeatOwnerAlert(alertId, eventId) {
+      const r = ownerAlerts.find((x) => x.id === alertId);
+      if (!r || r.dismissed_at) return Promise.resolve(null);
+      if (orderEvents.some((e) => e.order_id === r.order_id && e.kind === 'owner_alert_repeated' && e.detail.event === eventId)) return Promise.resolve(null);
+      orderEvents.push({ order_id: r.order_id, kind: 'owner_alert_repeated', detail: { alert: alertId, event: eventId }, at: now().toISOString() });
+      r.sent_at = null;
+      r.send_attempts = 0;
+      return Promise.resolve({ ...r });
+    },
+    markSmsOptedOut(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.sms_opted_out_at) return Promise.resolve(false);
+      o.sms_opted_out_at = now().toISOString();
+      ev(orderId, 'sms_opt_out_recorded', {});
+      return Promise.resolve(true);
+    },
+    getOwnerSettings: () => Promise.resolve(structuredClone(ownerSettings)),
+    updateOwnerSettings(p) {
+      for (const [k, v] of Object.entries(p)) if (v !== undefined) (ownerSettings as unknown as Record<string, unknown>)[k] = structuredClone(v);
+      return Promise.resolve();
     },
     ping: () => Promise.resolve(),
   };

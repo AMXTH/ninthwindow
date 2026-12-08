@@ -68,7 +68,7 @@ Deno.test('prices: founding tier from the default settings, the same as checkout
   assertEquals(await res.json(), {
     tier: 'founding', feeCents: 1500,
     plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
-      thirty_days: { totalCents: 14900, holdCents: 13400 } },
+      thirty_days: { totalCents: 14900, holdCents: 13400 } }, smsEnabled: false,
   });
   await assertSameAsCheckout(s);
 });
@@ -122,4 +122,11 @@ Deno.test('prices: preflight answers CORS; rate limit 60/min per IP', async () =
   for (let i = 0; i < 60; i++) assertEquals((await prices(s.deps)(req())).status, 200);
   assertEquals((await prices(s.deps)(req())).status, 429);
   assertEquals((await prices(s.deps)(req('POST', '2.2.2.2'))).status, 200);
+});
+
+Deno.test('prices: smsEnabled follows the owner setting', async () => {
+  const s = setup();
+  assertEquals((await (await prices(s.deps)(req())).json()).smsEnabled, false);
+  s.db.ownerSettings.smsEnabled = true;
+  assertEquals((await (await prices(s.deps)(req('POST', '2.2.2.2'))).json()).smsEnabled, true);
 });

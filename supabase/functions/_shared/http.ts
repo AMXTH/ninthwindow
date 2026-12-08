@@ -27,11 +27,11 @@ export function clientIp(req: Request): string {
 
 const MAX_BODY = 256 * 1024;
 
-/** Parses a JSON object body; returns null if missing, too large or not an object. Never logs it. */
-export async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+/** Parses a JSON object body; returns null if missing, longer than `max` characters or not an object. Never logs it. */
+export async function readJson(req: Request, max = MAX_BODY): Promise<Record<string, unknown> | null> {
   try {
     const text = await req.text();
-    if (text.length > MAX_BODY) return null;
+    if (text.length > max) return null;
     const v = JSON.parse(text);
     return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
   } catch {

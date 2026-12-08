@@ -1,4 +1,6 @@
 export type PlanId = 'starter' | 'two_weeks' | 'thirty_days';
+/** Each plan's name as the client and the owner read it. */
+export const PLAN_NAME: Record<PlanId, string> = { starter: 'Starter', two_weeks: '2 weeks', thirty_days: '30 days' };
 /** All amounts in cents. */
 export type PriceTable = { fee: number; plans: Record<PlanId, number> };
 export type PriceSettings = { founding: PriceTable; standard: PriceTable; foundingLimit: number };

@@ -1,0 +1,110 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
+import { ownerFetch, OwnerError } from '../api.ts';
+import type { Route } from '../router.ts';
+
+/** '$15', '$84.50' (amounts always come from the order). */
+export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
+
+const parts = (iso: string, o: Intl.DateTimeFormatOptions) =>
+  Object.fromEntries(new Intl.DateTimeFormat('en-GB', o).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+/** 'Thu 10 Dec' */
+export const shortDate = (iso: string) => {
+  const p = parts(iso, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `${p.weekday} ${p.day} ${p.month}`;
+};
+/** 'Saturday, 6 Dec' */
+export const longDay = (iso: string) => {
+  const p = parts(iso, { weekday: 'long', day: 'numeric', month: 'short' });
+  return `${p.weekday}, ${p.day} ${p.month}`;
+};
+/** 'Thu 10 Dec, 14:05' */
+export const stamp = (iso: string) => `${shortDate(iso)}, ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+/** Whole hours from now to `iso`, rounded up (negative once past). */
+export const hoursUntil = (iso: string, now = Date.now()) => Math.ceil((Date.parse(iso) - now) / 3_600_000);
+
+/** What an owner call's failure says to the owner. A 401/403 has already signed out, so it says nothing. */
+export function failWords(e: unknown): string | null {
+  if (e instanceof OwnerError && (e.status === 401 || e.status === 403)) return null;
+  if (e instanceof OwnerError && e.plain) return e.message;
+  return "Couldn't reach the server. Try again in a moment.";
+}
+
+type State<T> = { data: T | null; error: string | null; errorCode: string | null; loading: boolean };
+type Load<T> = State<T> & { reload: () => void };
+
+/**
+ * Calls an owner function on mount (and when `key` changes) and on `reload()`. The last good answer stays on screen
+ * while a reload runs; a failure keeps it and says so.
+ */
+export function useOwner<T>(path: string, body: unknown, key: string, init: RequestInit = {}): Load<T> {
+  const [state, setState] = useState<State<T>>({ data: null, error: null, errorCode: null, loading: true });
+  const [tick, setTick] = useState(0);
+  const bodyRef = useRef(body);
+  bodyRef.current = body;
+  const initRef = useRef(init);
+  initRef.current = init;
+  useEffect(() => {
+    let live = true;
+    setState((s) => ({ ...s, loading: true }));
+    ownerFetch<T>(path, { ...initRef.current, ...(initRef.current.method === 'GET' ? {} : { body: JSON.stringify(bodyRef.current) }) })
+      .then((data) => live && setState({ data, error: null, errorCode: null, loading: false }))
+      .catch((e: unknown) => live && setState((s) => ({
+        ...s, error: failWords(e), errorCode: e instanceof OwnerError ? e.code : null, loading: false,
+      })));
+    return () => { live = false; };
+  }, [path, key, tick]);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  return { ...state, reload };
+}
+
+export function Loading({ error, loading }: { error: string | null; loading: boolean }) {
+  if (error) return <p className="nw-error" role="alert">{error}</p>;
+  return loading ? <p className="nw-sm" aria-live="polite">Loading…</p> : null;
+}
+
+const HomeIcon = () => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3.5 11 12 4l8.5 7v8.5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1Z" />
+  </svg>
+);
+const ListIcon = () => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <rect x="4" y="4" width="16" height="16" rx="4" /><path d="M8.5 10h7M8.5 14h5" />
+  </svg>
+);
+export const GearIcon = () => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+  </svg>
+);
+export const Chevron = () => (
+  <svg width="10" height="16" viewBox="0 0 10 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <path d="m2 2 6 6-6 6" />
+  </svg>
+);
+
+/** The bottom bar: Floor and Orders only (Settings is the gear on the Floor). An order counts as Orders. */
+export function BottomBar({ route }: { route: Route }) {
+  const at = route.name === 'order' ? 'orders' : route.name;
+  return (
+    <nav className="fl-bar" aria-label="Screens">
+      <a href="#floor" className="fl-bar__tab" aria-current={at === 'floor' ? 'page' : undefined}><HomeIcon /><span>Floor</span></a>
+      <a href="#orders" className="fl-bar__tab" aria-current={at === 'orders' ? 'page' : undefined}><ListIcon /><span>Orders</span></a>
+    </nav>
+  );
+}
+
+/** An alert title with its plan id as the plan's name ("New order #12 · two_weeks" -> "New order #12 · 2 weeks"). */
+export const titleWords = (title: string) => title.replace(/\b(starter|two_weeks|thirty_days)\b/, (p) => PLAN_NAME[p as PlanId]);
+
+/** Stage and payment state in plain words. */
+export const STAGE_WORDS: Record<string, string> = {
+  submitted: 'New', brief: 'Brief', approved: 'Approved', building: 'Building', testing: 'Testing', delivered: 'Delivered',
+  complete: 'Complete', declined: 'Declined',
+};
+export const PAYMENT_WORDS: Record<string, string> = {
+  fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
+  captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
+};
