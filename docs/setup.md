@@ -417,12 +417,15 @@ You will watch three addresses:
 
 1. Go to uptimerobot.com → **Register for FREE**. Confirm your email and log in.
 2. **Connect Pushover first.** Open **Integrations** (or **Integrations & API**) → **Pushover** → **Add integration**.
-   Paste your Pushover **User Key** from 12.1. Under priority, choose **Emergency** (the loud alert that repeats until you
+   Paste your Pushover **User Key** from 12.1. When you add Pushover, make sure you can choose Emergency priority for
+   "down" alerts. If you can't, stop and tell Claude: we'll switch to the fallback checker.
+   Under priority, choose **Emergency** (the loud alert that repeats until you
    tap it) for "down". If the list also asks about "up" (back online), choose **Normal**: a quiet "all clear". If you
    are asked for a retry time and an expiry, use 60 seconds and 1 hour. Save, then press **Send test notification**: your
    phone must ring.
 3. **+ New monitor** (button at top left), for each row of the table above:
    - Monitor type: **HTTP(s)**
+   - HTTP method: **GET** (or **HEAD**: the health address answers both)
    - Friendly name: the name in the table
    - URL: the address in the table
    - Monitoring interval: **5 minutes** (the free plan's setting)

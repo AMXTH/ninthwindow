@@ -8,7 +8,7 @@ const setup = (ping?: () => Promise<void>) => {
   if (ping) db.ping = ping;
   return { db, fetch, now: () => T0, env: () => undefined };
 };
-const req = (ip = '1.1.1.1') => new Request('https://x/fn', { headers: { 'cf-connecting-ip': ip } });
+const req = (ip = '1.1.1.1', method = 'GET') => new Request('https://x/fn', { method, headers: { 'cf-connecting-ip': ip } });
 
 Deno.test('health: 200 {ok:true} when the database answers', async () => {
   const res = await makeHandler(setup())(req());
@@ -27,4 +27,13 @@ Deno.test('health: 429 over 120 requests a minute from one address, others unaff
   for (let i = 0; i < 120; i++) assertEquals((await h(req('2.2.2.2'))).status, 200);
   assertEquals((await h(req('2.2.2.2'))).status, 429);
   assertEquals((await h(req('3.3.3.3'))).status, 200);
+});
+
+Deno.test('health: HEAD answers like GET (200, or 503 when the ping throws) with no body', async () => {
+  const ok = await makeHandler(setup())(req('4.4.4.4', 'HEAD'));
+  assertEquals(ok.status, 200);
+  assertEquals(await ok.text(), '');
+  const down = await makeHandler(setup(() => Promise.reject(new Error('x'))))(req('4.4.4.4', 'HEAD'));
+  assertEquals(down.status, 503);
+  assertEquals(await down.text(), '');
 });

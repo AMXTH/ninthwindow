@@ -5,10 +5,10 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 /**
  * GET -> 200 {ok:true} when the database answers (db.ping), otherwise 503 {ok:false}. For the uptime checker
  * (docs/setup.md step 12.2): it also keeps the free database awake. Public, no CORS needed, rate limited per IP
- * (120 a minute). Answers carry no detail; a failure logs only a reason code.
+ * (120 a minute). HEAD is answered like GET with no body. Answers carry no detail; a failure logs only a reason code.
  */
 export function makeHandler(deps: Deps) {
-  return endpoint('health', async (req) => {
+  const get = endpoint('health', async (req) => {
     try {
       if (!(await rateLimit(deps.db, `health:${clientIp(req)}`, 120, 60, deps.now))) return json({ error: 'rate_limited' }, 429);
       await deps.db.ping();
@@ -18,6 +18,12 @@ export function makeHandler(deps: Deps) {
       return json({ ok: false }, 503);
     }
   }, { get: true });
+  // Uptime checkers often default to HEAD: answer it like GET (same status), without a body.
+  return async (req: Request): Promise<Response> => {
+    if (req.method !== 'HEAD') return get(req);
+    const res = await get(new Request(req.url, { method: 'GET', headers: req.headers }));
+    return new Response(null, { status: res.status, headers: res.headers });
+  };
 }
 
 if (import.meta.main) {
