@@ -1,0 +1,113 @@
+import type { AlertKind, Deps, OwnerAlertRow } from './db.ts';
+import { sendEmail } from './email.ts';
+
+type Priority = -1 | 0 | 1 | 2;
+
+/** Spec section 8 as Pushover sounds and priorities. */
+export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority }> = {
+  new_order: { sound: 'cashregister', priority: 0 },
+  approved: { sound: 'magic', priority: 0 },
+  declined: { sound: 'gamelan', priority: 0 },
+  brief_due: { sound: 'climb', priority: 1 },
+  hold_ending: { sound: 'climb', priority: 1 },
+  hold_lapsed: { sound: 'climb', priority: 1 },
+  stuck: { sound: 'siren', priority: 2 },
+  refund_needed: { sound: 'siren', priority: 2 },
+  test: { sound: 'pushover', priority: 0 },
+};
+
+/** Which alerts an order event settles, so the floor can dismiss them. */
+export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed', AlertKind[]> = {
+  brief_sent: ['new_order', 'brief_due'],
+  approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
+  declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
+  closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
+  hold_confirmed: ['hold_ending', 'hold_lapsed'],
+};
+
+const LABEL: Record<AlertKind, string> = {
+  new_order: 'New order',
+  approved: 'Approved',
+  declined: 'Declined',
+  brief_due: 'Brief due',
+  hold_ending: 'Hold ends in under a day',
+  hold_lapsed: 'Hold lapsed',
+  stuck: 'Order stuck',
+  refund_needed: 'Refund needed',
+  test: 'Test alert',
+};
+
+/** Kind, order number and plan only: never a name, email, phone or answer. */
+export function alertTitle(kind: AlertKind, o: { number: number; plan: string | null } | null, extra?: string): string {
+  const head = !o ? LABEL[kind] : kind === 'new_order' ? `${LABEL[kind]} #${o.number}` : `${LABEL[kind]} · #${o.number}`;
+  return [head, ...(o?.plan ? [o.plan] : []), ...(extra ? [extra] : [])].join(' · ');
+}
+
+const PUSHOVER_URL = 'https://api.pushover.net/1/messages.json';
+const FLOOR = 'https://ninthwindow.app/floor/';
+
+async function viaPushover(deps: Deps, row: OwnerAlertRow, sound: string): Promise<boolean> {
+  const token = deps.env('PUSHOVER_APP_TOKEN');
+  const user = deps.env('PUSHOVER_USER_KEY');
+  if (!token || !user) return false;
+  const form = new URLSearchParams({
+    token, user, title: 'NinthWindow', message: row.title, sound, priority: String(row.priority),
+    url: `${FLOOR}#${row.order_id ? `order-${row.order_id}` : 'floor'}`, url_title: 'Open',
+  });
+  if (row.priority === 2) {
+    form.set('retry', '60');
+    form.set('expire', '3600');
+  }
+  try {
+    const res = await deps.fetch(PUSHOVER_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function viaEmail(deps: Deps, row: OwnerAlertRow): Promise<boolean> {
+  const to = deps.env('OWNER_EMAIL');
+  if (!to) return false;
+  try {
+    await sendEmail(to, 'owner_alert_one', { title: row.title },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, deps.fetch);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Pushover first, then email to OWNER_EMAIL. Records the outcome on the alert row. */
+export async function deliverAlert(deps: Deps, row: OwnerAlertRow): Promise<'sent' | 'emailed' | 'failed'> {
+  const settings = await deps.db.getOwnerSettings();
+  const sound = settings.alertSounds[row.kind] ?? ALERT_STYLE[row.kind].sound;
+  if (await viaPushover(deps, row, sound)) {
+    await deps.db.markAlertSent(row.id);
+    return 'sent';
+  }
+  if (await viaEmail(deps, row)) {
+    await deps.db.markAlertSent(row.id);
+    return 'emailed';
+  }
+  await deps.db.noteAlertAttempt(row.id);
+  return 'failed';
+}
+
+export async function raiseAlert(
+  deps: Deps,
+  a: { orderId: string | null; kind: AlertKind; dedupeKey: string; order: { number: number; plan: string | null } | null; extra?: string },
+): Promise<'sent' | 'emailed' | 'duplicate' | 'failed'> {
+  const title = alertTitle(a.kind, a.order, a.extra);
+  const priority = ALERT_STYLE[a.kind].priority;
+  const id = await deps.db.addOwnerAlert({ orderId: a.orderId, kind: a.kind, dedupeKey: a.dedupeKey, priority, title });
+  if (id === null) return 'duplicate';
+  return deliverAlert(deps, {
+    id, order_id: a.orderId, kind: a.kind, dedupe_key: a.dedupeKey, priority, title,
+    created_at: deps.now().toISOString(), sent_at: null, send_attempts: 0, dismissed_at: null,
+  });
+}

@@ -1,4 +1,4 @@
-export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert';
+export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
@@ -69,6 +69,12 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
       ...(v.orders ?? '').split('\n').filter(Boolean),
       'Check the order events in Supabase and the webhook deliveries in the Stripe dashboard (setup.md, Troubleshooting).',
     ],
+  }),
+  // To the owner (OWNER_EMAIL): the Pushover fallback. One line, the alert title only (kind, order number, plan).
+  owner_alert_one: (v) => ({
+    internal: true,
+    subject: `NinthWindow: ${v.title ?? 'alert'}`,
+    lines: [v.title ?? 'alert'],
   }),
 };
 

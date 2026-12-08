@@ -77,3 +77,10 @@ Deno.test('emailCards skips answers that are not text (a number, object or true)
   assertEquals(emailCards(null, { purpose: 5, users: { a: 1 }, frequency: true, look: 'Calm', must_haves: ['x', 3] }),
     [{ title: 'How should it look and feel?', text: 'Calm' }, { title: 'What absolutely must be in it?', text: 'x' }]);
 });
+
+Deno.test('owner_alert_one is internal, one line, subject NinthWindow: <title>', () => {
+  const r = renderEmail('owner_alert_one', { title: 'New order #12 · 2 weeks' });
+  assertEquals(r.subject, 'NinthWindow: New order #12 · 2 weeks');
+  assertEquals(r.internal, true);
+  assertEquals(r.text.trim(), 'New order #12 · 2 weeks\n\n\n\nNinthWindow');
+});
