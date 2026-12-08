@@ -7,7 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 import { raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
-import { deadline, orderLink, shortDate } from '../_shared/orders.ts';
+import { dayLine, deadline, orderLink } from '../_shared/orders.ts';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** An 8 MB PDF as base64, plus room for the rest of the JSON. */
@@ -103,7 +103,7 @@ export function makeHandler(deps: Deps) {
 
     const now = deps.now();
     const pdf = uploaded ?? await briefPdf(md!, {
-      number: o.number, firstName: o.first_name, date: `${shortDate(now.toISOString())} ${now.getUTCFullYear()}`,
+      number: o.number, firstName: o.first_name, date: dayLine(now.toISOString()),
     });
     // Each attempt has its own object, so a losing attempt can never replace the winner's PDF.
     const pdfPath = `${o.id}/v${expectedVersion + 1}-${crypto.randomUUID()}.pdf`;

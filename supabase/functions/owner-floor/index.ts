@@ -2,14 +2,15 @@ import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { PUSH_ONLY } from '../_shared/alerts.ts';
+import { etToday } from '../_shared/orders.ts';
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 /** Keys are shown from this many days before they expire. */
 const KEY_WARN_DAYS = 5;
 
-/** Whole days from today (UTC) to a YYYY-MM-DD date: negative once past. */
-const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T00:00:00Z') - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / DAY);
+/** Whole days from today (Eastern, the owner's day) to a YYYY-MM-DD date: negative once past. */
+const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(etToday(now) + 'T00:00:00Z')) / DAY);
 
 /**
  * GET (owner only) -> the floor's first screen:

@@ -68,7 +68,7 @@ Deno.test('owner-floor (spec §3): approved, declined and test alerts are push-o
 });
 
 Deno.test('owner-floor: keys appear only within 5 days of expiring, or past, soonest first', async () => {
-  const s = setupOwner(); // today (UTC) is 2026-12-06
+  const s = setupOwner(); // today (Eastern) is 2026-12-06
   const day = (n: number) => new Date(T0.getTime() + n * DAY).toISOString().slice(0, 10);
   s.db.ownerSettings.keyDates = [
     { key: 'far', label: 'Far', expires: day(6), doc: 'd' },
@@ -79,4 +79,14 @@ Deno.test('owner-floor: keys appear only within 5 days of expiring, or past, soo
   const body = await (await get(s)).json();
   assertEquals(body.keys.map((k: { key: string; daysLeft: number }) => [k.key, k.daysLeft]), [['past', -3], ['today', 0], ['edge', 5]]);
   assertEquals(Object.keys(body.keys[0]).sort(), ['daysLeft', 'doc', 'expires', 'key', 'label']);
+});
+
+Deno.test("owner-floor: a key's days left count from the owner's day (Eastern), not UTC's", async () => {
+  const s = setupOwner();
+  s.db.ownerSettings.keyDates = [{ key: 'k', label: 'K', expires: '2026-12-11', doc: 'd' }];
+  // 11:30 pm ET on 10 Dec is already 11 Dec in UTC: the key expires tomorrow, not today
+  const late = makeHandler({ ...s.deps, now: () => new Date('2026-12-11T04:30:00Z') })(ownerReq(undefined, 'GET'));
+  assertEquals((await (await late).json()).keys.map((k: { daysLeft: number }) => k.daysLeft), [1]);
+  const midnight = makeHandler({ ...s.deps, now: () => new Date('2026-12-11T05:00:00Z') })(ownerReq(undefined, 'GET'));
+  assertEquals((await (await midnight).json()).keys.map((k: { daysLeft: number }) => k.daysLeft), [0]);
 });

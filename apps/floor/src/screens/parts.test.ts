@@ -15,3 +15,15 @@ test('failWords says nothing after a sign-out, and the general words when there 
   expect(failWords(new OwnerError(500, 'server_error'))).toBe(GENERIC);
   expect(failWords(new Error('boom'))).toBe(GENERIC);
 });
+
+test('the Floor reads every date and time in Eastern, labelled ET, whatever the phone is set to', async () => {
+  const { longDay, shortDate, stamp } = await import('./parts.tsx');
+  // 00:00-05:00 UTC is still the day before in New York (EST is UTC-5)
+  expect(stamp('2026-12-11T04:30:00Z')).toBe('Thu 10 Dec, 11:30 pm ET');
+  expect(stamp('2026-12-11T05:00:00Z')).toBe('Fri 11 Dec, 12:00 am ET');
+  expect(shortDate('2026-12-11T04:59:00Z')).toBe('Thu 10 Dec');
+  expect(longDay('2026-12-06T03:00:00Z')).toBe('Saturday, 5 Dec');
+  // summer time (EDT, UTC-4) is still ET
+  expect(stamp('2027-07-01T03:15:00Z')).toBe('Wed 30 Jun, 11:15 pm ET');
+  expect(stamp('2026-12-10T14:05:00Z')).toBe('Thu 10 Dec, 9:05 am ET');
+});
