@@ -1,5 +1,5 @@
 export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
-  | 'brief_ready' | 'brief_updated';
+  | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed';
 /** A file sent with the email (Resend takes the content as base64). */
 export type EmailAttachment = { filename: string; content: Uint8Array };
 
@@ -29,7 +29,8 @@ interface Copy {
 }
 
 // Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
-// brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out).
+// brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
+// until (the second chance's last day, spec §13: Confirm your card becomes the button); hold_lapsed: until.
 
 /** spec §6: the client's brief, with the changes left (or the final wording) and the approve-by date. */
 function briefCopy(subject: string, intro: string, v: Record<string, string>): Copy {
@@ -43,13 +44,33 @@ function briefCopy(subject: string, intro: string, v: Record<string, string>): C
           'This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.']
         : [`${v.left ?? '3'} of 3 brief changes left${by ? ` · ${by}` : ''}`, 'Want something changed? Just reply to this email.']),
       ...(v.hold_expired ? ['Your card hold ran out. Confirm your card on your order page to keep your order.'] : []),
+      ...(v.hold_expired && v.until ? [`Do this by ${v.until}.`] : []),
     ],
-    cta: { label: 'Read and approve your brief', urlVar: 'link' },
+    cta: { label: v.hold_expired && v.until ? 'Confirm your card' : 'Read and approve your brief', urlVar: 'link' },
   };
 }
 const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   brief_ready: (v) => briefCopy('Your NinthWindow brief is ready', 'Your brief', v),
   brief_updated: (v) => briefCopy('Your NinthWindow brief was updated', 'Your updated brief', v),
+  // spec §13: the one second chance, then the brief-only close.
+  hold_lapsed: (v) => ({
+    subject: 'Your card hold ran out',
+    lines: [
+      'Your card hold ran out — confirm your card to keep your order.',
+      ...(v.until ? [`Do this by ${v.until}.`] : []),
+      `For order #${v.number ?? ''}, we hold the same amount again only when you confirm. You are charged only when you approve the brief.`,
+    ],
+    cta: { label: 'Confirm your card', urlVar: 'link' },
+    after: ["If you don't confirm, the order closes and you keep your brief."],
+  }),
+  brief_only_closed: (v) => ({
+    subject: 'Your NinthWindow order is closed',
+    lines: [
+      'Your order is closed. Your brief is yours to keep. You can start a new order any time.',
+      `Order #${v.number ?? ''}: nothing more is charged.`,
+    ],
+    cta: { label: 'Read your brief', urlVar: 'link' },
+  }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
     lines: ['Your answers are safe. Pick up where you left off any time in the next 7 days.'],

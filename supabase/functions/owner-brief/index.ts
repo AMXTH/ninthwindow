@@ -35,6 +35,22 @@ async function link(deps: Deps, o: OrderRow): Promise<string | null> {
 }
 
 /**
+ * Spec §13, stage submitted rule: a hold that ran out before the first brief gets its second chance when the brief is
+ * sent (open_second_chance, now that the stage is brief), so the email can offer Confirm your card by its end. An update
+ * repeats the offer while that window is open and unused. Returns the window's end, or null when there is none to offer.
+ */
+async function secondChance(deps: Deps, o: OrderRow, first: boolean, now: Date): Promise<string | null> {
+  if (o.payment_state !== 'hold_expired') return null;
+  if (first) {
+    return await deps.db.openSecondChance(o.id).catch(() => {
+      console.error('owner_brief_second_chance_failed');
+      return null;
+    });
+  }
+  return !o.second_chance_used && o.second_chance_until && new Date(o.second_chance_until) > now ? o.second_chance_until : null;
+}
+
+/**
  * POST { orderId, expectedVersion, markdown? | pdfBase64?, force? } -> { outcome, version, changes, emailed, texted }.
  * The owner sends the first brief or an update. Exactly one of markdown (pasted, made into a PDF here) or pdfBase64
  * (an uploaded PDF, stored and attached as it is). Each attempt's PDF gets its own object,
@@ -46,7 +62,7 @@ async function link(deps: Deps, o: OrderRow): Promise<string | null> {
  *   409 limit         all 3 changes used: the owner may confirm and send again with force (not counted)
  *   409 wrong_stage / not_paid
  * Then the client gets brief_ready or brief_updated with the PDF attached, a text when they opted in, and the
- * order's new-order and brief-due alerts are dismissed. A failed email or text never fails the call: emailed or
+ * order's new-order and brief-due alerts are dismissed. On an expired hold the email offers the second chance (above). A failed email or text never fails the call: emailed or
  * texted is false. Never charges or touches the hold. Logs reason codes only.
  */
 export function makeHandler(deps: Deps) {
@@ -99,12 +115,13 @@ export function makeHandler(deps: Deps) {
     if (!url) console.error('owner_brief_no_link');
     // The approve-by date is the hold's end, shown only while the hold is active.
     const holdActive = o.payment_state === 'held' && !!o.hold_expires_at && new Date(o.hold_expires_at) > now;
+    const until = await secondChance(deps, o, r.outcome === 'sent', now);
     let emailed = false;
     if (o.client_email) {
       try {
         await sendEmail(o.client_email, r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', {
           link: url ?? '', number: String(o.number), date: holdActive ? shortDate(o.hold_expires_at) : '', left: String(Math.max(0, 3 - changes)),
-          final: changes >= 3 ? '1' : '', hold_expired: o.payment_state === 'hold_expired' ? '1' : '',
+          final: changes >= 3 ? '1' : '', hold_expired: until ? '1' : '', until: shortDate(until),
         }, {
           apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '',
           attachments: [{ filename: `NinthWindow-brief-${o.number}.pdf`, content: pdf }],

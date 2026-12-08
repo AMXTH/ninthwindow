@@ -6,7 +6,8 @@ import { emailCards } from '../_shared/emailCards.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
-import { isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
+import { isPlan, isTier, orderLink, shortDate, usd } from '../_shared/orders.ts';
+import { sendText, textBody } from '../_shared/sms.ts';
 
 const MAX_BODY = 1024 * 1024;
 const HOLD_DAYS = 7;
@@ -136,7 +137,7 @@ async function settleUnrecorded(deps: Deps, stripe: Stripe, orderId: string, pi:
  * so the event is never marked done before the email went out. A claim left unsent by a crash is taken over
  * after 10 minutes (claim_order_email). The token is derived from the session, so every run sends the same link.
  */
-async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'hold_confirm', token: string) {
+async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'hold_confirm' | 'hold_lapsed', token: string) {
   if (!o.client_email) return;
   const kind = `email_${template}`;
   if (!(await deps.db.claimOrderEmail(o.id, kind))) {
@@ -144,7 +145,10 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
     throw new Error('email_in_flight');
   }
   try {
-    const vars = { link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0) };
+    const vars = {
+      link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0),
+      until: shortDate(o.second_chance_until),
+    };
     const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
     await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch, cards);
   } catch (e) {
@@ -246,8 +250,40 @@ async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
   // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing' is:
   // a cancelled intent was never captured, so an approval left capturing (unknown outcome) ends as hold_expired with
   // stage 'brief' kept; an approve still in flight then finds the order no longer capturing and answers hold_not_active.
-  await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed', 'capturing'], 'hold_expired', 'hold_expired',
-    { intent: id, reason: str(pi.cancellation_reason) });
+  const expired = await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_pending', 'held', 'hold_failed', 'capturing'], 'hold_expired',
+    'hold_expired', { intent: id, reason: str(pi.cancellation_reason) });
+  await offerSecondChance(deps, o.id, expired);
+}
+
+/**
+ * Spec §13: a hold that ran out at stage brief gets one second chance. open_second_chance opens the 3-day window once
+ * (never for a second hold that also ran out: R16, the hourly job closes that one brief-only); the run that opened it
+ * alerts the owner (hold_lapsed:<orderId>) and texts the client. The hold_lapsed email goes while the window is open and
+ * unused, at most once (the email_hold_lapsed claim), so a failed send is retried with the event and a replay sends
+ * nothing. At stage submitted nothing opens (the brief send opens it, owner-brief) but the owner is alerted.
+ */
+async function offerSecondChance(deps: Deps, orderId: string, expired: boolean): Promise<void> {
+  const o = await deps.db.getOrder(orderId);
+  if (!o || o.payment_state !== 'hold_expired') return;
+  if (o.stage === 'submitted') {
+    if (expired) await alertForOrder(deps, o.id, 'hold_lapsed');
+    return;
+  }
+  if (o.stage !== 'brief') return;
+  const opened = await deps.db.openSecondChance(o.id);
+  const now = opened ? { ...o, second_chance_until: opened } : o;
+  if (!now.second_chance_until || now.second_chance_used || new Date(now.second_chance_until) <= deps.now()) return;
+  const secret = deps.env('ORDER_TOKEN_SECRET');
+  const token = secret && secret.length >= 32 && o.stripe_session_id ? await orderToken(secret, o.stripe_session_id) : null;
+  if (opened) {
+    await alertForOrder(deps, o.id, 'hold_lapsed');
+    if (token) {
+      await sendText(deps, { orderId: o.id, phone: o.phone ?? null, consentAt: o.sms_consent_at ?? null, optedOutAt: o.sms_opted_out_at ?? null },
+        textBody('hold_lapsed', orderLink(token)));
+    }
+  }
+  if (token) await sendOnce(deps, now, 'hold_lapsed', token);
+  else console.error('hold_lapsed_no_link');
 }
 
 /** The client finished a failed hold with Stripe.js (3-D Secure or another card): hold_failed -> held. */
@@ -264,9 +300,12 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
   } catch (e) {
     if (retryable(e)) throw e;
   }
-  // released / captured / hold_expired / held / capturing / releasing are not in `from`: ignored; a repeat is a no-op
-  await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
-    { holdExpiresAt: holdExpiry(deps, full) });
+  // released / captured / hold_expired / held / capturing / releasing are not in `from`: ignored; a repeat is a no-op.
+  // A second-chance hold (spec §13) ends here the same way; its new end is the approve-by date.
+  if (await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
+    { holdExpiresAt: holdExpiry(deps, full) })) {
+    await deps.db.dismissAlerts(o.id, RESOLVED_BY.hold_confirmed).catch(() => console.warn('alert_dismiss_failed', 'hold_confirmed'));
+  }
 }
 
 /**

@@ -131,6 +131,41 @@ Deno.test('brief emails: an expired hold adds the confirm-your-card line; no dat
   }
 });
 
+Deno.test('brief emails with an open second chance (§13): Confirm your card is the CTA, with the until date', () => {
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    const r = renderEmail(t, { ...BRIEF_VARS, date: '', hold_expired: '1', until: 'Sat 12 Dec' });
+    for (const part of [r.text, r.html]) {
+      assertStringIncludes(part, LAPSED);
+      assertStringIncludes(part, 'Do this by Sat 12 Dec.');
+      assertStringIncludes(part, 'Confirm your card');
+      assert(!part.includes('Read and approve your brief'));
+    }
+    assertStringIncludes(r.text, 'Confirm your card: https://ninthwindow.app/#order-x');
+  }
+});
+
+Deno.test('hold_lapsed: confirm your card by the until date, CTA to the order page', () => {
+  const r = renderEmail('hold_lapsed', { link: 'https://ninthwindow.app/#order-x', number: '1001', until: 'Wed 9 Dec' });
+  assertEquals(r.subject, 'Your card hold ran out');
+  assertEquals(r.internal, false);
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, 'Your card hold ran out — confirm your card to keep your order.');
+    assertStringIncludes(part, 'Do this by Wed 9 Dec.');
+    assertStringIncludes(part, '#1001');
+  }
+  assertStringIncludes(r.text, 'Confirm your card: https://ninthwindow.app/#order-x');
+});
+
+Deno.test('brief_only_closed: closed, the brief is theirs, a new order any time', () => {
+  const r = renderEmail('brief_only_closed', { link: 'https://ninthwindow.app/#order-x', number: '1001' });
+  assertEquals(r.subject, 'Your NinthWindow order is closed');
+  assertEquals(r.internal, false);
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, 'Your order is closed. Your brief is yours to keep. You can start a new order any time.');
+  }
+  assertStringIncludes(r.text, 'Read your brief: https://ninthwindow.app/#order-x');
+});
+
 Deno.test('sendEmail sends attachments to Resend as base64; none when not given', async () => {
   let body: Record<string, unknown> = {};
   const f = ((_u: string, init: RequestInit) => {

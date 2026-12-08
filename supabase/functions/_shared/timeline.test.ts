@@ -17,6 +17,13 @@ Deno.test('timelineText: covers the listed kinds with plain words', () => {
   }
 });
 
+Deno.test('timelineText: the second chance (spec §13) in words', () => {
+  assertEquals(timelineText('hold_lapsed_notified', {}), 'Client told the hold has lapsed');
+  assertEquals(timelineText('second_chance_hold', {}), 'Client is confirming their card again (second chance)');
+  assertEquals(timelineText('hold_confirmed', {}), 'Client confirmed their card: hold placed');
+  assertEquals(timelineText('brief_only', {}), 'Brief only: no build');
+});
+
 Deno.test('timelineText: unknown kinds are hidden (null)', () => {
   for (const k of ['capture_started', 'owner_alert_added', 'email_order_received', 'nope', '']) assertEquals(timelineText(k, {}), null, k);
 });

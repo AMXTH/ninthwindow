@@ -68,6 +68,34 @@ Deno.test('owner-close: nothing to cancel makes no Stripe call (expired hold)', 
   const o = await seedOrder(s.db, { payment_state: 'hold_expired' });
   assertEquals(await (await makeHandler(s.deps)(ownerReq({ orderId: o.id }))).json(), { stage: 'declined', paymentState: 'hold_expired' });
   assertEquals(stripeCalls(s).length, 0);
+  assertEquals(kinds(s), ['order_closed_by_owner', 'brief_only'], 'an expired hold closes brief-only (R17)');
+});
+
+// R17, spec §13: the owner closes brief-only sooner, during the second chance.
+const SECOND = { payment_state: 'hold_failed', hold_intent: 'pi_rehold_1', second_chance_used: true, second_chance_until: '2026-12-08T10:00:00.000Z' };
+
+Deno.test('owner-close (§13): an unconfirmed second-chance hold is cancelled, and the close counts as brief-only', async () => {
+  const s = setupOwner({ other: (url) => {
+    if (url === 'https://api.stripe.com/v1/payment_intents/pi_rehold_1') return Response.json({ id: 'pi_rehold_1', status: 'requires_confirmation' });
+    if (url.endsWith('/payment_intents/pi_rehold_1/cancel')) return Response.json({ id: 'pi_rehold_1', status: 'canceled' });
+  } });
+  const o = await seedOrder(s.db, SECOND);
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id }));
+  assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'released' }]);
+  assertEquals(stripeCalls(s).map((c) => `${c.init?.method ?? 'GET'} ${c.url.replace('https://api.stripe.com/v1', '')}`),
+    ['GET /payment_intents/pi_rehold_1', 'POST /payment_intents/pi_rehold_1/cancel']);
+  assertEquals(kinds(s), ['order_closed_by_owner', 'brief_only', 'hold_released']);
+});
+
+Deno.test('owner-close (§13): a second-chance hold the client already confirmed (requires_capture) is never cancelled: 409', async () => {
+  for (const status of ['requires_capture', 'processing', 'succeeded']) {
+    const s = setupOwner({ other: (url) => url.startsWith('https://api.stripe.com/') ? Response.json({ id: 'pi_rehold_1', status }) : undefined });
+    const o = await seedOrder(s.db, SECOND);
+    const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id }));
+    assertEquals([res.status, await res.json()], [409, { error: 'card_confirmed' }], status);
+    assertEquals([o.stage, o.payment_state, s.db.orderEvents.length], ['brief', 'hold_failed', 0]);
+    assertEquals(stripeCalls(s).length, 1, 'read only');
+  }
 });
 
 Deno.test('owner-close: approved, capturing and already released orders are 409 and untouched; unknown 404; bad body 400', async () => {

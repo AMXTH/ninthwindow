@@ -187,7 +187,7 @@ export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: R
   smsEnabled?: boolean };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
-  | 'fee_paid' | 'hold_pending' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
+  | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
 export type OrderView = {
   number: number;
   firstName: string;
@@ -213,6 +213,10 @@ export type OrderView = {
   refLinks?: { url: string; note: string }[];
   /** How many photos the client added. */
   photos?: number;
+  /** The hold ran out and the one second chance is open until then (ISO): Confirm your card places a new hold. */
+  secondChanceUntil?: string | null;
+  /** The order closed as brief-only (the hold ran out and was not confirmed again): the client keeps the brief. */
+  closedBriefOnly?: boolean;
 };
 export type OrderAction = { stage: Stage; paymentState: PaymentState | null };
 

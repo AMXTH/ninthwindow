@@ -103,7 +103,7 @@ export function makeHandler(deps: Deps) {
         id: o.id, number: o.number, firstName: o.first_name ?? '', plan: o.plan, stage: o.stage, paymentState: o.payment_state,
         feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, createdAt: o.created_at ?? null,
         dueAt: dueAt(o, settings.briefHours), briefVersion: o.brief_version ?? 0, briefChanges: o.brief_changes ?? 0,
-        secondChanceUntil: null as string | null, // the column arrives with the second-chance offer (Task 13)
+        secondChanceUntil: o.second_chance_until ?? null, // spec §13: the end of the window to confirm the card again
       },
       summary: cards(o.summary),
       refLinks: refLinks(o.answers),

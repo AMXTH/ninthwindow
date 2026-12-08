@@ -34,7 +34,8 @@ const photoCount = (uploads: unknown) =>
 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
- * other orders. confirmable: the order has a hold intent (Confirm your card can work). createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * other orders. confirmable: the order has a hold intent (Confirm your card can work). secondChanceUntil (spec §13):
+ * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -51,6 +52,12 @@ export function makeHandler(deps: Deps) {
       photos: photoCount(o.uploads),
       briefChanges: o.brief_changes ?? 0,
       briefChangesMax: 3,
+      // spec §13: the end of the window to confirm the card again, only while it is open and unused
+      secondChanceUntil: o.stage === 'brief' && o.payment_state === 'hold_expired' && !o.second_chance_used && o.second_chance_until
+          && new Date(o.second_chance_until) > deps.now() ? o.second_chance_until : null,
+      // the order closed brief-only (the chance passed, or the owner closed it): the page says so
+      closedBriefOnly: o.stage === 'declined'
+        && (await deps.db.listOrderEvents(o.id).catch(() => [])).some((e) => e.kind === 'brief_only'),
     };
     if (o.brief_path) {
       // a storage hiccup must not hide the order: the page shows it without the download link

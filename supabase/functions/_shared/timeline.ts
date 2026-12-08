@@ -18,6 +18,8 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'order_closed_by_owner': return 'You closed the order';
     case 'hold_expired': return 'The hold ran out';
     case 'hold_lapsed_notified': return 'Client told the hold has lapsed';
+    case 'second_chance_hold': return 'Client is confirming their card again (second chance)';
+    case 'hold_confirmed': return 'Client confirmed their card: hold placed';
     case 'hold_released': return 'Hold released';
     case 'brief_only': return 'Brief only: no build';
     case 'release_failed': return 'The hold could not be released yet';

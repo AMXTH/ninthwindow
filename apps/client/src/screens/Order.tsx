@@ -52,18 +52,20 @@ const fullDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(und
 function headline(v: OrderView): string {
   if (v.stage === 'submitted') return 'Your brief is on its way';
   if (v.stage === 'brief') return 'Your brief is ready';
-  if (v.stage === 'declined') return 'Brief declined';
+  if (v.stage === 'declined') return v.closedBriefOnly ? 'Your order is closed' : 'Brief declined';
   return 'Your app is in the works';
 }
 
 /** One sentence for screen readers when the order moves on while the page is open (approve, decline, a poll). */
 function news(v: OrderView): string {
   const hold = dollars(v.holdCents);
-  if (v.stage === 'declined') return 'Brief declined. You keep your brief.';
+  if (v.stage === 'declined') return v.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'Brief declined. You keep your brief.';
   if (isBuilding(v.stage)) return "Approved. We're building your app.";
   if (v.paymentState === 'capturing') return "We're confirming your payment.";
   if (v.paymentState === 'hold_failed') return v.confirmable === false ? "We couldn't place the hold on your card." : 'Your card needs one more check.';
-  if (v.paymentState === 'hold_expired') return 'Your card hold expired.';
+  if (v.paymentState === 'hold_expired') {
+    return v.secondChanceUntil ? 'Your card hold ran out. Confirm your card to keep your order.' : 'Your card hold ran out.';
+  }
   if (v.stage === 'brief' && v.paymentState === 'held') return `Your brief is ready. ${hold} is held on your card.`;
   return headline(v);
 }
@@ -71,7 +73,9 @@ function news(v: OrderView): string {
 /**
  * The client's order page (`#order-<token>`): order number and first name, the Belt, then a card for the stage.
  * At `brief` the client reads the brief, then declines it (the hold is released) or holds to approve (the hold is
- * captured). A hold that failed is finished here with Stripe.js (Confirm your card).
+ * captured). A hold that failed is finished here with Stripe.js (Confirm your card). A hold that ran out gets one
+ * second chance (spec §13): while it is open, Confirm your card places a new hold with the client present; after it,
+ * the order closes brief-only and the client keeps the brief.
  *
  * The page asks order-view every 60 s while it is visible, at once when it becomes visible again, and every 5 s for up
  * to 2 minutes while a payment is being confirmed. Offline, the last view stays with a note. The token is used only for
@@ -365,7 +369,9 @@ export function Order({ token }: { token: string }) {
   const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
   const holdFailed = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
-  const needsCard = holdFailed && view.confirmable !== false;
+  /** spec §13: the hold ran out and the one second chance is open (order-view sends its end only while it is). */
+  const secondChance = ps === 'hold_expired' && view.stage === 'brief' && !!view.secondChanceUntil;
+  const needsCard = (holdFailed && view.confirmable !== false) || secondChance;
   const holdNote = view.stage === 'submitted' || view.stage === 'brief';
   const showHold = ps === 'held' || ps === 'capturing';
 
@@ -449,7 +455,7 @@ export function Order({ token }: { token: string }) {
 
       {view.stage === 'declined' && (
         <Card className="nw-order__brief">
-          <p className="nw-body">You keep your brief. Thanks for trying NinthWindow.</p>
+          <p className="nw-body">{view.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'You keep your brief. Thanks for trying NinthWindow.'}</p>
           {ps === 'released' && <p className="nw-sm">The {hold} hold on your card is released.</p>}
           {ps === 'releasing' && <p className="nw-sm">We're releasing the {hold} hold on your card.</p>}
           {pdfUrl && briefLink('Read your brief')}
@@ -462,7 +468,7 @@ export function Order({ token }: { token: string }) {
           <p className="nw-row nw-body" role="status"><span className="nw-spin" aria-hidden="true" />We're confirming your payment — check back in a minute</p>
         </Card>
       )}
-      {holdNote && needsCard && (
+      {holdNote && needsCard && !secondChance && (
         <Card className="nw-order__note" tone="flag">
           <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />Your card needs one more check before we can hold {hold} for the build.</p>
           {cardError && <p className="nw-error" role="alert">{cardError}</p>}
@@ -473,12 +479,26 @@ export function Order({ token }: { token: string }) {
           <p className="nw-row nw-body"><span className="nw-led nw-led--amber" aria-hidden="true" />We couldn't place the hold on your card. We'll be in touch to sort it out.</p>
         </Card>
       )}
-      {holdNote && ps === 'hold_expired' && (
-        <Card className="nw-order__note">
-          <p className="nw-row nw-body"><span className="nw-led" aria-hidden="true" />Your card hold expired — we'll be in touch to set it up again.</p>
+      {secondChance && (
+        <Card className="nw-order__note" tone="flag">
+          <p className="nw-row nw-body">
+            <span className="nw-led nw-led--amber" aria-hidden="true" />
+            Your card hold ran out — confirm your card to keep your order. Do this by {shortDate(view.secondChanceUntil!)}.
+          </p>
+          {cardError && <p className="nw-error" role="alert">{cardError}</p>}
         </Card>
       )}
-      {holdNote && (ps === 'fee_paid' || ps === 'hold_pending') && (
+      {holdNote && ps === 'hold_expired' && !secondChance && (
+        <Card className="nw-order__note">
+          <p className="nw-row nw-body">
+            <span className="nw-led" aria-hidden="true" />
+            {view.stage === 'submitted'
+              ? 'Your card hold ran out. When your brief is ready, you can confirm your card to keep your order.'
+              : 'Your card hold ran out. This order will close, and you keep your brief.'}
+          </p>
+        </Card>
+      )}
+      {holdNote && ps === 'fee_paid' && (
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-spin" aria-hidden="true" />We're placing the {hold} hold on your card. This page updates by itself.</p>
         </Card>

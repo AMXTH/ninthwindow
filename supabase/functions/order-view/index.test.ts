@@ -3,7 +3,8 @@ import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
 
-const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax'];
+const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
+  'secondChanceUntil', 'closedBriefOnly'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -16,7 +17,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
-    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3,
+    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3, secondChanceUntil: null, closedBriefOnly: false,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
@@ -118,4 +119,22 @@ Deno.test('order-view drops links that are not https, malformed, or past the 10t
   assertEquals(body.refLinks.length, 10);
   assertEquals(body.refLinks[0], { url: 'https://ok.com/', note: '' });
   assert(body.refLinks.every((l: { url: string }) => l.url.startsWith('https://')));
+});
+
+Deno.test('order-view (§13): secondChanceUntil only while the chance is open; closedBriefOnly after a brief-only close', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { payment_state: 'hold_expired', second_chance_until: '2026-12-09T10:00:00.000Z' });
+  const look = async () => await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+  assertEquals((await look()).secondChanceUntil, '2026-12-09T10:00:00.000Z');
+  o.second_chance_used = true;
+  assertEquals((await look()).secondChanceUntil, null, 'used');
+  Object.assign(o, { second_chance_used: false, second_chance_until: '2026-12-06T09:00:00.000Z' });
+  assertEquals((await look()).secondChanceUntil, null, 'passed');
+  Object.assign(o, { second_chance_until: '2026-12-09T10:00:00.000Z', stage: 'submitted' });
+  assertEquals((await look()).secondChanceUntil, null, 'not at stage brief');
+
+  Object.assign(o, { stage: 'declined' });
+  assertEquals((await look()).closedBriefOnly, false, 'a plain decline');
+  s.db.orderEvents.push({ order_id: o.id, kind: 'brief_only', detail: {}, at: '2026-12-09T11:00:00.000Z' });
+  assertEquals((await look()).closedBriefOnly, true);
 });

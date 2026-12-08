@@ -21,7 +21,11 @@ export function paymentLine(o: OwnerOrder['order'], now = Date.now()): string {
     case 'fee_paid': return `${fee} paid · no card hold yet`;
     case 'hold_pending': return `${fee} paid · the ${hold} hold is being placed`;
     case 'hold_failed': return `${fee} paid · the ${hold} hold failed: the client must confirm their card`;
-    case 'hold_expired': return `${fee} paid · the ${hold} hold expired`;
+    case 'hold_expired':
+      // spec §13: the one second chance, while it is open
+      return o.secondChanceUntil && Date.parse(o.secondChanceUntil) > now
+        ? `${fee} paid · the ${hold} hold expired · the client can confirm their card until ${shortDate(o.secondChanceUntil)}`
+        : `${fee} paid · the ${hold} hold expired`;
     case 'capturing': return `${fee} paid · taking the ${hold} now`;
     case 'captured': return `${dollars(o.feeCents + o.holdCents)} paid in all`;
     case 'releasing': return `${fee} paid · releasing the ${hold} hold`;
@@ -53,6 +57,7 @@ async function savePhotos(number: number, photos: { url: string }[]): Promise<nu
 const CLOSE_WORDS: Record<string, string> = {
   wrong_stage: "This order can't be closed now: it isn't waiting on the client's approval.",
   in_progress: "The client's approval is being taken right now, so the order can't be closed.",
+  card_confirmed: 'The client has just confirmed their card, so the order stays open. Look again in a few minutes.',
 };
 
 /**

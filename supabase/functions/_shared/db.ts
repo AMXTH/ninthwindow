@@ -58,6 +58,10 @@ export interface OrderRow {
   /** Briefs (0016): the current version (0 before the first brief) and the client's changes used (0..3). */
   brief_version?: number;
   brief_changes?: number;
+  /** The second chance (0018): the end of the 3-day window to confirm the card again (null until it opens), and
+   * whether the client started the one new hold. */
+  second_chance_until?: string | null; // ISO
+  second_chance_used?: boolean;
 }
 
 /** One version of an order's brief (0016). markdown is null for an uploaded PDF. */
@@ -170,6 +174,17 @@ export interface Db {
    * order_closed_by_owner, from stage 'brief' only. Null when nothing was claimed.
    */
   closeForClient(orderId: string): Promise<DeclineClaim | null>;
+  /** SQL open_second_chance (0018, row lock): stage brief + hold_expired and the window never opened -> until = now() + 3
+   * days, hold_lapsed_notified event. Returns until (ISO), or null when nothing opened. */
+  openSecondChance(orderId: string): Promise<string | null>;
+  /** SQL start_second_chance_hold (0018): inside the window, unused, hold_expired -> used, hold_intent = intent,
+   * hold_failed, second_chance_hold event. False when refused. */
+  startSecondChanceHold(orderId: string, intent: string): Promise<boolean>;
+  /** SQL close_brief_only (0018): stage brief, window passed, hold_expired | hold_failed -> declined (hold_failed ->
+   * released), brief_only event. False when refused. */
+  closeBriefOnly(orderId: string): Promise<boolean>;
+  /** SQL lapsed_second_chances (0018): the orders close_brief_only would close now. */
+  lapsedSecondChances(): Promise<LapsedChance[]>;
   /** 10-minute signed download URL for a path in the private `briefs` bucket. */
   createBriefUrl(path: string): Promise<string>;
   /** Writes a new PDF to the private `briefs` bucket (no upsert: every send attempt has its own path). */
@@ -258,6 +273,8 @@ export interface Db {
   ping(): Promise<void>;
 }
 
+export interface LapsedChance { id: string; number: number; plan: string | null; holdIntent: string | null }
+
 export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' | 'hold_orphaned' };
 
 export interface DueBrief { id: string; number: number; plan: string | null }
@@ -289,7 +306,8 @@ export interface OwnerSettings {
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
-  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes';
+  + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes,'
+  + 'second_chance_until,second_chance_used';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -397,6 +415,20 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         { new_state: string; intent: string | null; attempt: number }[];
       const r = rows?.[0];
       return r ? { newState: r.new_state, intent: r.intent, attempt: r.attempt } : null;
+    },
+    async openSecondChance(orderId) {
+      return (must(await sb.rpc('open_second_chance', { p_order: orderId })) as string | null) ?? null;
+    },
+    async startSecondChanceHold(orderId, intent) {
+      return must(await sb.rpc('start_second_chance_hold', { p_order: orderId, p_intent: intent })) === true;
+    },
+    async closeBriefOnly(orderId) {
+      return must(await sb.rpc('close_brief_only', { p_order: orderId })) === true;
+    },
+    async lapsedSecondChances() {
+      const rows = (must(await sb.rpc('lapsed_second_chances')) as
+        { id: string; number: number; plan: string | null; hold_intent: string | null }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdIntent: r.hold_intent }));
     },
     async createUploadUrl(path) {
       const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
@@ -807,8 +839,41 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const fromStage = o.stage;
       Object.assign(o, { stage: 'declined', payment_state: to });
       ev(orderId, 'order_closed_by_owner', { from_stage: fromStage, from, to });
+      if (from === 'hold_expired' || (from === 'hold_failed' && o.second_chance_used)) ev(orderId, 'brief_only', { via: 'owner', from, to });
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
+    // Mirror the 0018 second-chance functions (pgTAP tests the real ones).
+    openSecondChance(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || o.payment_state !== 'hold_expired' || o.second_chance_until) return Promise.resolve(null);
+      const until = new Date(now().getTime() + 3 * DAY).toISOString();
+      o.second_chance_until = until;
+      ev(orderId, 'hold_lapsed_notified', { until });
+      return Promise.resolve(until);
+    },
+    startSecondChanceHold(orderId, intent) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!intent || !o || o.stage !== 'brief' || o.payment_state !== 'hold_expired' || o.second_chance_used
+        || !o.second_chance_until || now() >= new Date(o.second_chance_until)) return Promise.resolve(false);
+      Object.assign(o, { second_chance_used: true, hold_intent: intent, payment_state: 'hold_failed' });
+      ev(orderId, 'second_chance_hold', { intent, from: 'hold_expired', to: 'hold_failed' });
+      return Promise.resolve(true);
+    },
+    closeBriefOnly(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'brief' || !o.second_chance_until || new Date(o.second_chance_until) >= now()
+        || !['hold_expired', 'hold_failed'].includes(o.payment_state ?? '')) return Promise.resolve(false);
+      const from = o.payment_state;
+      const to = from === 'hold_failed' ? 'released' : from;
+      Object.assign(o, { stage: 'declined', payment_state: to });
+      ev(orderId, 'brief_only', { via: 'hourly', from, to });
+      return Promise.resolve(true);
+    },
+    lapsedSecondChances: () => Promise.resolve(orders
+      .filter((o) => o.stage === 'brief' && !!o.second_chance_until && new Date(o.second_chance_until) < now()
+        && ['hold_expired', 'hold_failed'].includes(o.payment_state ?? ''))
+      .sort((a, b) => a.number - b.number)
+      .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
     createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
     listOrders: (o) => Promise.resolve(orders.filter((x) => !o.stage || x.stage === o.stage)
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.number - a.number).slice(0, o.limit)

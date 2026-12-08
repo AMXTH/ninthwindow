@@ -190,6 +190,36 @@ Deno.test('owner-brief: no text without consent; an expired hold adds the confir
   assert(!text.includes('Approve by'), 'no approve-by date while the hold is not active');
 });
 
+Deno.test('owner-brief (§13): the first brief on an expired hold opens the second chance; the email offers Confirm your card by its end', async () => {
+  const s = setup();
+  const o = await seed(s.db, { payment_state: 'hold_expired' });
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  assertEquals(o.second_chance_until, '2026-12-09T10:00:00.000Z', '3 days from the send');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_lapsed_notified').length, 1);
+  const e = emails(s.calls)[0];
+  assertEquals(e.subject, 'Your NinthWindow brief is ready');
+  const link = orderLink(await orderToken(SECRET, 'cs_1'));
+  assert(String(e.text).includes('Your card hold ran out. Confirm your card on your order page to keep your order.'));
+  assert(String(e.text).includes('Do this by Wed 9 Dec.'));
+  assert(String(e.text).includes(`Confirm your card: ${link}`));
+
+  // an update inside the window repeats the offer with the same date; the window is not moved
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# Hi again' }))).status, 200);
+  assertEquals(o.second_chance_until, '2026-12-09T10:00:00.000Z');
+  assert(String(emails(s.calls)[1].text).includes('Do this by Wed 9 Dec.'));
+});
+
+Deno.test('owner-brief (§13): an update after the chance was used or passed offers no card confirmation', async () => {
+  const s = setup();
+  const o = await seed(s.db, { stage: 'brief', brief_version: 1, payment_state: 'hold_expired', second_chance_used: true,
+    second_chance_until: '2026-12-07T10:00:00.000Z' });
+  s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: '# a', pdf_path: 'p', counted: false, created_at: T0.toISOString() });
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# b' }))).status, 200);
+  const text = String(emails(s.calls)[0].text);
+  assert(!text.includes('Confirm your card'), text);
+  assert(text.includes('Read and approve your brief'));
+});
+
 Deno.test('owner-brief: a held hold whose end has passed gives no approve-by date either', async () => {
   const s = setup();
   const o = await seed(s.db, { hold_expires_at: '2026-12-06T09:00:00.000Z' });

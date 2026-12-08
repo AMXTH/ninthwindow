@@ -1,7 +1,11 @@
 import { json } from '../_shared/http.ts';
 import { type AlertKind, dbFromEnv, type Deps } from '../_shared/db.ts';
 import { secretMatches } from '../_shared/cron.ts';
-import { deliverAlert, raiseAlert } from '../_shared/alerts.ts';
+import { deliverAlert, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
+import { createStripe, StripeError } from '../_shared/stripe.ts';
+import { sendEmail } from '../_shared/email.ts';
+import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
+import { orderLink } from '../_shared/orders.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -16,6 +20,12 @@ import { deliverAlert, raiseAlert } from '../_shared/alerts.ts';
  *               when the brief has been sent and only the client's approval is missing.
  *   events      stuck or refund_needed per order event of the last 2 days, event:<event_id>. The daily job writes the
  *               stuck events once a day, so a still-stuck order is told again each day.
+ *   secondChance  spec §13: closes brief-only each order whose second-chance window passed (lapsed_second_chances,
+ *               which includes a second hold that also ran out). Its hold intent is read first: one the client has
+ *               confirmed (requires_capture, or processing / succeeded) is skipped and never closed (Review Focus 5:
+ *               the webhook moves it to held); an unconfirmed one is cancelled (cancel-<pi>-brief-only). Then
+ *               close_brief_only, the brief_only_closed email, and the order's alerts dismissed (RESOLVED_BY.closed).
+ *               A Stripe or database failure leaves the order for the next hour (failed).
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  */
@@ -83,6 +93,62 @@ async function events(deps: Deps, run: Run) {
   })));
 }
 
+/** Same 10 s limit as the alerts: a hung Stripe or Resend must not stall the run past pg_net's 60 s. */
+const timed = (deps: Deps) => ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
+
+/** The client has confirmed this hold (or Stripe is finishing it): never cancel it or close its order. */
+const CONFIRMED = new Set(['requires_capture', 'processing', 'succeeded']);
+
+async function secondChance(deps: Deps, run: Run) {
+  const rows = await deps.db.lapsedSecondChances();
+  const c = { due: rows.length, closed: 0, skipped: 0, failed: 0, deferred: 0 };
+  const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', timed(deps));
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    try {
+      if (row.holdIntent) {
+        const pi = await stripe.retrievePaymentIntent(row.holdIntent);
+        if (CONFIRMED.has(pi.status)) {
+          c.skipped++;
+          continue;
+        }
+        if (pi.status !== 'canceled') await stripe.cancelPaymentIntent(row.holdIntent, {}, `cancel-${row.holdIntent}-brief-only`);
+      }
+      if (!(await deps.db.closeBriefOnly(row.id))) {
+        c.skipped++; // moved on since it was listed (confirmed, or closed by the owner)
+        continue;
+      }
+      c.closed++;
+    } catch (e) {
+      c.failed++;
+      console.warn('second_chance_failed', e instanceof StripeError ? e.message : reason(e));
+      continue;
+    }
+    await deps.db.dismissAlerts(row.id, RESOLVED_BY.closed).catch(() => console.warn('alert_dismiss_failed', 'closed'));
+    if (!(await closedEmail(deps, row.id))) c.failed++;
+  }
+  return c;
+}
+
+/** The client's brief_only_closed email, with their order link (the brief stays readable there). False when it failed. */
+async function closedEmail(deps: Deps, orderId: string): Promise<boolean> {
+  try {
+    const o = await deps.db.getOrder(orderId);
+    if (!o?.client_email) return true;
+    const secret = deps.env('ORDER_TOKEN_SECRET');
+    const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+    await sendEmail(o.client_email, 'brief_only_closed', { link, number: String(o.number) },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed(deps));
+    return true;
+  } catch (e) {
+    console.warn('brief_only_email_failed', reason(e));
+    return false;
+  }
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -106,6 +172,7 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['briefDue', briefDue],
   ['holdEnding', holdEnding],
   ['events', events],
+  ['secondChance', secondChance],
   ['retry', retry],
 ];
 

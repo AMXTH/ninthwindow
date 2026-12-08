@@ -9,11 +9,17 @@ const CRON = 'cron-secret-'.padEnd(40, 'c');
 const ago = (h: number) => new Date(T0.getTime() - h * H).toISOString();
 const ahead = (h: number) => new Date(T0.getTime() + h * H).toISOString();
 
-function setup(opts: { pushover?: 'ok' | 'down'; env?: Record<string, string | undefined> } = {}) {
+function setup(opts: {
+  pushover?: 'ok' | 'down'; env?: Record<string, string | undefined>;
+  /** PaymentIntent id -> status, as Stripe answers a retrieve; a cancel answers canceled. */
+  stripe?: Record<string, string>;
+} = {}) {
   let clock = T0;
   const db = createFakeDb(() => clock);
   const pushes: URLSearchParams[] = [];
   const mail: string[] = [];
+  const mailText: string[] = [];
+  const stripeCalls: string[] = [];
   let pushover = opts.pushover ?? 'ok';
   const f = ((url: string, init: RequestInit = {}) => {
     if (url === 'https://api.pushover.net/1/messages.json') {
@@ -23,16 +29,23 @@ function setup(opts: { pushover?: 'ok' | 'down'; env?: Record<string, string | u
     }
     if (url === 'https://api.resend.com/emails') {
       mail.push(JSON.parse(String(init.body)).subject);
+      mailText.push(JSON.parse(String(init.body)).text);
       return Promise.resolve(Response.json({ id: 'e1' }));
+    }
+    const pi = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/(\w+)(\/cancel)?$/.exec(url);
+    if (pi && opts.stripe?.[pi[1]]) {
+      stripeCalls.push(`${init.method ?? 'GET'} ${pi[1]}${pi[2] ?? ''} ${(init.headers as Record<string, string>)['idempotency-key'] ?? ''}`.trim());
+      return Promise.resolve(Response.json({ id: pi[1], status: pi[2] ? 'canceled' : opts.stripe[pi[1]] }));
     }
     return Promise.reject(new Error(`unexpected ${url}`));
   }) as unknown as typeof fetch;
   const vars: Record<string, string | undefined> = {
     DAILY_CRON_SECRET: CRON, PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app',
-    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', ...opts.env,
+    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1',
+    ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, pushes, mail, deps, setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, pushes, mail, mailText, stripeCalls, deps, setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -212,4 +225,78 @@ Deno.test('the retry step also stops at the budget and defers the rest', async (
   s.deps.fetch = ((u: string, i: RequestInit) => (s.setClock(new Date(s.deps.now().getTime() + 30_000)), inner(u, i))) as typeof fetch;
   const r = await run(s);
   assertEquals(r.body.steps.retry, { due: 3, sent: 0, failed: 2, deferred: 1 });
+});
+
+// ---------- spec §13: secondChance closes lapsed chances brief-only ----------
+
+const LAPSED = { stage: 'brief', second_chance_until: ago(1) };
+
+Deno.test('secondChance: an expired hold whose window passed closes brief-only, emails the client once, dismisses the alerts', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' } });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'hold_lapsed', dedupeKey: `hold_lapsed:${o.id}`, priority: 1, title: 'Hold lapsed' });
+  s.db.ownerAlerts[0].sent_at = T0.toISOString();
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals([o.stage, o.payment_state], ['declined', 'hold_expired']);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_only').length, 1);
+  assertEquals(s.stripeCalls, ['GET pi_old'], 'an intent already cancelled is not cancelled again');
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(s.mailText[0].includes('Your order is closed. Your brief is yours to keep. You can start a new order any time.'));
+  assert(s.mailText[0].includes('https://ninthwindow.app/#order-'));
+  assert(s.db.ownerAlerts[0].dismissed_at, 'hold_lapsed dismissed');
+  assert(!r.text.includes(o.id) && !r.text.includes('1001'), 'counts only');
+
+  const again = await run(s);
+  assertEquals(again.body.steps.secondChance, { due: 0, closed: 0, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail.length, 1);
+});
+
+Deno.test('secondChance: an unconfirmed second hold is cancelled (cancel-<pi>-brief-only) before the close', async () => {
+  const s = setup({ stripe: { pi_rehold: 'requires_confirmation' } });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_rehold', second_chance_used: true });
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance.closed, 1);
+  assertEquals(s.stripeCalls, ['GET pi_rehold', 'POST pi_rehold/cancel cancel-pi_rehold-brief-only']);
+  assertEquals([o.stage, o.payment_state], ['declined', 'released']);
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+});
+
+Deno.test('secondChance (Review Focus 5): a second hold already requires_capture is never closed or cancelled', async () => {
+  for (const status of ['requires_capture', 'processing', 'succeeded']) {
+    const s = setup({ stripe: { pi_rehold: status } });
+    const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_rehold', second_chance_used: true });
+    const r = await run(s);
+    assertEquals(r.body.steps.secondChance, { due: 1, closed: 0, skipped: 1, failed: 0, deferred: 0 }, status);
+    assertEquals(s.stripeCalls, ['GET pi_rehold'], 'read, never cancelled');
+    assertEquals([o.stage, o.payment_state], ['brief', 'hold_failed']);
+    assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_only').length, 0);
+    assertEquals(s.mail, []);
+  }
+});
+
+Deno.test('secondChance (R16): a second hold that also ran out closes brief-only once the window has passed', async () => {
+  const s = setup({ stripe: { pi_rehold: 'canceled' } });
+  const open = await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_expired', hold_intent: 'pi_rehold', second_chance_used: true,
+    second_chance_until: ahead(5) });
+  const r1 = await run(s);
+  assertEquals(r1.body.steps.secondChance.due, 0, 'not before the window passes');
+  s.setClock(new Date(T0.getTime() + 6 * H));
+  const r2 = await run(s);
+  assertEquals(r2.body.steps.secondChance.closed, 1);
+  assertEquals([open.stage, open.payment_state], ['declined', 'hold_expired']);
+});
+
+Deno.test('secondChance: a Stripe failure leaves the order for next hour (failed, ok false); open windows and held orders are left alone', async () => {
+  const s = setup({ stripe: {} });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_failed', hold_intent: 'pi_unknown', second_chance_used: true });
+  await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_expired', second_chance_until: ahead(1), id: crypto.randomUUID(), number: 1002 });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'held', id: crypto.randomUUID(), number: 1003 });
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.ok, false);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 0, skipped: 0, failed: 1, deferred: 0 });
+  assertEquals([o.stage, o.payment_state], ['brief', 'hold_failed']);
+  assert(r.logs.includes('second_chance_failed'), r.logs);
 });

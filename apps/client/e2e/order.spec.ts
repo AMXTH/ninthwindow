@@ -343,10 +343,51 @@ test('hold_failed with nothing to confirm (no saved card): no Confirm your card,
   await expect(approveKey(page)).toHaveCount(0);
 });
 
-test('hold_expired: an honest card and no approve', async ({ page }) => {
-  await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_expired' }));
-  await expect(page.getByText("Your card hold expired — we'll be in touch to set it up again.")).toBeVisible();
+test('hold_expired with no second chance open: an honest card, no approve, no Confirm your card', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, paymentState: 'hold_expired', secondChanceUntil: null }));
+  await expect(page.getByText('Your card hold ran out. This order will close, and you keep your brief.')).toBeVisible();
   await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toHaveCount(0);
+});
+
+test('hold_expired before the brief: confirming comes with the brief', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'hold_expired', secondChanceUntil: null }));
+  await expect(page.getByText('Your card hold ran out. When your brief is ready, you can confirm your card to keep your order.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toHaveCount(0);
+});
+
+test('second chance (§13): the hold ran out; Confirm your card by the date posts hold-confirm, then the brief can be approved', async ({ page }) => {
+  let view: View = { ...VIEW, paymentState: 'hold_expired', secondChanceUntil: '2026-12-09T10:00:00.000Z' };
+  const mock = await openOrder(page, () => view);
+  mock.on('hold-confirm', () => {
+    view = { ...VIEW, paymentState: 'held', secondChanceUntil: null };
+    return { json: { clientSecret: 'pi_rehold_1_secret_xyz', paymentMethod: 'pm_1' } };
+  });
+  await expect(page.getByText('Your card hold ran out — confirm your card to keep your order. Do this by Wed 9 Dec.')).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeVisible();
+  for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
+    await page.setViewportSize(size);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Confirm your card' }).click();
+  await expect(approveKey(page)).toBeVisible();
+  expect(mock.named('hold-confirm').map((c) => c.body)).toEqual([{ orderToken: ORDER_TOKEN }]);
+  expect(await page.evaluate(() => (window as unknown as { __stripeCalls: unknown[] }).__stripeCalls)).toEqual([
+    { key: 'pk_test_e2e', clientSecret: 'pi_rehold_1_secret_xyz', data: { payment_method: 'pm_1' } },
+  ]);
+  await expect(page.getByText(/Your card hold ran out/)).toHaveCount(0);
+});
+
+test('closed brief-only (§13): the order is closed, the brief is still readable', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'declined', paymentState: 'hold_expired', closedBriefOnly: true }));
+  await expect(h1(page)).toHaveText('Your order is closed');
+  await expect(page.getByText('This order is closed. Your brief is yours to keep.')).toBeVisible();
+  await expect(page.getByText('Thanks for trying NinthWindow.', { exact: false })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Read your brief' })).toBeVisible();
+  await expect(approveKey(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Confirm your card' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
 });
 
 test("a 404 token: This link isn't valid.", async ({ page }) => {

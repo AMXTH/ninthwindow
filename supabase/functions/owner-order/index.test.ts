@@ -60,6 +60,9 @@ Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a t
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', dueAt: '2026-12-09T10:00:00.000Z',
     briefVersion: 2, briefChanges: 1, secondChanceUntil: null,
   });
+  // the second chance's window, once open (0018)
+  o.second_chance_until = '2026-12-09T10:00:00.000Z';
+  assertEquals((await (await call(s, { orderId: o.id })).json()).order.secondChanceUntil, '2026-12-09T10:00:00.000Z');
   assertEquals(body.summary[0].key, 'purpose');
   assertEquals(body.refLinks, [{ url: 'https://example.com/a', note: 'like this' }]);
   assertEquals(body.briefs, [
