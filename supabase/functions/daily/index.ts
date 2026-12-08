@@ -49,6 +49,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STUCK_LINE: Record<StuckOrder['reason'], string> = {
   fee_paid: 'fee paid, but no hold on the card yet.',
   order_email: 'the order email has not gone out.',
+  hold_orphaned: 'a card hold could not be cancelled and may still be on the client\'s card.',
 };
 
 const reason = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,64}$/.test(e.message) ? e.message : 'error');

@@ -193,11 +193,44 @@ export interface Db {
    * stuck_order_email (order_received unsent over an hour, for 7 days) at most once per order, kind and UTC day.
    * Returns what it wrote: order numbers and reasons only. */
   flagStuckOrders(): Promise<StuckOrder[]>;
+  /** SQL add_owner_alert (0013): the new alert's id, or null when the dedupe key already exists. */
+  addOwnerAlert(a: { orderId: string | null; kind: AlertKind; dedupeKey: string; priority: -1 | 0 | 1 | 2; title: string }): Promise<number | null>;
+  markAlertSent(id: number): Promise<void>;
+  noteAlertAttempt(id: number): Promise<void>;
+  /** Unsent alerts with fewer than 5 attempts, made within 2 days. */
+  unsentAlerts(): Promise<OwnerAlertRow[]>;
+  /** Dismisses the order's open alerts of these kinds; returns how many. */
+  dismissAlerts(orderId: string, kinds: AlertKind[]): Promise<number>;
+  /** False when the alert is unknown or already dismissed. */
+  dismissAlert(id: number): Promise<boolean>;
+  getOwnerSettings(): Promise<OwnerSettings>;
+  updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
 
-export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' };
+export type StuckOrder = { number: number; reason: 'fee_paid' | 'order_email' | 'hold_orphaned' };
+
+export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'test';
+export interface OwnerAlertRow {
+  id: number;
+  order_id: string | null;
+  kind: AlertKind;
+  dedupe_key: string;
+  priority: -1 | 0 | 1 | 2;
+  title: string;
+  created_at: string; // ISO
+  sent_at: string | null;
+  send_attempts: number;
+  dismissed_at: string | null;
+}
+export interface KeyDate { key: string; label: string; expires: string; doc: string }
+export interface OwnerSettings {
+  smsEnabled: boolean;
+  keyDates: KeyDate[];
+  alertSounds: Partial<Record<AlertKind, string>>;
+  briefHours: number;
+}
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
@@ -390,6 +423,40 @@ export function createDb(url: string, serviceRoleKey: string): Db {
     async flagStuckOrders() {
       return (must(await sb.rpc('flag_stuck_orders')) as StuckOrder[] | null) ?? [];
     },
+    async addOwnerAlert(a) {
+      return must(await sb.rpc('add_owner_alert', {
+        p_order: a.orderId, p_kind: a.kind, p_dedupe: a.dedupeKey, p_priority: a.priority, p_title: a.title,
+      })) as number | null;
+    },
+    async markAlertSent(id) {
+      must(await sb.rpc('mark_alert_sent', { p_id: id }));
+    },
+    async noteAlertAttempt(id) {
+      must(await sb.rpc('note_alert_attempt', { p_id: id }));
+    },
+    async unsentAlerts() {
+      return (must(await sb.rpc('unsent_alerts')) as OwnerAlertRow[] | null) ?? [];
+    },
+    async dismissAlerts(orderId, kinds) {
+      return must(await sb.rpc('dismiss_alerts', { p_order: orderId, p_kinds: kinds })) as number;
+    },
+    async dismissAlert(id) {
+      return must(await sb.rpc('dismiss_alert', { p_id: id })) as boolean;
+    },
+    async getOwnerSettings() {
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours').eq('id', 1).single()) as
+        { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number };
+      return { smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours };
+    },
+    async updateOwnerSettings(p) {
+      const row: Record<string, unknown> = {};
+      if (p.smsEnabled !== undefined) row.sms_enabled = p.smsEnabled;
+      if (p.keyDates !== undefined) row.key_dates = p.keyDates;
+      if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
+      if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
+      if (Object.keys(row).length === 0) return;
+      must(await sb.from('settings').update(row).eq('id', 1));
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -413,6 +480,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
   settings: { prices: unknown; paid_orders_count: number; founding_limit: number };
   objects: Set<string>;
+  ownerAlerts: OwnerAlertRow[];
+  ownerSettings: OwnerSettings;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -422,6 +491,17 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = { prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20 };
   const objects = new Set<string>();
+  const ownerAlerts: OwnerAlertRow[] = [];
+  const ownerSettings: OwnerSettings = {
+    smsEnabled: false,
+    keyDates: [
+      { key: 'supabase_token', label: 'Supabase access token', expires: '2027-03-07', doc: 'setup.md §3.6 and §8d' },
+      { key: 'anthropic_key', label: 'Anthropic API key', expires: '2027-12-07', doc: 'setup.md §7 and §8b' },
+    ],
+    alertSounds: {},
+    briefHours: 72,
+  };
+  let alertSeq = 0;
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
@@ -432,7 +512,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -693,8 +773,58 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (o.payment_state === 'fee_paid' && age(o) > 3_600_000) flag(o, 'stuck_fee_paid', 'fee_paid');
         const sent = orderEvents.some((e) => e.order_id === o.id && e.kind === 'email_order_received' && !!e.detail.sent_at);
         if (o.client_email && !sent && age(o) > 3_600_000 && age(o) < 7 * DAY) flag(o, 'stuck_order_email', 'order_email');
+        if (orderEvents.some((e) => e.order_id === o.id && e.kind === 'hold_orphaned' && e.detail.cancelled === false)) {
+          flag(o, 'stuck_hold_orphaned', 'hold_orphaned');
+        }
       }
       return Promise.resolve(out.sort((a, b) => a.number - b.number || a.reason.localeCompare(b.reason)));
+    },
+    addOwnerAlert(a) {
+      if (ownerAlerts.some((r) => r.dedupe_key === a.dedupeKey)) return Promise.resolve(null);
+      if (a.priority < -1 || a.priority > 2) throw new Error('db_error');
+      const id = ++alertSeq;
+      ownerAlerts.push({
+        id, order_id: a.orderId, kind: a.kind, dedupe_key: a.dedupeKey, priority: a.priority, title: a.title,
+        created_at: now().toISOString(), sent_at: null, send_attempts: 0, dismissed_at: null,
+      });
+      if (a.orderId) ev(a.orderId, 'owner_alert_added', { alert: id, kind: a.kind });
+      return Promise.resolve(id);
+    },
+    markAlertSent(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (r && !r.sent_at) {
+        r.sent_at = now().toISOString();
+        if (r.order_id) ev(r.order_id, 'owner_alert_sent', { alert: id });
+      }
+      return Promise.resolve();
+    },
+    noteAlertAttempt(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (r) {
+        r.send_attempts++;
+        if (r.order_id) ev(r.order_id, 'owner_alert_attempt', { alert: id, attempts: r.send_attempts });
+      }
+      return Promise.resolve();
+    },
+    unsentAlerts: () => Promise.resolve(ownerAlerts.filter((r) => !r.sent_at && r.send_attempts < 5
+      && new Date(r.created_at).getTime() > now().getTime() - 2 * DAY).map((r) => ({ ...r }))),
+    dismissAlerts(orderId, kinds) {
+      const hit = ownerAlerts.filter((r) => r.order_id === orderId && kinds.includes(r.kind) && !r.dismissed_at);
+      for (const r of hit) r.dismissed_at = now().toISOString();
+      if (hit.length) ev(orderId, 'owner_alerts_dismissed', { count: hit.length, kinds });
+      return Promise.resolve(hit.length);
+    },
+    dismissAlert(id) {
+      const r = ownerAlerts.find((x) => x.id === id);
+      if (!r || r.dismissed_at) return Promise.resolve(false);
+      r.dismissed_at = now().toISOString();
+      if (r.order_id) ev(r.order_id, 'owner_alerts_dismissed', { count: 1, alert: id });
+      return Promise.resolve(true);
+    },
+    getOwnerSettings: () => Promise.resolve(structuredClone(ownerSettings)),
+    updateOwnerSettings(p) {
+      for (const [k, v] of Object.entries(p)) if (v !== undefined) (ownerSettings as unknown as Record<string, unknown>)[k] = structuredClone(v);
+      return Promise.resolve();
     },
     ping: () => Promise.resolve(),
   };
