@@ -5,7 +5,7 @@ import { MAX_BRIEF_CHARS } from '../_shared/markdown.ts';
 import { briefPdf } from '../_shared/briefPdf.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
-import { RESOLVED_BY } from '../_shared/alerts.ts';
+import { raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink, shortDate } from '../_shared/orders.ts';
 
@@ -38,14 +38,21 @@ async function link(deps: Deps, o: OrderRow): Promise<string | null> {
  * Spec §13, stage submitted rule: a hold that ran out before the first brief gets its second chance when the brief is
  * sent (open_second_chance, now that the stage is brief), so the email can offer Confirm your card by its end. An update
  * repeats the offer while that window is open and unused. Returns the window's end, or null when there is none to offer.
+ * If the window cannot be opened the order would never close, so the owner gets a `stuck` alert (second chance not opened).
  */
 async function secondChance(deps: Deps, o: OrderRow, first: boolean, now: Date): Promise<string | null> {
   if (o.payment_state !== 'hold_expired') return null;
   if (first) {
-    return await deps.db.openSecondChance(o.id).catch(() => {
+    const until = await deps.db.openSecondChance(o.id).catch(() => null);
+    if (until === null && !o.second_chance_until) {
+      // The brief went out but the hold has no window: the hourly job would never close the order. Tell the owner (R20).
       console.error('owner_brief_second_chance_failed');
-      return null;
-    });
+      await raiseAlert(deps, {
+        orderId: o.id, kind: 'stuck', dedupeKey: `second_chance_open:${o.id}`, order: { number: o.number, plan: o.plan },
+        extra: 'second chance not opened',
+      }).catch(() => console.warn('alert_failed', 'stuck'));
+    }
+    return until;
   }
   return !o.second_chance_used && o.second_chance_until && new Date(o.second_chance_until) > now ? o.second_chance_until : null;
 }

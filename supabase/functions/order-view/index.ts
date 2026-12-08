@@ -34,7 +34,7 @@ const photoCount = (uploads: unknown) =>
 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
- * other orders. confirmable: the order has a hold intent (Confirm your card can work). secondChanceUntil (spec §13):
+ * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
  * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  */
 export function makeHandler(deps: Deps) {
@@ -45,8 +45,10 @@ export function makeHandler(deps: Deps) {
       number: o.number, firstName: o.first_name ?? '', stage: o.stage, paymentState: o.payment_state, plan: o.plan,
       feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, createdAt: o.created_at ?? null,
       summary: cards(o.summary),
-      // a failed hold the client can finish with Confirm your card (hold-confirm needs the intent); never the id itself
-      confirmable: o.hold_intent != null,
+      // a failed hold the client can finish with Confirm your card (hold-confirm needs the intent); never the id itself.
+      // A second-chance hold (second_chance_used) only while its window is open, as hold-confirm decides.
+      confirmable: o.hold_intent != null
+        && !(o.second_chance_used && !(o.second_chance_until && new Date(o.second_chance_until) > deps.now())),
       // what the client asked for, beside the summary: their links and how many photos they added
       refLinks: refLinks(o.answers),
       photos: photoCount(o.uploads),

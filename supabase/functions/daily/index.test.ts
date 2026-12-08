@@ -334,3 +334,86 @@ Deno.test('daily with no OWNER_EMAIL and stuck orders is still ok and logs nothi
   assertEquals(r.body.steps.stuck, { flagged: 2 });
   assert(!r.logs.includes('owner_alert_failed'), r.logs);
 });
+
+// ---------- orphan uploads and orphan brief PDFs ----------
+
+const agoD = (ms: number) => new Date(T0.getTime() - ms).toISOString();
+
+Deno.test('orphanUploads removes a drafts/ folder with no draft row once its newest object is over a day old; others stay', async () => {
+  const s = setup();
+  const live = crypto.randomUUID();
+  const ordered = crypto.randomUUID();
+  s.db.drafts.push({ id: live, email: null, answers: {}, uploads: [], step: 1, created_at: agoD(30 * DAY), expires_at: new Date(T0.getTime() + DAY).toISOString() } as unknown as DraftRow);
+  const orphan = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const fresh = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const mixed = 'aaaaaaaa-0000-4000-8000-000000000003';
+  await seedOrder(s.db, { draft_id: ordered });
+  const put = (p: string, ago: number) => (s.db.objects.add(p), s.db.objectTimes.set(p, agoD(ago)));
+  put(`drafts/${orphan}/0.jpg`, 2 * DAY);
+  put(`drafts/${orphan}/1.jpg`, 3 * DAY);
+  put(`drafts/${live}/0.jpg`, 9 * DAY); // has a draft row
+  put(`drafts/${ordered}/0.jpg`, 9 * DAY); // an order was made from it: its photos may still be moving
+  put(`drafts/${fresh}/0.jpg`, H); // newer than a day
+  put(`drafts/${mixed}/0.jpg`, 5 * DAY);
+  put(`drafts/${mixed}/1.jpg`, H); // newest object is recent: the folder stays whole
+  put('orders/o1/0.jpg', 9 * DAY); // not a drafts/ object
+  const r = await run(s);
+  assertEquals(r.status, 200);
+  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 2, failed: 0 });
+  assertEquals([...s.db.objects].sort(), [
+    `drafts/${live}/0.jpg`, `drafts/${ordered}/0.jpg`, `drafts/${fresh}/0.jpg`, `drafts/${mixed}/0.jpg`, `drafts/${mixed}/1.jpg`, 'orders/o1/0.jpg',
+  ].sort());
+  assert(!r.text.includes(orphan), 'counts only');
+  const again = await run(s);
+  assertEquals(again.body.steps.orphanUploads, { folders: 0, objects: 0, failed: 0 });
+});
+
+Deno.test('orphanUploads removes at most 200 folders a run', async () => {
+  const s = setup();
+  for (let i = 0; i < 205; i++) {
+    const p = `drafts/${crypto.randomUUID()}/0.jpg`;
+    s.db.objects.add(p);
+    s.db.objectTimes.set(p, agoD(3 * DAY));
+  }
+  const r = await run(s);
+  assertEquals(r.body.steps.orphanUploads, { folders: 200, objects: 200, failed: 0 });
+  assertEquals(s.db.objects.size, 5);
+});
+
+Deno.test('orphanBriefs removes a briefs/ object over a day old that no briefs row references, at most 200 a run', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, {});
+  const put = (p: string, ago: number) => (s.db.briefObjects.set(p, new Uint8Array([1])), s.db.briefObjectTimes.set(p, agoD(ago)));
+  const kept = `${o.id}/v1-${crypto.randomUUID()}.pdf`;
+  const orphan = `${o.id}/v2-${crypto.randomUUID()}.pdf`;
+  const young = `${o.id}/v3-${crypto.randomUUID()}.pdf`;
+  put(kept, 5 * DAY);
+  put(orphan, 2 * DAY);
+  put(young, H); // an upload that is still being sent
+  s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: null, pdf_path: kept, counted: false, created_at: agoD(5 * DAY) });
+  const r = await run(s);
+  assertEquals(r.body.steps.orphanBriefs, { removed: 1, failed: 0 });
+  assertEquals([...s.db.briefObjects.keys()].sort(), [kept, young].sort());
+  assert(!r.text.includes(o.id), 'counts only');
+
+  for (let i = 0; i < 203; i++) put(`${o.id}/v9-${crypto.randomUUID()}.pdf`, 3 * DAY);
+  const big = await run(s);
+  assertEquals(big.body.steps.orphanBriefs, { removed: 200, failed: 0 });
+  assertEquals(s.db.briefObjects.size, 2 + 3);
+});
+
+Deno.test('orphanUploads and orphanBriefs: a storage failure on one folder is counted and the rest go on', async () => {
+  const s = setup();
+  const a = 'aaaaaaaa-0000-4000-8000-00000000000a';
+  const b = 'aaaaaaaa-0000-4000-8000-00000000000b';
+  for (const id of [a, b]) {
+    s.db.objects.add(`drafts/${id}/0.jpg`);
+    s.db.objectTimes.set(`drafts/${id}/0.jpg`, agoD(3 * DAY));
+  }
+  const real = s.db.removeDraftObjects.bind(s.db);
+  s.db.removeDraftObjects = (id) => id === a ? Promise.reject(new Error('storage_error')) : real(id);
+  const r = await run(s);
+  assertEquals(r.body.steps.orphanUploads, { folders: 1, objects: 1, failed: 1 });
+  assertEquals(r.body.ok, false);
+  assert(r.logs.includes('orphan_uploads_failed'));
+});

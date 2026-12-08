@@ -301,9 +301,10 @@ async function onAmountCapturableUpdated(deps: Deps, pi: Obj): Promise<void> {
     if (retryable(e)) throw e;
   }
   // released / captured / hold_expired / held / capturing / releasing are not in `from`: ignored; a repeat is a no-op.
-  // A second-chance hold (spec §13) ends here the same way; its new end is the approve-by date.
+  // A second-chance hold (spec §13) ends here the same way; its new end is the approve-by date. The card the client
+  // confirmed with is kept as the order's payment method, so a later hold (a second chance) never uses a stale card.
   if (await deps.db.setPaymentState(o.id, ['fee_paid', 'hold_failed'], 'held', 'hold_confirmed', { intent: id },
-    { holdExpiresAt: holdExpiry(deps, full) })) {
+    { holdExpiresAt: holdExpiry(deps, full), paymentMethod: idOf(pi.payment_method) ?? idOf(full?.payment_method) ?? null })) {
     await deps.db.dismissAlerts(o.id, RESOLVED_BY.hold_confirmed).catch(() => console.warn('alert_dismiss_failed', 'hold_confirmed'));
   }
 }

@@ -10,6 +10,11 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - Owner setup guide: `docs/setup.md`.
 - **First deploy and live fixes (2026-12-07).** Setup §3–9 is done, and the site is live in Stripe's sandbox. On the first test, every save failed with a 500: new Supabase projects don't give `service_role` table access, which migration 0011 fixed. The owner then reviewed the summary and plan screens, which led to the per-card summary updates and the plan lines (migration 0012, design and plan dated 2026-12-07). The owner test session (setup.md §10) continues from step 1.
 - **Pearl cube, intro, order page and email summaries (2026-12-07).** The owner's second test led to: the pearl cube on the question pages and the Thank you page, an intro after Begin, pearl app icons, a fuller order page, and the client's request in the order and save-for-later emails, with replies going to `team@ninthwindow.app` (ImprovMX, set up). Design and plan are dated 2026-12-07. Marketing material should use the pearl cube images (`apps/client/public/icons/icon-512.png`, `email-cube.png`).
+- **Plan 2 (the business app) is built (2026-12-08), on branch `claude/festive-ride-x709oe`; the owner merges it through a pull request.**
+  - What it is: the Floor at `ninthwindow.app/floor/` (an installable app, passkey sign-in with an email-link recovery); sound-coded Pushover alerts with an email fallback and an hourly job; sending a brief and up to 3 updates (PDF copy, email, optional text); close an order for the client; key renewal reminders and settings; one client-confirmed second chance when a card hold runs out, then brief-only; optional order-update texts (off).
+  - Plan: `docs/superpowers/plans/2026-12-08-plan-2-business-app.md`. Spec: `docs/superpowers/specs/2026-12-08-plan-2-business-app-design.md`. Every ruling: `docs/decisions.md`, section "Plan 2: the business app".
+  - Plan 1's carry-overs N-1, N-2, M-6 and M-8 and the stale `stripe_payment_method` are done. Still open from the Plan 1 list: M-7 (`clientIp` headers, checked in setup.md 10 step 10), the contract-test recommendation, and T12.
+  - Not yet run against the real services: the Supabase passkeys beta, UptimeRobot's Emergency alerts, Pushover, Twilio. The owner list below is what finishes that.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Source of truth for what to build
@@ -26,19 +31,6 @@ Read this first in a new session. It is the bridge between sessions. Everything 
 
 ## Next plans
 
-- **Plan 2: the business app (owner side).**
-  - The owner logs in by invitation, not sign-up.
-  - Owner RLS policies.
-  - The Floor shows orders, stages and payment states.
-  - The owner uploads the brief (`brief_path`).
-  - Approve and decline tools for the owner.
-  - Surface `checkout_rejected`, `hold_expiring` and stuck orders.
-  - Carry-overs in `docs/decisions.md` that are tagged Plan 2:
-    - N-1 and N-2: owner alerts;
-    - M-6: drop `hold_pending`;
-    - M-8: orphaned upload files;
-    - the stale `stripe_payment_method` after hold-confirm.
-  - Owner request: reminders on the Floor to renew keys. The Supabase deploy token is due 2027-03-02 and the Anthropic key 2027-12-02. See "Owner requests for Plan 2" in `docs/decisions.md`.
 - **Plan 3:** the /studio mod, the usage meter, and Skill Scout. The usage meter must split client-order usage into build and revision work (owner request: "Owner requests for Plans 3 and 4" in `docs/decisions.md`).
 - **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor. Revision costs are weighed against the price, labor and expenses (same request).
 - **Brainstorm with the owner:** what else each tier could include, without piling on options (owner request, 2026-12-07). Today the tiers differ only in revisions.
@@ -46,7 +38,25 @@ Read this first in a new session. It is the bridge between sessions. Everything 
 - **Portfolio page (owner idea, 2026-12-08, not scheduled):** our own apps and, later, finished client work with reviews, in two tabs. Notes: `docs/backlog/portfolio.md`. Brainstorm it once there is something to show.
 - **Revision model, for Plan 2 and later:** the business plan's offer section ("How revisions work"). Starter: 3 rounds within 72 hours. 2 weeks: up to 14 rounds. 30 days: changes any day, up to 3 rounds a day.
 
-How to start Plan 2: brainstorm it against the design brief with the owner (the chop-it-up and brainstorming skills). Then write the plan into `docs/superpowers/plans/`, then build it with subagent-driven development, as in Plan 1.
+How to start Plan 3: brainstorm it with the owner first (the brainstorming skill), then write the plan into `docs/superpowers/plans/`, then build it with subagent-driven development, as in Plans 1 and 2.
+
+## Owner to do for the business app (Plan 2; `docs/setup.md` section 12 and 8b)
+
+After the pull request is merged and deployed (setup.md 9), these are the owner's. Nothing here was verified against the live services.
+
+- **Unverified, check each on screen:**
+  - [ ] **The Supabase passkeys beta switch** on the project (setup 12.4, step 5), and its site settings (relying party ID `ninthwindow.app`, origin `https://ninthwindow.app`). The field names may differ because it is a beta. If the switch is missing, the email sign-in link still works; tell Claude so the fallback is planned.
+  - [ ] **UptimeRobot's Emergency-priority alerts** (setup 12.2). Confirm the Pushover integration offers Emergency for "down" and rings the phone. If not, the fallback is UptimeObserver.
+- **New secrets** (Supabase function secrets only, setup 8b; never in a file or in GitHub):
+  - [ ] `OWNER_USER_ID`: the owner's Supabase user id (setup 12.4). Until it is set, every owner function refuses everyone.
+  - [ ] `OWNER_EMAIL`: already in the secrets table; it is also where an alert goes when Pushover cannot be reached.
+  - [ ] `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (setup 12.1). Pushover costs a one-off $4.99 per platform after a 30-day trial.
+  - [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM`: **optional**, see below.
+  - [ ] `hourly_url` in Supabase Vault, beside `daily_url` (setup 8c-2). It is a Vault entry, not a function secret.
+  - Anything else setup.md 8b lists that is not yet set: `DAILY_CRON_SECRET` is shared by the daily and hourly jobs.
+- [ ] **The Gmail label** for client mail to `team@ninthwindow.app` (setup 12.3).
+- **Twilio is optional.** Skip it and nothing breaks. The Texts to clients toggle (Floor, Settings) stays **off** until Twilio approves the toll-free number, which can take days (setup 12.5). Clients can tick "Text me order updates" only once it is on.
+- [ ] Add the owner user in Supabase and turn off sign-ups (setup 12.4, steps 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
 
 ## Owner setup progress (`docs/setup.md`)
 
@@ -61,7 +71,7 @@ How to start Plan 2: brainstorm it against the design brief with the owner (the 
 - [x] Turnstile (§6).
 - [x] Anthropic (§7): API key `ninthwindow`, made 2026-12-07, expires 2027-12-07.
 - [ ] Secrets and variables (§8), then first deploy (§9).
-- [ ] Decide how replies to `team@ninthwindow.app` reach the owner (GoDaddy forwarding, or a reply-to in Plan 2).
+- [x] Replies to `team@ninthwindow.app` reach the owner through ImprovMX forwarding (set up 2026-12-07); the Gmail label for them is setup 12.3.
 - [ ] Owner test session: setup.md §10. Going live: §11.
 - Business admin, on the owner's side: the LLC registration is pending; then the EIN, the bank (Relay or Mercury suggested), and D-U-N-S.
 

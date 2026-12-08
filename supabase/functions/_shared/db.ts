@@ -148,7 +148,7 @@ export interface Db {
   /** Guarded transition + order_events row in one transaction. False (nothing written) when the state is not in `from`. */
   setPaymentState(
     orderId: string, from: string[], to: string, kind: string, detail: Record<string, unknown>,
-    patch?: { holdIntent?: string | null; holdExpiresAt?: string | null },
+    patch?: { holdIntent?: string | null; holdExpiresAt?: string | null; paymentMethod?: string | null },
   ): Promise<boolean>;
   /**
    * order-approve step 1 (SQL claim_approve, row lock): while stage='brief' and payment_state='held' with an unexpired
@@ -191,6 +191,12 @@ export interface Db {
   uploadBriefPdf(path: string, pdf: Uint8Array): Promise<void>;
   /** Deletes one object from the `briefs` bucket; an object that is already gone is fine. */
   deleteBriefObject(path: string): Promise<void>;
+  /** Objects in the `briefs` bucket (paths `<orderId>/<file>`, at most 2000 scanned) with their creation time (ISO). */
+  listBriefObjects(): Promise<{ path: string; created: string }[]>;
+  /** True when a `briefs` row (a sent version) points at this path. */
+  briefPathReferenced(path: string): Promise<boolean>;
+  /** Orders closed brief-only by the hourly job in the last 3 days whose brief_only_closed email is not marked sent. */
+  unsentClosedEmails(): Promise<string[]>;
   /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
   /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
@@ -233,6 +239,10 @@ export interface Db {
   expiredDrafts(): Promise<string[]>;
   /** Removes every object under `drafts/<id>/` in the `uploads` bucket; returns how many were removed (0 if none). */
   removeDraftObjects(draftId: string): Promise<number>;
+  /** Every folder under `drafts/` in the `uploads` bucket (at most 1000) with the newest object's time (ISO); a folder with no objects is left out. */
+  listDraftFolders(): Promise<{ draftId: string; newest: string }[]>;
+  /** True while the draft has a row, or an order was made from it (its photos may still be on their way to the order). */
+  draftExists(draftId: string): Promise<boolean>;
   /** Deletes the draft row if it is (still) deletable under the expiredDrafts rule. */
   deleteExpiredDraft(draftId: string): Promise<boolean>;
   /** Writes hold_expiring for held orders (stage submitted/brief) whose hold ends within 24 h, at most once per order per
@@ -393,6 +403,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('set_payment_state', {
         p_order: orderId, p_from: from, p_to: to, p_kind: kind, p_detail: detail,
         p_hold_intent: patch.holdIntent ?? null, p_hold_expires_at: patch.holdExpiresAt ?? null,
+        p_payment_method: patch.paymentMethod ?? null,
       })) as boolean;
     },
     async claimApprove(orderId) {
@@ -464,6 +475,36 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async deleteBriefObject(path) {
       const r = await sb.storage.from('briefs').remove([path]);
       if (r.error) throw new Error('storage_error');
+    },
+    async listBriefObjects() {
+      const bucket = sb.storage.from('briefs');
+      const top = await bucket.list('', { limit: 1000 });
+      if (top.error) throw new Error('storage_error');
+      const out: { path: string; created: string }[] = [];
+      for (const dir of (top.data ?? []).filter((f) => f.id === null)) {
+        if (out.length >= 2000) break;
+        const r = await bucket.list(dir.name, { limit: 100 });
+        if (r.error) throw new Error('storage_error');
+        for (const f of (r.data ?? []).filter((x) => x.id !== null)) {
+          out.push({ path: `${dir.name}/${f.name}`, created: f.created_at ?? new Date().toISOString() });
+        }
+      }
+      return out;
+    },
+    async briefPathReferenced(path) {
+      const r = must(await sb.from('briefs').select('id').eq('pdf_path', path).limit(1)) as { id: number }[] | null;
+      return (r?.length ?? 0) > 0;
+    },
+    async unsentClosedEmails() {
+      const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      const closed = (must(await sb.from('order_events').select('order_id').eq('kind', 'brief_only').eq('detail->>via', 'hourly')
+        .gte('at', since).limit(100)) as { order_id: string }[] | null) ?? [];
+      const ids = [...new Set(closed.map((r) => r.order_id))];
+      if (ids.length === 0) return [];
+      const mails = (must(await sb.from('order_events').select('order_id,detail').eq('kind', 'email_brief_only_closed').in('order_id', ids)) as
+        { order_id: string; detail: { sent_at?: unknown } | null }[] | null) ?? [];
+      const sent = new Set(mails.filter((m) => !!m.detail?.sent_at).map((m) => m.order_id));
+      return ids.filter((id) => !sent.has(id));
     },
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
@@ -539,6 +580,25 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const d = await bucket.remove(paths);
       if (d.error) throw new Error('storage_error');
       return (d.data ?? []).length;
+    },
+    async listDraftFolders() {
+      const bucket = sb.storage.from('uploads');
+      const top = await bucket.list('drafts', { limit: 1000 });
+      if (top.error) throw new Error('storage_error');
+      const out: { draftId: string; newest: string }[] = [];
+      for (const dir of (top.data ?? []).filter((f) => f.id === null)) {
+        const r = await bucket.list(`drafts/${dir.name}`, { limit: 100 });
+        if (r.error) throw new Error('storage_error');
+        const times = (r.data ?? []).filter((f) => f.id !== null).map((f) => f.created_at ?? f.updated_at ?? '').filter(Boolean);
+        if (times.length) out.push({ draftId: dir.name, newest: times.sort().at(-1)! });
+      }
+      return out;
+    },
+    async draftExists(draftId) {
+      const d = must(await sb.from('drafts').select('id').eq('id', draftId).limit(1)) as { id: string }[] | null;
+      if ((d?.length ?? 0) > 0) return true;
+      const o = must(await sb.from('orders').select('id').eq('draft_id', draftId).limit(1)) as { id: string }[] | null;
+      return (o?.length ?? 0) > 0;
     },
     async deleteExpiredDraft(draftId) {
       return must(await sb.rpc('delete_expired_draft', { p_draft: draftId })) as boolean;
@@ -637,6 +697,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   briefs: (BriefRow & { order_id: string })[];
   /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
   briefObjects: Map<string, Uint8Array>;
+  /** Creation times (ISO) for tests: a path missing here counts as created now. */
+  objectTimes: Map<string, string>;
+  briefObjectTimes: Map<string, string>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -659,6 +722,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   let alertSeq = 0;
   const briefs: (BriefRow & { order_id: string })[] = [];
   const briefObjects = new Map<string, Uint8Array>();
+  const objectTimes = new Map<string, string>();
+  const briefObjectTimes = new Map<string, string>();
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const DAY = 86_400_000;
@@ -669,7 +734,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -778,6 +843,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       o.payment_state = to;
       if (patch.holdIntent) o.hold_intent = patch.holdIntent;
       if (patch.holdExpiresAt) o.hold_expires_at = patch.holdExpiresAt;
+      if (patch.paymentMethod) o.stripe_payment_method = patch.paymentMethod;
       return Promise.resolve(true);
     },
     // Mirror claim_approve / complete_approve / claim_decline (pgTAP tests the real ones, incl. the 5-minute takeover
@@ -894,7 +960,15 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     deleteBriefObject(path) {
       briefObjects.delete(path);
+      briefObjectTimes.delete(path);
       return Promise.resolve();
+    },
+    listBriefObjects: () => Promise.resolve([...briefObjects.keys()].map((path) => ({ path, created: briefObjectTimes.get(path) ?? now().toISOString() }))),
+    briefPathReferenced: (path) => Promise.resolve(briefs.some((b) => b.pdf_path === path)),
+    unsentClosedEmails() {
+      const ids = new Set(orderEvents.filter((e) => e.kind === 'brief_only' && e.detail.via === 'hourly'
+        && now().getTime() - new Date(e.at ?? now()).getTime() <= 3 * DAY).map((e) => e.order_id!));
+      return Promise.resolve([...ids].filter((id) => !orderEvents.some((e) => e.order_id === id && e.kind === 'email_brief_only_closed' && !!e.detail.sent_at)));
     },
     // Mirrors SQL send_brief (pgTAP tests the real one, including the row lock).
     sendBrief(b) {
@@ -985,6 +1059,17 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       for (const p of [...objects]) if (p.startsWith(`drafts/${draftId}/`)) n += objects.delete(p) ? 1 : 0;
       return Promise.resolve(n);
     },
+    listDraftFolders() {
+      const newest = new Map<string, string>();
+      for (const p of objects) {
+        const m = /^drafts\/([^/]+)\//.exec(p);
+        if (!m) continue;
+        const t = objectTimes.get(p) ?? now().toISOString();
+        if (t > (newest.get(m[1]) ?? '')) newest.set(m[1], t);
+      }
+      return Promise.resolve([...newest].map(([draftId, n]) => ({ draftId, newest: n })));
+    },
+    draftExists: (draftId) => Promise.resolve(drafts.some((d) => d.id === draftId) || orders.some((o) => o.draft_id === draftId)),
     deleteExpiredDraft(draftId) {
       const i = drafts.findIndex((d) => d.id === draftId && deletable(d));
       if (i >= 0) drafts.splice(i, 1);

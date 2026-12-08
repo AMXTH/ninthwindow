@@ -457,6 +457,25 @@ Deno.test('payment_intent.amount_capturable_updated: a confirmed hold_failed hol
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_confirmed').length, 1);
 });
 
+Deno.test('payment_intent.amount_capturable_updated stores the card the client confirmed with (a changed payment method)', async () => {
+  const s = setup({ hold: (n) => ({ status: 200, body: { id: `pi_hold_${n}`, status: 'requires_action' } }) });
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  const o = s.db.orders[0];
+  const before = o.stripe_payment_method;
+  assert(before && before !== 'pm_other_card');
+  const pi = (pm: unknown) => ({ id: 'pi_hold_1', object: 'payment_intent', status: 'requires_capture', amount_capturable: 8400, payment_method: pm });
+  await deliver(s.deps, event('evt_pm1', 'payment_intent.amount_capturable_updated', pi('pm_other_card')));
+  assertEquals([o.payment_state, o.stripe_payment_method], ['held', 'pm_other_card']);
+  // an expanded payment_method object counts too; a replay or a refused transition changes nothing
+  o.payment_state = 'hold_failed';
+  await deliver(s.deps, event('evt_pm2', 'payment_intent.amount_capturable_updated', pi({ id: 'pm_third' })));
+  assertEquals(o.stripe_payment_method, 'pm_third');
+  o.payment_state = 'released';
+  await deliver(s.deps, event('evt_pm3', 'payment_intent.amount_capturable_updated', pi('pm_ignored')));
+  assertEquals(o.stripe_payment_method, 'pm_third', 'a refused transition keeps the stored card');
+});
+
 Deno.test('a Stripe outage on the hold returns 500 so Stripe retries; the retry places the hold', async () => {
   let fail = true;
   const s = setup({ hold: (n) => fail ? { status: 500, body: { error: { type: 'api_error' } } } : { status: 200, body: { id: `pi_hold_${n}`, status: 'requires_capture' } } });

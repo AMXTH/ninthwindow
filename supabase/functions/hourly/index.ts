@@ -25,6 +25,8 @@ import { orderLink } from '../_shared/orders.ts';
  *               confirmed (requires_capture, or processing / succeeded) is skipped and never closed (Review Focus 5:
  *               the webhook moves it to held); an unconfirmed one is cancelled (cancel-<pi>-brief-only). Then
  *               close_brief_only, the brief_only_closed email, and the order's alerts dismissed (RESOLVED_BY.closed).
+ *               The email is claimed like the order emails (email_brief_only_closed) and sent without a button when
+ *               there is no link; a failed send releases the claim and a later run (up to 3 days) sends it.
  *               A Stripe or database failure leaves the order for the next hour (failed).
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
@@ -103,6 +105,7 @@ async function secondChance(deps: Deps, run: Run) {
   const rows = await deps.db.lapsedSecondChances();
   const c = { due: rows.length, closed: 0, skipped: 0, failed: 0, deferred: 0 };
   const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', timed(deps));
+  const tried = new Set<string>();
   for (const row of rows) {
     if (overBudget(deps, run)) {
       c.deferred++;
@@ -128,20 +131,42 @@ async function secondChance(deps: Deps, run: Run) {
       continue;
     }
     await deps.db.dismissAlerts(row.id, RESOLVED_BY.closed).catch(() => console.warn('alert_dismiss_failed', 'closed'));
+    tried.add(row.id);
     if (!(await closedEmail(deps, row.id))) c.failed++;
+  }
+  // A close whose email failed on an earlier run is no longer listed above (the order is declined): send it now.
+  for (const id of await deps.db.unsentClosedEmails()) {
+    if (tried.has(id)) continue;
+    if (overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    if (!(await closedEmail(deps, id))) c.failed++;
   }
   return c;
 }
 
-/** The client's brief_only_closed email, with their order link (the brief stays readable there). False when it failed. */
+/**
+ * The client's brief_only_closed email, at most once per order (the same claim as the webhook's order emails: claim,
+ * send, mark sent, release the claim if the send fails, so a later run tries again). The link is their order page (the
+ * brief stays readable there); with no link the email goes out without the button. False when the send failed.
+ */
 async function closedEmail(deps: Deps, orderId: string): Promise<boolean> {
+  const kind = 'email_brief_only_closed';
   try {
     const o = await deps.db.getOrder(orderId);
     if (!o?.client_email) return true;
-    const secret = deps.env('ORDER_TOKEN_SECRET');
-    const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
-    await sendEmail(o.client_email, 'brief_only_closed', { link, number: String(o.number) },
-      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed(deps));
+    if (!(await deps.db.claimOrderEmail(orderId, kind))) return true; // sent already, or another run is sending it
+    try {
+      const secret = deps.env('ORDER_TOKEN_SECRET');
+      const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+      await sendEmail(o.client_email, 'brief_only_closed', { link, number: String(o.number) },
+        { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed(deps));
+    } catch (e) {
+      await deps.db.releaseOrderEmail(orderId, kind).catch(() => {});
+      throw e;
+    }
+    await deps.db.markOrderEmailSent(orderId, kind);
     return true;
   } catch (e) {
     console.warn('brief_only_email_failed', reason(e));

@@ -21,6 +21,10 @@ import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
  *              so the run stays well inside pg_net's 60 s timeout.
  *   expire     drafts expired over 4 days ago (0010: past Stripe's 3-day webhook retries) and not referenced by an order:
  *              their drafts/<id>/ uploads, then the row.
+ *   orphanUploads  drafts/<id>/ folders in the uploads bucket that have no draft row (and no order made from the draft)
+ *              and whose newest object is over a day old: the objects are removed. Counts only, at most 200 folders a run.
+ *   orphanBriefs   objects in the briefs bucket over a day old that no briefs row points at (a send that threw after
+ *              the upload): removed. Counts only, at most 200 a run.
  *   holds      hold_expiring event for held orders whose hold ends within 24 h (at most one per order per UTC day).
  *   keepalive  select 1, so the free project never pauses.
  *   rateHits   rate_hits windows older than 1 day.
@@ -92,6 +96,43 @@ async function expire(deps: Deps) {
   return c;
 }
 
+const ORPHAN_AGE_MS = 24 * 3_600_000;
+const MAX_ORPHANS = 200;
+
+async function orphanUploads(deps: Deps) {
+  const c = { folders: 0, objects: 0, failed: 0 };
+  const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
+  for (const f of await deps.db.listDraftFolders()) {
+    if (c.folders >= MAX_ORPHANS) break;
+    try {
+      if (new Date(f.newest).getTime() >= cutoff || await deps.db.draftExists(f.draftId)) continue;
+      c.objects += await deps.db.removeDraftObjects(f.draftId);
+      c.folders++;
+    } catch (e) {
+      c.failed++;
+      console.warn('orphan_uploads_failed', reason(e));
+    }
+  }
+  return c;
+}
+
+async function orphanBriefs(deps: Deps) {
+  const c = { removed: 0, failed: 0 };
+  const cutoff = deps.now().getTime() - ORPHAN_AGE_MS;
+  for (const o of await deps.db.listBriefObjects()) {
+    if (c.removed >= MAX_ORPHANS) break;
+    try {
+      if (new Date(o.created).getTime() >= cutoff || await deps.db.briefPathReferenced(o.path)) continue;
+      await deps.db.deleteBriefObject(o.path);
+      c.removed++;
+    } catch (e) {
+      c.failed++;
+      console.warn('orphan_briefs_failed', reason(e));
+    }
+  }
+  return c;
+}
+
 async function capturing(deps: Deps) {
   const stuck = await deps.db.stuckCapturingOrders();
   const c = { stuck: stuck.length, approved: 0, held: 0, expired: 0, unresolved: 0, failed: 0 };
@@ -139,6 +180,8 @@ async function stuck(deps: Deps) {
 const STEPS: [string, (deps: Deps, sleep: Sleep) => Promise<Record<string, unknown>>][] = [
   ['reminders', reminders],
   ['expire', expire],
+  ['orphanUploads', orphanUploads],
+  ['orphanBriefs', orphanBriefs],
   ['holds', async (deps) => ({ flagged: await deps.db.flagExpiringHolds() })],
   ['keepalive', async (deps) => (await deps.db.ping(), { ok: true })],
   ['rateHits', async (deps) => ({ deleted: await deps.db.purgeRateHits() })],

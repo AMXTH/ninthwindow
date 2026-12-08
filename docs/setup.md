@@ -192,6 +192,7 @@ time. Either way the result is the same.
 | `EMAIL_FROM` | The sender line clients see (not secret, but set here) | You choose, on your verified domain |
 | `OWNER_EMAIL` | Where the hourly job emails an owner alert when Pushover cannot be reached (an order it could not finish, a refund to make). Alert kind, order number and plan only | Your own address (not secret, but set here) |
 | `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | Send your phone alerts through Pushover (step 12.1). Without them the alert goes to `OWNER_EMAIL` instead | Pushover → your NinthWindow application's API Token, and your own User Key |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | **Optional.** Send order-update texts to clients (step 12.5). Leave them out until Twilio approves your number; without them no text is ever sent | Twilio console home page (Account SID, Auth Token) and your toll-free number, as `+18885550100` |
 | `OWNER_USER_ID` | The one account allowed into the owner app: every owner function refuses any other signed-in user. A user id, not secret, but set here | Supabase → Authentication → Users → your row → User UID (step 12.4) |
 | `TURNSTILE_SECRET` | Checks the invisible bot test on the server | Cloudflare → Turnstile → your widget → Secret key |
 | `ANTHROPIC_API_KEY` | Writes the tidy summary of the client's answers | Anthropic console → API Keys (`sk-ant-…`) |
@@ -381,7 +382,7 @@ The site is live.
 
 ## 12. Business app: phone alerts and uptime
 
-Three small jobs, about 30 minutes in all. Do 12.1 first, because the other two use it. Step 8c-2 (the hourly job's Vault
+Five small jobs (the last one optional), about an hour in all. Do 12.1 first, because 12.2 uses it. Step 8c-2 (the hourly job's Vault
 entry) belongs here too: do it before 12.2 so the alerts have somewhere to come from.
 
 ### 12.1 Pushover: alerts on your phone
@@ -470,6 +471,13 @@ Only your account may use the owner app. Supabase Auth holds the account; nobody
    The recovery email link lands there.
 5. **Authentication** → **Sign In / Providers** (or **Settings**) → turn on **Passkeys** (beta). If the switch is not there,
    tell your developer; the email link still works meanwhile.
+   Passkeys are a beta, so the exact screen and field names may differ from what is written here. Check them on screen.
+   Beside the switch, set the passkey site settings to:
+   - **Relying party ID** (also shown as the **site** or **domain**): `ninthwindow.app`
+   - **Origin** (the allowed origin): `https://ninthwindow.app`
+
+   A passkey only works on the address it was made for, so the ID has no `https://` and no path, and the origin has no
+   trailing slash. If a field is missing or named differently, tell your developer rather than guessing.
 6. Also in **Authentication**, make sure **Allow new users to sign up** is off, so the invitation is the only way in.
 7. Check it after the owner app is deployed: open `https://ninthwindow.app/floor/`, ask for the sign-in link, and open it from
    your email. If you lose your passkey, the same email link signs you in again.

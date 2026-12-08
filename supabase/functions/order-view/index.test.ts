@@ -95,6 +95,20 @@ Deno.test('order-view: confirmable says whether a failed hold has an intent the 
   assert(!JSON.stringify(body).includes('pi_'));
 });
 
+Deno.test('order-view (R20): a second-chance hold is confirmable only while its window is open', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { stage: 'brief', payment_state: 'hold_failed', hold_intent: 'pi_re', second_chance_used: true, second_chance_until: '2026-12-07T10:00:00.000Z' });
+  const confirmable = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).confirmable;
+  assertEquals(await confirmable(), true, 'window still open (the order-kit clock is 2026-12-06T10:00Z)');
+  o.second_chance_until = '2026-12-06T09:59:59.000Z';
+  assertEquals(await confirmable(), false, 'window passed: hold-confirm would answer 409');
+  o.second_chance_used = false; // an ordinary failed hold has no window to pass
+  assertEquals(await confirmable(), true);
+  o.second_chance_used = true;
+  o.second_chance_until = null;
+  assertEquals(await confirmable(), false, 'used with no window recorded: not confirmable either');
+});
+
 Deno.test('order-view returns the client\'s links and a photo count, never the photo paths', async () => {
   const s = setupOrder();
   const o = await seedOrder(s.db, {

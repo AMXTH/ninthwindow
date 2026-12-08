@@ -209,6 +209,33 @@ Deno.test('owner-brief (§13): the first brief on an expired hold opens the seco
   assert(String(emails(s.calls)[1].text).includes('Do this by Wed 9 Dec.'));
 });
 
+Deno.test('owner-brief (R20): if the second chance cannot be opened after the first brief on an expired hold, the owner is alerted (kind and number only)', async () => {
+  const s = setup();
+  const o = await seed(s.db, { payment_state: 'hold_expired' });
+  s.db.openSecondChance = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Hi' }));
+    assertEquals(res.status, 200, 'the brief itself was sent');
+  });
+  assert(logs.includes('owner_brief_second_chance_failed'));
+  assertEquals(o.second_chance_until ?? null, null);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.order_id, a.title]),
+    [['stuck', `second_chance_open:${o.id}`, o.id, `Order stuck · #${o.number} · ${o.plan} · second chance not opened`]]);
+  assert(!emails(s.calls)[0].text.includes('Confirm your card'), 'no offer without a window');
+  // an update repeats nothing new: the same alert key, so no second alert
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# Again' }))).status, 200);
+  assertEquals(s.db.ownerAlerts.length, 1);
+});
+
+Deno.test('owner-brief (R20): no alert when the second chance opens, or on a held order', async () => {
+  const s = setup();
+  const a = await seed(s.db, { payment_state: 'hold_expired' });
+  assertEquals((await s.handler(req({ orderId: a.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  const b = await seed(s.db, { id: crypto.randomUUID(), number: 1002, token_hash: 'h2', stripe_session_id: 'cs_2' });
+  assertEquals((await s.handler(req({ orderId: b.id, expectedVersion: 0, markdown: '# Hi' }))).status, 200);
+  assertEquals(s.db.ownerAlerts.length, 0);
+});
+
 Deno.test('owner-brief (§13): an update after the chance was used or passed offers no card confirmation', async () => {
   const s = setup();
   const o = await seed(s.db, { stage: 'brief', brief_version: 1, payment_state: 'hold_expired', second_chance_used: true,

@@ -10,7 +10,7 @@ const ago = (h: number) => new Date(T0.getTime() - h * H).toISOString();
 const ahead = (h: number) => new Date(T0.getTime() + h * H).toISOString();
 
 function setup(opts: {
-  pushover?: 'ok' | 'down'; env?: Record<string, string | undefined>;
+  pushover?: 'ok' | 'down'; resend?: 'ok' | 'down'; env?: Record<string, string | undefined>;
   /** PaymentIntent id -> status, as Stripe answers a retrieve; a cancel answers canceled. */
   stripe?: Record<string, string>;
 } = {}) {
@@ -21,6 +21,8 @@ function setup(opts: {
   const mailText: string[] = [];
   const stripeCalls: string[] = [];
   let pushover = opts.pushover ?? 'ok';
+  let resend = opts.resend ?? 'ok';
+  const mailHtml: string[] = [];
   const f = ((url: string, init: RequestInit = {}) => {
     if (url === 'https://api.pushover.net/1/messages.json') {
       if (pushover === 'down') return Promise.resolve(new Response('{}', { status: 500 }));
@@ -28,6 +30,8 @@ function setup(opts: {
       return Promise.resolve(Response.json({ status: 1 }));
     }
     if (url === 'https://api.resend.com/emails') {
+      if (resend === 'down' && JSON.parse(String(init.body)).to !== 'owner@ninthwindow.app') return Promise.resolve(new Response('{}', { status: 500 }));
+      mailHtml.push(JSON.parse(String(init.body)).html);
       mail.push(JSON.parse(String(init.body)).subject);
       mailText.push(JSON.parse(String(init.body)).text);
       return Promise.resolve(Response.json({ id: 'e1' }));
@@ -45,7 +49,7 @@ function setup(opts: {
     ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, pushes, mail, mailText, stripeCalls, deps, setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -299,4 +303,49 @@ Deno.test('secondChance: a Stripe failure leaves the order for next hour (failed
   assertEquals(r.body.steps.secondChance, { due: 1, closed: 0, skipped: 0, failed: 1, deferred: 0 });
   assertEquals([o.stage, o.payment_state], ['brief', 'hold_failed']);
   assert(r.logs.includes('second_chance_failed'), r.logs);
+});
+
+// ---------- the brief_only_closed email is claimed, retried and never sent with an empty link ----------
+
+Deno.test('secondChance: a failed brief_only_closed email is retried on a later run, once, with the claim released between', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' }, resend: 'down' });
+  const o = await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  const first = await run(s);
+  assertEquals(first.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 1, deferred: 0 });
+  assertEquals(first.body.ok, false);
+  assertEquals([o.stage, s.mail.length], ['declined', 0]);
+  assert(!s.db.orderEvents.some((e) => e.kind === 'email_brief_only_closed'), 'the claim was released');
+  assert(first.logs.includes('brief_only_email_failed'));
+
+  s.setResend('ok');
+  const second = await run(s);
+  assertEquals(second.body.steps.secondChance, { due: 0, closed: 0, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(s.mailText[0].includes('https://ninthwindow.app/#order-'));
+  assertEquals(second.body.ok, true);
+
+  const third = await run(s);
+  assertEquals(s.mail.length, 1, 'sent once, marked sent, never again');
+  assertEquals(third.body.steps.secondChance.failed, 0);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_brief_only_closed' && e.detail.sent_at).length, 1);
+});
+
+Deno.test('secondChance: the retry gives up quietly for an order with no client email, and an in-flight claim is left alone', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled', pi_two: 'canceled' } });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old', client_email: null });
+  const flight = await seedOrder(s.db, { ...LAPSED, id: crypto.randomUUID(), number: 1002, payment_state: 'hold_expired', hold_intent: 'pi_two' });
+  await s.db.claimOrderEmail(flight.id, 'email_brief_only_closed'); // another run is sending it right now
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance, { due: 2, closed: 2, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail.length, 0);
+});
+
+Deno.test('secondChance: with no order link available the email goes out without the button, never with an empty href', async () => {
+  const s = setup({ stripe: { pi_old: 'canceled' }, env: { ORDER_TOKEN_SECRET: undefined } });
+  await seedOrder(s.db, { ...LAPSED, payment_state: 'hold_expired', hold_intent: 'pi_old' });
+  const r = await run(s);
+  assertEquals(r.body.steps.secondChance, { due: 1, closed: 1, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(s.mail, ['Your NinthWindow order is closed']);
+  assert(!/href=""/.test(s.mailHtml[0]) && !s.mailHtml[0].includes('Read your brief'), 'no button');
+  assert(s.mailText[0].includes('Your order is closed.'));
 });
