@@ -7,18 +7,25 @@ import { accessToken, config, signOut, NOT_OWNER, SIGNED_OUT } from './auth.ts';
  *
  * 401 (signed out, expired) and 403 (not the owner) sign out on this phone, which shows the sign-in screen and keeps
  * the address, so the owner comes back to the same screen (Review Focus 1). Every failure throws `OwnerError` with the
- * HTTP status and the server's `error` code; a network failure is status 0, `network`, and no answer in 20 s `timeout`.
+ * HTTP status and the server's `error` code; a network failure is status 0, `network`, and no answer in time (or an
+ * aborted signal) `timeout`. A 2xx whose body is not JSON is `bad_response`. Where there are plain words for the owner,
+ * they are the error's message.
+ *
+ * How long to wait: the caller's own `init.signal` if given; else `timeoutMs`; else 20 s, or 2 minutes for a FormData
+ * body (the brief PDF upload, up to 8 MB on a phone's signal). The limit covers reading the answer too.
  */
 export class OwnerError extends Error {
-  constructor(readonly status: number, readonly code: string) {
-    super(`${status} ${code}`);
+  constructor(readonly status: number, readonly code: string, words?: string) {
+    super(words ?? `${status} ${code}`);
     this.name = 'OwnerError';
   }
 }
 
 const TIMEOUT_MS = 20_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
+const TOO_SLOW = 'The server took too long to answer. Try again.';
 
-export async function ownerFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+export async function ownerFetch<T = unknown>(path: string, { timeoutMs, ...init }: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const token = await accessToken();
   if (!token) {
     await signOut(SIGNED_OUT);
@@ -29,14 +36,21 @@ export async function ownerFetch<T = unknown>(path: string, init: RequestInit = 
   headers.set('apikey', config.anonKey);
   if (typeof init.body === 'string' && !headers.has('content-type')) headers.set('content-type', 'application/json');
 
-  const signal = init.signal ?? AbortSignal.timeout(TIMEOUT_MS);
+  const signal = init.signal ?? AbortSignal.timeout(timeoutMs ?? (init.body instanceof FormData ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS));
   let res: Response;
   try {
     res = await fetch(`${config.functionsUrl}/${path.replace(/^\/+/, '')}`, { method: 'POST', ...init, headers, signal });
   } catch {
-    throw new OwnerError(0, signal.aborted ? 'timeout' : 'network');
+    throw signal.aborted ? new OwnerError(0, 'timeout', TOO_SLOW) : new OwnerError(0, 'network', 'No connection. Check your signal and try again.');
   }
-  const data = (await res.json().catch(() => null)) as (T & { error?: unknown }) | null;
+  let data: (T & { error?: unknown }) | null = null;
+  try {
+    data = (await res.json()) as T & { error?: unknown };
+  } catch {
+    if (signal.aborted) throw new OwnerError(0, 'timeout', TOO_SLOW);
+    // an error status without a JSON body is still that error; a success must have a JSON answer
+    if (res.ok) throw new OwnerError(res.status, 'bad_response', "The server's answer didn't make sense. Try again.");
+  }
   const code = typeof data?.error === 'string' ? data.error : 'http_error';
   if (res.status === 401 || res.status === 403) {
     await signOut(res.status === 403 ? NOT_OWNER : SIGNED_OUT);

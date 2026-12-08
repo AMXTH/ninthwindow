@@ -70,19 +70,27 @@ let started: Promise<void> | null = null;
 /** Reads the saved session (or an email link's) once, then follows sign-ins, refreshes and sign-outs. */
 export function startAuth(): Promise<void> {
   started ??= (async () => {
-    const { error } = await supabase.auth.initialize();
-    const { data } = await supabase.auth.getSession();
+    let session: Session | null = null;
+    let notice: string | null = null;
+    try {
+      const { error } = await supabase.auth.initialize();
+      session = (await supabase.auth.getSession()).data.session;
+      if (error) notice = linkErrorWords(error);
+    } catch {
+      // Auth could not start (storage blocked, a broken saved session): show sign-in rather than stay on loading
+      session = null;
+    }
     // a failed link leaves its error in the address; a good one leaves a bare '#'
     if (cameFromLink && (isAuthHash(location.hash) || location.hash === '#' || location.hash === '')) {
       history.replaceState(history.state, '', `${location.pathname}${location.search}`);
     }
-    useSession.setState({ status: data.session ? 'signedIn' : 'signedOut', session: data.session, notice: error ? linkErrorWords(error) : null });
-    supabase.auth.onAuthStateChange((event, session) => {
+    useSession.setState({ status: session ? 'signedIn' : 'signedOut', session, notice });
+    supabase.auth.onAuthStateChange((event, s) => {
       if (event === 'INITIAL_SESSION') return;
       // never call supabase from inside this callback: it runs under the client's lock
-      useSession.setState(session ? { status: 'signedIn', session } : { status: 'signedOut', session: null, offerPasskey: false });
+      useSession.setState(s ? { status: 'signedIn', session: s } : { status: 'signedOut', session: null, offerPasskey: false });
     });
-    if (data.session && cameFromLink) void offerPasskeyIfNone();
+    if (session && cameFromLink) void offerPasskeyIfNone();
   })();
   return started;
 }

@@ -138,6 +138,25 @@ test('the Dev tools tab is always there, signed in or out', async ({ page }) => 
   await expect(page.getByRole('dialog', { name: 'Dev tools' })).toContainText('#floor');
 });
 
+test("the Floor's Dev tools keep their own notes: the client /dev/ build's queue is not sent from here", async ({ page }) => {
+  await mockAuth(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('nw.notes.v1', JSON.stringify({ state: { notes: [{ id: 'c1', text: 'client dev note', tag: 'bug', at: 1,
+      context: { route: '#home', ua: 'ua', viewport: '1x1' } }] }, version: 0 }));
+  });
+  await page.goto('/floor/');
+  await page.getByRole('button', { name: 'Dev tools' }).click();
+  const panel = page.getByRole('dialog', { name: 'Dev tools' });
+  await expect(panel.getByRole('button', { name: 'Send to GitHub' })).toHaveText('0');
+  await expect(panel).not.toContainText('client dev note');
+  await panel.getByRole('textbox', { name: 'Note' }).fill('floor note');
+  await panel.getByRole('button', { name: 'Save note' }).click();
+  await expect(panel.getByRole('button', { name: 'Send to GitHub' })).toHaveText('1');
+  const stored = await page.evaluate(() => [localStorage.getItem('nw.notes.v1'), localStorage.getItem('nw.floor.notes.v1')]);
+  expect(stored[0]).not.toContain('floor note');
+  expect(stored[1]).toContain('floor note');
+});
+
 test('installs as NinthWindow Floor, with its own icon and scope', async ({ page, request }) => {
   await mockAuth(page);
   await page.goto('/floor/');

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuthApiError, AuthRetryableFetchError, AuthUnknownError, AuthImplicitGrantRedirectError } from '@supabase/supabase-js';
-import { linkErrorWords, passkeyErrorWords } from './auth.ts';
+import { linkErrorWords, passkeyErrorWords, startAuth, supabase, useSession } from './auth.ts';
 
 describe('sign-in errors in plain words', () => {
   it('a fingerprint prompt the owner closed', () => {
@@ -29,5 +29,15 @@ describe('sign-in errors in plain words', () => {
     expect(linkErrorWords(new AuthImplicitGrantRedirectError('Email link is invalid or has expired', { error: 'access_denied', code: 'otp_expired' })))
       .toBe('That login link has expired or was already used. Ask for a new one.');
     expect(linkErrorWords(new Error('x'))).toBe("That login link didn't work. Ask for a new one.");
+  });
+});
+
+describe('startAuth', () => {
+  it('falls back to signed out (never stuck loading) when Supabase Auth fails to start', async () => {
+    const init = vi.spyOn(supabase.auth, 'initialize').mockRejectedValue(new Error('storage blocked'));
+    expect(useSession.getState().status).toBe('loading');
+    await startAuth();
+    expect(useSession.getState()).toMatchObject({ status: 'signedOut', session: null });
+    init.mockRestore();
   });
 });

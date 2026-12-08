@@ -8,6 +8,7 @@ import { useSession } from '../auth.ts';
 
 /** The Floor, as the client's Dev tools panel sees it: its own routes, probe, review list and Rate gadgets. */
 const floorApp: DevApp = {
+  namespace: 'floor',
   here: () => hrefOf(parseRoute(location.hash)),
   useCtx: () => useFloorProbe((s) => s.ctx),
   reviews: reviews as ReviewItem[],

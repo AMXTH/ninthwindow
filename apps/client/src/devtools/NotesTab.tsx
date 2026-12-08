@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import './notes.css';
-import { useNotes, useGhToken, type Note, type NoteTag } from './store.ts';
+import { devKeys, notesStore, useGhToken, type Note, type NoteTag } from './store.ts';
 import type { ProbeCtx } from './probe.ts';
 import { sendQueued, notesAsText, needsUpdate, nailIssue, reviseIssue, sendRating } from './github.ts';
 import type { ReviewItem } from './reviews.ts';
-import { METRICS, averages, useRatings, type MetricKey } from './ratings.ts';
+import { METRICS, averages, ratingsStore, type MetricKey } from './ratings.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Key } from '../ui/Key.tsx';
 
@@ -13,6 +13,9 @@ import { Key } from '../ui/Key.tsx';
  * itself knows nothing of either app's routes.
  */
 export type DevApp = {
+  /** Keeps this app's notes, ratings and reviewed marks apart from another app's on the same origin (store.ts
+   * `devKeys`). Left out by the client site's /dev/ build, which keeps its original keys. */
+  namespace?: string;
   /** Where a note is written: the route with any token blanked (notes go to a public repo). */
   here(): string;
   /** The app's probe: extra context attached to every note (a hook, called on every render). */
@@ -44,8 +47,9 @@ function Pad({ label, tone, onPress, children }: { label: string; tone: PadTone;
 export function NotesTab({ app }: { app: DevApp }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>('notes');
-  const unsent = useNotes((s) => s.notes.filter((n) => !n.sent || needsUpdate(n)).length);
-  const reviewed = useReviewed();
+  const keys = devKeys(app.namespace);
+  const unsent = notesStore(keys.notes)((s) => s.notes.filter((n) => !n.sent || needsUpdate(n)).length);
+  const reviewed = useReviewed(keys.reviews);
   const pendingReviews = app.reviews.filter((r) => !reviewed.map[r.issue]).length;
   const badge = unsent + pendingReviews;
   return (
@@ -80,7 +84,7 @@ function NotesPane({ app }: { app: DevApp }) {
   const [hi, setHi] = useState(false);
   const [msg, setMsg] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const { notes, add, markSent, remove, edit } = useNotes();
+  const { notes, add, markSent, remove, edit } = notesStore(devKeys(app.namespace).notes)();
   const probe = app.useCtx();
   const token = useGhToken((s) => s.token);
   const pending = notes.filter((n) => !n.sent || needsUpdate(n)).length;
@@ -159,15 +163,15 @@ function NoteRow({ n, open, toggle, onEdit, onRemove }: { n: Note; open: boolean
 }
 
 type Reviewed = { map: Record<number, 'nailed' | 'revise'>; set(issue: number, v: 'nailed' | 'revise'): void };
-function useReviewed(): Reviewed {
-  const read = () => { try { return JSON.parse(localStorage.getItem('nw.reviews.v1') ?? '{}'); } catch { return {}; } };
+function useReviewed(key: string): Reviewed {
+  const read = () => { try { return JSON.parse(localStorage.getItem(key) ?? '{}'); } catch { return {}; } };
   const [map, setMap] = useState<Record<number, 'nailed' | 'revise'>>(read);
   return {
     map,
     set(issue, v) {
       const next = { ...map, [issue]: v };
       setMap(next);
-      try { localStorage.setItem('nw.reviews.v1', JSON.stringify(next)); } catch { /* memory only */ }
+      try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* memory only */ }
     },
   };
 }
@@ -261,7 +265,7 @@ function TokenBox() {
 
 function RatePane({ app }: { app: DevApp }) {
   const token = useGhToken((s) => s.token);
-  const { ratings, rater, add, setRater, markSent } = useRatings();
+  const { ratings, rater, add, setRater, markSent } = ratingsStore(devKeys(app.namespace).ratings)();
   const opts = app.gadgets;
   const [gadget, setGadget] = useState(() => (opts.some((o) => o.id === app.gadget()) ? app.gadget() : opts[0]!.id));
   const [scores, setScores] = useState<Partial<Record<MetricKey, number>>>({});

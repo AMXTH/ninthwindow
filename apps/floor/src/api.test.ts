@@ -72,4 +72,37 @@ describe('ownerFetch', () => {
     await expect(ownerFetch('owner-floor')).rejects.toMatchObject({ status: 0, code: 'network' });
     expect(auth.signOut).not.toHaveBeenCalled();
   });
+
+  it('a 2xx whose body is not JSON throws in plain words instead of answering null', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>', { status: 200 }));
+    const e = await ownerFetch('owner-floor').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(OwnerError);
+    expect(e).toMatchObject({ status: 200, code: 'bad_response', message: "The server's answer didn't make sense. Try again." });
+  });
+
+  it('a body that stops arriving (aborted or timed out) is a timeout, in plain words', async () => {
+    const abort = new AbortController();
+    fetchMock.mockImplementationOnce(async () => {
+      abort.abort();
+      return { ok: true, status: 200, json: () => Promise.reject(new DOMException('aborted', 'AbortError')) } as unknown as Response;
+    });
+    await expect(ownerFetch('owner-floor', { signal: abort.signal })).rejects.toMatchObject({
+      status: 0, code: 'timeout', message: 'The server took too long to answer. Try again.' });
+  });
+
+  it("uses the caller's own signal when given one", async () => {
+    const abort = new AbortController();
+    await ownerFetch('owner-floor', { signal: abort.signal });
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).signal).toBe(abort.signal);
+  });
+
+  it('waits 20 s by default, 2 minutes for a form upload (the brief PDF), or what the caller asks', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    await ownerFetch('owner-floor', { body: '{}' });
+    await ownerFetch('owner-brief', { body: new FormData() });
+    await ownerFetch('owner-brief', { body: new FormData(), timeoutMs: 5_000 });
+    expect(timeout.mock.calls.map((c) => c[0])).toEqual([20_000, 120_000, 5_000]);
+    expect('timeoutMs' in (fetchMock.mock.calls[2]![1] as object)).toBe(false);
+    timeout.mockRestore();
+  });
 });

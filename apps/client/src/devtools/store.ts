@@ -24,7 +24,19 @@ type NotesState = {
   edit(id: string, patch: Partial<Pick<Note, 'text' | 'tag' | 'priority'>>): void;
 };
 
-export const useNotes = create<NotesState>()(
+/**
+ * Where an app's Dev tools keep their notes, ratings and reviewed marks. The client site's /dev/ build keeps the
+ * original keys (no namespace), so what is already on the owner's phone survives; another app on the same origin (the
+ * Floor, namespace 'floor') gets its own, so "Send to GitHub" in one never sends the other's notes. The GitHub token
+ * stays shared: one owner, one repo, typed once.
+ */
+export type DevKeys = { notes: string; ratings: string; reviews: string };
+export const devKeys = (namespace?: string): DevKeys => {
+  const p = namespace ? `nw.${namespace}.` : 'nw.';
+  return { notes: `${p}notes.v1`, ratings: `${p}ratings.v1`, reviews: `${p}reviews.v1` };
+};
+
+const makeNotes = (name: string) => create<NotesState>()(
   persist(
     (set) => ({
       notes: [],
@@ -33,9 +45,16 @@ export const useNotes = create<NotesState>()(
       edit: (id, patch) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: Date.now() } : n)) })),
       remove: (id) => set((s) => ({ notes: s.notes.filter((n) => n.id !== id) })),
     }),
-    { name: 'nw.notes.v1', storage: createJSONStorage(safeStorage) },
+    { name, storage: createJSONStorage(safeStorage) },
   ),
 );
+const notesStores = new Map<string, ReturnType<typeof makeNotes>>();
+/** The notes store kept under `key` (one per key, made on first use). */
+export function notesStore(key: string): ReturnType<typeof makeNotes> {
+  let s = notesStores.get(key);
+  if (!s) notesStores.set(key, (s = makeNotes(key)));
+  return s;
+}
 
 /** The owner's GitHub token: typed into the panel, kept on this device only, never bundled. */
 export const useGhToken = create<{ token: string; setToken(t: string): void }>()(
