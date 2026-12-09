@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import './notes.css';
 import { devKeys, notesStore, useGhToken, type Note, type NoteTag } from './store.ts';
 import type { ProbeCtx } from './probe.ts';
-import { sendQueued, notesAsText, needsUpdate, nailIssue, reviseIssue, sendRating } from './github.ts';
+import { sendQueued, notesAsText, needsUpdate, nailIssue, reviseIssue, sendRating, fileLink, NOTES_REPO, REPO, type FileSource } from './github.ts';
+import { ACCEPT, dropFile, keepFile, keptFile, pickable, sizeWords, type NoteFile } from './attachments.ts';
 import type { ReviewItem } from './reviews.ts';
 import { METRICS, averages, ratingsStore, type MetricKey } from './ratings.ts';
 import { Icon, type IconName } from './icons.tsx';
@@ -34,6 +35,48 @@ const TAGS: { tag: NoteTag; icon: IconName; label: string }[] = [
   { tag: 'question', icon: 'question', label: 'Question' },
 ];
 const tagIcon = (t: NoteTag): IconName => TAGS.find((x) => x.tag === t)?.icon ?? 'pencil';
+
+/** Keeps picked files on this device and returns what the note records about them. */
+async function keepAll(noteId: string, files: File[]): Promise<NoteFile[]> {
+  const out: NoteFile[] = [];
+  for (const [i, f] of files.entries()) {
+    const id = `f${Date.now().toString(36)}${i}`;
+    await keepFile(noteId, id, f);
+    out.push({ id, name: f.name, type: f.type, size: f.size });
+  }
+  return out;
+}
+
+/** The "Attach" key: opens the phone's picker (camera, photos or files). `have` files are already on the note. */
+function AttachKey({ have, onPick, label = 'Attach photos or files' }: { have: number; onPick: (ok: File[], refused: string) => void; label?: string }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input} type="file" multiple accept={ACCEPT} hidden aria-label={`${label}: choose`}
+        onChange={(e) => { const r = pickable([...(e.target.files ?? [])], have); e.target.value = ''; onPick(r.ok, r.refused); }}
+      />
+      <Pad label={label} tone="black" onPress={() => input.current?.click()}><Icon name="clip" /></Pad>
+    </>
+  );
+}
+
+/** A note's files: a link once uploaded (to the private repo), else "waiting", with a remove key. */
+function FileList({ files, onRemove }: { files: readonly { id: string; name: string; size: number; path?: string }[]; onRemove?: (id: string) => void }) {
+  if (!files.length) return null;
+  return (
+    <ul className="nt-files" aria-label="Attachments">
+      {files.map((f) => (
+        <li key={f.id}>
+          <Icon name="clip" size={14} />
+          {f.path ? <a href={fileLink(f.path)} target="_blank" rel="noreferrer">{f.name}</a> : <span>{f.name}</span>}
+          <small>{sizeWords(f.size)}{f.path ? '' : ' · waiting'}</small>
+          {onRemove && !f.path && <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onRemove(f.id)}><Icon name="x" size={14} /></button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
 type Tab = 'notes' | 'review' | 'rate';
 
 /** The harness's pad, mapped onto the app's rubber keys: the selected/primary tone is mint, the rest dark. */
@@ -84,21 +127,29 @@ function NotesPane({ app }: { app: DevApp }) {
   const [hi, setHi] = useState(false);
   const [msg, setMsg] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const { notes, add, markSent, remove, edit } = notesStore(devKeys(app.namespace).notes)();
+  const [picked, setPicked] = useState<File[]>([]);
+  const { notes, add, markSent, remove, edit, attach, detach, markFile } = notesStore(devKeys(app.namespace).notes)();
   const probe = app.useCtx();
   const token = useGhToken((s) => s.token);
   const pending = notes.filter((n) => !n.sent || needsUpdate(n)).length;
-  const save = () => {
-    if (!text.trim()) return;
-    add({ id: `n${Date.now()}`, text: text.trim(), tag, priority: hi || undefined, at: Date.now(), context: { route: here(), ...probe, ua: navigator.userAgent, viewport: `${innerWidth}x${innerHeight}` } });
+  const save = async () => {
+    if (!text.trim() && !picked.length) return;
+    const id = `n${Date.now()}`;
+    const files = picked.length ? await keepAll(id, picked) : undefined;
+    add({ id, text: text.trim() || `${picked.length} attached`, tag, priority: hi || undefined, at: Date.now(), files, context: { route: here(), ...probe, ua: navigator.userAgent, viewport: `${innerWidth}x${innerHeight}` } });
     setText('');
     setHi(false);
+    setPicked([]);
     setMsg('Saved');
+  };
+  const files: FileSource = {
+    blob: keptFile,
+    uploaded: (noteId, fileId, path) => { markFile(noteId, fileId, path); void dropFile(noteId, fileId); },
   };
   const send = async () => {
     if (!token) return setMsg('Add a GitHub token below first');
     setMsg('Sending…');
-    const r = await sendQueued(notes, token, markSent);
+    const r = await sendQueued(notes, token, markSent, fetch, files);
     setMsg(r.failed ? `Sent ${r.sent}. Stopped: check token or connection` : `Sent ${r.sent}`);
   };
   const copy = async () => {
@@ -114,22 +165,34 @@ function NotesPane({ app }: { app: DevApp }) {
         <Pad label="High priority" tone={hi ? 'red' : 'black'} onPress={() => setHi((v) => !v)}><Icon name="flag" /></Pad>
       </div>
       <textarea id="dev-note-text" aria-label="Note" value={text} onChange={(e) => setText(e.target.value)} placeholder="What did you notice?" />
+      <FileList files={picked.map((f, i) => ({ id: String(i), name: f.name, size: f.size }))} onRemove={(i) => setPicked((p) => p.filter((_, j) => String(j) !== i))} />
       <div className="nt-row">
-        <Pad label="Save note" tone="red" onPress={save}><Icon name="check" /></Pad>
+        <Pad label="Save note" tone="red" onPress={() => void save()}><Icon name="check" /></Pad>
+        <AttachKey have={picked.length} onPick={(ok, refused) => { setPicked((p) => [...p, ...ok]); setMsg(refused); }} />
         <span style={{ flex: 1 }} />
         <Pad label="Send to GitHub" tone="black" onPress={() => void send()}><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><Icon name="send" size={16} />{pending}</span></Pad>
         <Pad label="Copy all" tone="grey" onPress={() => void copy()}><Icon name="copy" size={16} /></Pad>
       </div>
       <div className="nt-msg" aria-live="polite">{msg}</div>
       <div className="nt-list">
-        {sorted.map((n) => <NoteRow key={n.id} n={n} open={openId === n.id} toggle={() => setOpenId(openId === n.id ? null : n.id)} onEdit={edit} onRemove={remove} />)}
+        {sorted.map((n) => (
+          <NoteRow
+            key={n.id} n={n} open={openId === n.id} toggle={() => setOpenId(openId === n.id ? null : n.id)} onEdit={edit}
+            onRemove={(id) => { for (const f of n.files ?? []) void dropFile(id, f.id); remove(id); }}
+            onAttach={async (ok, refused) => { if (ok.length) attach(n.id, await keepAll(n.id, ok)); setMsg(refused); }}
+            onDetach={(fileId) => { void dropFile(n.id, fileId); detach(n.id, fileId); }}
+          />
+        ))}
       </div>
       <TokenBox />
     </>
   );
 }
 
-function NoteRow({ n, open, toggle, onEdit, onRemove }: { n: Note; open: boolean; toggle: () => void; onEdit: (id: string, p: Partial<Note>) => void; onRemove: (id: string) => void }) {
+function NoteRow({ n, open, toggle, onEdit, onRemove, onAttach, onDetach }: {
+  n: Note; open: boolean; toggle: () => void; onEdit: (id: string, p: Partial<Note>) => void; onRemove: (id: string) => void;
+  onAttach: (ok: File[], refused: string) => void; onDetach: (fileId: string) => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(n.text);
   const status = !n.sent ? '#ff7a66' : needsUpdate(n) ? '#f2b632' : '#6fd68a';
@@ -138,12 +201,13 @@ function NoteRow({ n, open, toggle, onEdit, onRemove }: { n: Note; open: boolean
       <button className="nt-head" aria-expanded={open} onClick={toggle}>
         <Icon name={tagIcon(n.tag)} size={18} />
         <span className="sum">{n.text.split('\n')[0]}</span>
-        {n.priority ? <Icon name="flag" size={14} /> : <span />}
+        <span className="nt-marks">{n.files?.length ? <><Icon name="clip" size={14} />{n.files.length}</> : null}{n.priority ? <Icon name="flag" size={14} /> : null}</span>
         <i className="nt-dot" style={{ background: status }} title={!n.sent ? 'Not sent' : needsUpdate(n) ? 'Edited since sent' : `Sent #${n.sent.issue}`} />
       </button>
       {open && (
         <div className="nt-body">
           {editing ? <textarea aria-label="Edit note" value={draft} onChange={(e) => setDraft(e.target.value)} /> : <div style={{ whiteSpace: 'pre-wrap' }}>{n.text}</div>}
+          <FileList files={n.files ?? []} onRemove={onDetach} />
           <small>{new Date(n.at).toLocaleString()} · {n.context.route}{n.context.screen ? ` · ${n.context.screen}` : ''}{n.sent ? ` · #${n.sent.issue}` : ''}</small>
           <div className="nt-row">
             {editing ? (
@@ -153,6 +217,7 @@ function NoteRow({ n, open, toggle, onEdit, onRemove }: { n: Note; open: boolean
             )}
             {TAGS.map((t) => <Pad key={t.tag} label={`Mark as ${t.label}`} tone={n.tag === t.tag ? 'amber' : 'black'} onPress={() => onEdit(n.id, { tag: t.tag })}><Icon name={t.icon} size={16} /></Pad>)}
             <Pad label="High priority" tone={n.priority ? 'red' : 'black'} onPress={() => onEdit(n.id, { priority: !n.priority })}><Icon name="flag" size={16} /></Pad>
+            <AttachKey have={n.files?.length ?? 0} onPick={onAttach} label="Attach to this note" />
             <span style={{ flex: 1 }} />
             <Pad label="Delete note" tone="black" onPress={() => onRemove(n.id)}><Icon name="trash" size={16} /></Pad>
           </div>
@@ -255,7 +320,11 @@ function TokenBox() {
             In a browser (the GitHub app lacks these settings): profile picture → <b>Settings</b> → <b>Developer settings</b> →
             <b> Personal access tokens → Fine-grained tokens → Generate new token</b>, or open{' '}
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">the new-token page</a>.
-            <ol><li>Repository access: only <b>AMXTH/ninthwindow</b>.</li><li>Permissions: <b>Issues: Read and write</b>.</li></ol>
+            <ol>
+              <li>Repository access: only <b>{REPO}</b> and <b>{NOTES_REPO}</b> (private: it keeps the photos and files).</li>
+              <li>Permissions: <b>Issues: Read and write</b> and <b>Contents: Read and write</b>.</li>
+            </ol>
+            Already have a token? Edit it on the same page: add {NOTES_REPO} and Contents, then save. The token itself stays the same.
           </div>
         </>
       )}
