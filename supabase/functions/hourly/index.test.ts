@@ -13,6 +13,8 @@ function setup(opts: {
   pushover?: 'ok' | 'down'; resend?: 'ok' | 'down'; env?: Record<string, string | undefined>;
   /** PaymentIntent id -> status, as Stripe answers a retrieve; a cancel answers canceled. */
   stripe?: Record<string, string>;
+  /** What GitHub answers a workflow dispatch. */
+  github?: number;
 } = {}) {
   let clock = T0;
   const db = createFakeDb(() => clock);
@@ -20,6 +22,7 @@ function setup(opts: {
   const mail: string[] = [];
   const mailText: string[] = [];
   const stripeCalls: string[] = [];
+  const ghCalls: string[] = [];
   let pushover = opts.pushover ?? 'ok';
   let resend = opts.resend ?? 'ok';
   const mailHtml: string[] = [];
@@ -36,6 +39,10 @@ function setup(opts: {
       mailText.push(JSON.parse(String(init.body)).text);
       return Promise.resolve(Response.json({ id: 'e1' }));
     }
+    if (url.startsWith('https://api.github.com/')) {
+      ghCalls.push(url);
+      return Promise.resolve(new Response(null, { status: opts.github ?? 204 }));
+    }
     const pi = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/(\w+)(\/cancel)?$/.exec(url);
     if (pi && opts.stripe?.[pi[1]]) {
       stripeCalls.push(`${init.method ?? 'GET'} ${pi[1]}${pi[2] ?? ''} ${(init.headers as Record<string, string>)['idempotency-key'] ?? ''}`.trim());
@@ -46,10 +53,10 @@ function setup(opts: {
   const vars: Record<string, string | undefined> = {
     DAILY_CRON_SECRET: CRON, PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app',
     RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1',
-    ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', ...opts.env,
+    ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, ghCalls, pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -412,4 +419,65 @@ Deno.test('secondChance: with no order link available the email goes out without
   assertEquals(s.mail, ['Your NinthWindow order is closed']);
   assert(!/href=""/.test(s.mailHtml[0]) && !s.mailHtml[0].includes('Read your brief'), 'no button');
   assert(s.mailText[0].includes('Your order is closed.'));
+});
+
+const AUTO = (over = {}) => ({ stage: 'approved', payment_state: 'captured', approved_at: ago(30), build_plan: 'Make it blue', app_slug: 'nw-abcdefghij', ...over });
+
+Deno.test('autoBuild: a candidate with a plan is started and dispatched once, with a build_auto alert', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO());
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 1, failed: 0, noPlan: 0, skipped: 0 });
+  assertEquals([s.ghCalls.length, o.stage, s.db.builds[0].started_by], [1, 'building', 'auto']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_auto', 'build_auto:1', `Auto-build started: #${o.number} ${o.plan}`]]);
+  assertEquals((await run(s)).body.steps.autoBuild, { started: 0, failed: 0, noPlan: 0, skipped: 0 });
+  assertEquals(s.ghCalls.length, 1);
+});
+
+Deno.test('autoBuild: GitHub refuses the dispatch: the stage is back to approved and a build_failed alert is raised', async () => {
+  const s = setup({ github: 500 });
+  const o = await seedOrder(s.db, AUTO());
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 0, failed: 1, noPlan: 0, skipped: 0 });
+  assertEquals([o.stage, s.db.builds[0].status, s.db.builds[0].summary], ['approved', 'failed', 'dispatch_failed']);
+  assertEquals(keys(s), ['build_failed|build_failed:1']);
+});
+
+Deno.test('autoBuild: a candidate with no plan raises one no_plan alert, even run twice, and starts nothing', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO({ build_plan: null }));
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 0, failed: 0, noPlan: 1, skipped: 0 });
+  await run(s);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', `no_plan:${o.id}`, `Can't auto-start #${o.number}: no build plan`]]);
+  assertEquals([s.db.builds.length, s.ghCalls.length], [0, 0]);
+});
+
+Deno.test('autoBuild: the owner tapping Start first (an open build) is skipped, with no dispatch', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO());
+  const real = s.db.autoBuildCandidates.bind(s.db);
+  s.db.autoBuildCandidates = async () => {
+    const c = await real();
+    await s.db.startBuild(o.id, 'build', 'owner', null); // the tap lands after the list was read
+    return c;
+  };
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 0, failed: 0, noPlan: 0, skipped: 1 });
+  assertEquals([s.ghCalls.length, s.db.builds.length, s.db.ownerAlerts.length], [0, 1, 0]);
+});
+
+Deno.test('staleBuilds: a build with no report after 3 h is failed and alerted once; a newer one is left', async () => {
+  const s = setup();
+  const old = await seedOrder(s.db, AUTO({ number: 1001 }));
+  const fresh = await seedOrder(s.db, AUTO({ number: 1002 }));
+  await s.db.startBuild(old.id, 'build', 'owner', null);
+  await s.db.startBuild(fresh.id, 'build', 'owner', null);
+  s.db.builds[0].started_at = ago(4);
+  s.db.builds[1].started_at = ago(1);
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds, { due: 1, raised: 1, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals([s.db.builds[0].status, s.db.builds[0].summary, s.db.builds[1].status], ['failed', 'no_report', 'starting']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', `Build failed: #1001 ${old.plan} (no report)`]]);
+  assertEquals((await run(s)).body.steps.staleBuilds.due, 0);
 });

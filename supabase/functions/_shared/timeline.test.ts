@@ -27,3 +27,13 @@ Deno.test('timelineText: the second chance (spec §13) in words', () => {
 Deno.test('timelineText: unknown kinds are hidden (null)', () => {
   for (const k of ['capture_started', 'owner_alert_added', 'email_order_received', 'nope', '']) assertEquals(timelineText(k, {}), null, k);
 });
+
+Deno.test('timelineText: the build robot in plain words', () => {
+  assertEquals(timelineText('build_plan_saved', { length: 40 }), 'Build plan saved');
+  assertEquals(timelineText('build_started', { build: 1, kind: 'build', by: 'auto' }), 'Build started automatically');
+  assertEquals(timelineText('build_started', { build: 1, kind: 'build', by: 'owner' }), 'Build started by you');
+  assertEquals(timelineText('build_started', {}), 'Build started');
+  assertEquals(timelineText('build_ok', { preview_url: 'https://x.test' }), 'Build finished: the preview is ready');
+  assertEquals(timelineText('build_failed', { summary: 'failed in job: verify' }), 'Build failed');
+  assertEquals(timelineText('build_stopped', {}), 'Build stopped');
+});

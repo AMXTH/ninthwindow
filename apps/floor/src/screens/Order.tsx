@@ -8,6 +8,7 @@ import { Sheet } from '@nw/ui/Sheet.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { BriefComposer } from './BriefComposer.tsx';
+import { BuildPanel } from './BuildPanel.tsx';
 import { dollars, failWords, Loading, shortDate, stamp, STAGE_WORDS, useOwner } from './parts.tsx';
 
 /** The payment in one line: "$15 paid · $84 held · approve by Thu 10 Dec", or the problem in plain words. */
@@ -64,6 +65,8 @@ export function closedWords(paymentState: string | undefined): string {
 export const closePrompt = (o: OwnerOrder['order']) => o.paymentState === 'held'
   ? 'Close this order? The hold is released and they keep the brief.'
   : 'Close this order? Nothing is held on their card, and they keep the brief.';
+
+const BUILD_STAGES = ['submitted', 'brief', 'approved', 'building', 'testing'];
 
 const CLOSE_WORDS: Record<string, string> = {
   wrong_stage: "This order can't be closed now: it isn't waiting on the client's approval.",
@@ -191,6 +194,7 @@ export function Order({ id }: { id: string }) {
       {note && <p className={note.error ? 'nw-error' : 'fl-ok'} role={note.error ? 'alert' : 'status'}>{note.text}</p>}
 
       {(o.stage === 'submitted' || o.stage === 'brief') && <BriefComposer key={o.id} order={o} onSent={load.reload} />}
+      {BUILD_STAGES.includes(o.stage) && <BuildPanel key={`build-${o.id}`} order={v} onChanged={load.reload} />}
       {v.briefs.length > 0 && (
         <Card className="fl-sent">
           <h2>Briefs sent</h2>

@@ -2,7 +2,7 @@ import { endpoint, json, readJson } from '../_shared/http.ts';
 import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { timelineText } from '../_shared/timeline.ts';
-import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
+import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
@@ -20,25 +20,6 @@ function cards(summary: unknown) {
   }));
 }
 
-function refLinks(answers: unknown): RefLink[] {
-  const list = isObj(answers) && Array.isArray(answers.ref_links) ? answers.ref_links : [];
-  const out: RefLink[] = [];
-  for (const l of list) {
-    if (out.length >= MAX_REF_LINKS) break;
-    if (!isObj(l) || typeof l.url !== 'string') continue;
-    const url = normaliseRefUrl(l.url);
-    if (url) out.push({ url, note: typeof l.note === 'string' ? l.note.slice(0, MAX_REF_NOTE) : '' });
-  }
-  return out;
-}
-
-/** The order's photo paths: only those under orders/<id>/ (anything else in `uploads` is never signed). */
-function photoPaths(o: OrderRow): string[] {
-  const prefix = `orders/${o.id}/`;
-  const list = Array.isArray(o.uploads) ? o.uploads : [];
-  return list.flatMap((u) => (isObj(u) && typeof u.path === 'string' && u.path.startsWith(prefix) && !u.path.includes('..') ? [u.path] : []));
-}
-
 const dueAt = (o: OrderRow, briefHours: number) =>
   o.created_at ? new Date(new Date(o.created_at).getTime() + briefHours * HOUR).toISOString() : null;
 
@@ -52,6 +33,7 @@ const dueAt = (o: OrderRow, briefHours: number) =>
  *                              timeline in plain words (unknown event kinds are hidden).
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
+ *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
  * 400 bad_request, 404 not_found. Logs nothing about the order.
  */
 export function makeHandler(deps: Deps) {
@@ -84,10 +66,12 @@ export function makeHandler(deps: Deps) {
     if (!o) return json({ error: 'not_found' }, 404, origin);
     if (b.reveal === true) await deps.db.addOrderEvent(o.id, 'contact_revealed', {});
 
-    const [photos, briefRows, events] = await Promise.all([
+    const [photos, briefRows, events, build, autoBuildHours] = await Promise.all([
       Promise.all(photoPaths(o).map((p) => deps.db.createUploadUrl(p).then((url) => ({ url }), () => null))),
       deps.db.listBriefs(o.id),
       deps.db.listOrderEvents(o.id),
+      deps.db.latestBuild(o.id),
+      deps.db.getAutoBuildHours(),
     ]);
     const briefs = await Promise.all(briefRows.map(async (r) => ({
       version: r.version, markdown: r.markdown, pdfUrl: await deps.db.createBriefUrl(r.pdf_path).catch(() => null),
@@ -110,6 +94,17 @@ export function makeHandler(deps: Deps) {
       photos: photos.filter((p) => p !== null),
       briefs,
       timeline,
+      // The build robot (spec: build): the latest build, the plan it follows, the app's studio name and the 48 h promise.
+      build: build && {
+        id: build.id, status: build.status, kind: build.kind, startedBy: build.started_by, previewUrl: build.preview_url,
+        startedAt: build.started_at, finishedAt: build.finished_at, summary: build.summary,
+      },
+      buildPlan: o.build_plan ?? null,
+      previewUrl: o.preview_url ?? null, // the last good preview (kept when a later build fails or is stopped)
+      appSlug: o.app_slug ?? null,
+      buildDueAt: o.build_due_at ?? null,
+      approvedAt: o.approved_at ?? null,
+      autoBuildHours,
     };
     if (b.reveal === true) body.contact = { email: o.client_email, phone: o.phone ?? null };
     return json(body, 200, origin);

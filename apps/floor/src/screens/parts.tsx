@@ -113,3 +113,33 @@ export const PAYMENT_WORDS: Record<string, string> = {
   fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
   captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
 };
+
+/** What each owner-build error code says to the owner. */
+export const BUILD_ERROR: Record<string, string> = {
+  busy: 'A build is already running.',
+  no_plan: 'Add a build plan first.',
+  wrong_stage: "This order can't be built now.",
+  dispatch_failed: "The build robot didn't start. Check the studio token in Settings → Key dates, then try again.",
+  not_building: 'Nothing is building.',
+};
+/** Why a build ended without a result, after "Last build failed:" / "stopped:". */
+export const BUILD_WORDS: Record<string, string> = {
+  dispatch_failed: "the robot didn't start",
+  no_report: 'the robot stopped answering',
+  stopped: 'you stopped it',
+};
+/** The robot's own failure summaries ("failed in job: verify") in plain words. */
+const JOB_WORDS: Record<string, string> = {
+  fetch: "the robot couldn't get the order",
+  build: "Claude's build didn't finish",
+  verify: 'the tests failed',
+  ship: 'publishing failed',
+};
+/** Why the last build ended, in plain words, from its status and summary. Unknown summaries show as they are. */
+export function buildEndWords(status: string, summary: string | null): string {
+  const s = summary ?? '';
+  if (BUILD_WORDS[s]) return BUILD_WORDS[s]!;
+  const job = /^failed in job: (\w+)$/.exec(s.trim());
+  if (job && JOB_WORDS[job[1]!]) return JOB_WORDS[job[1]!]!;
+  return summary ?? (status === 'stopped' ? BUILD_WORDS.stopped! : 'no reason was given');
+}

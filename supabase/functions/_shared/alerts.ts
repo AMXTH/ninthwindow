@@ -13,6 +13,9 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   hold_lapsed: { sound: 'climb', priority: 1 },
   stuck: { sound: 'siren', priority: 2 },
   refund_needed: { sound: 'siren', priority: 2 },
+  build_ready: { sound: 'bugle', priority: 0 },
+  build_failed: { sound: 'falling', priority: 1 },
+  build_auto: { sound: 'tugboat', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -26,15 +29,16 @@ export const PUSHOVER_SOUNDS = [
  * Alerts that only ring the phone (spec §3): news, not work. They are never listed under Needs you, so nothing there
  * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
  */
-export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'test']);
+export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'test']);
 
 /** Which alerts an order event settles, so the floor can dismiss them. */
-export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed', AlertKind[]> = {
+export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started', AlertKind[]> = {
   brief_sent: ['new_order', 'brief_due'],
   approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   hold_confirmed: ['hold_ending', 'hold_lapsed'],
+  build_started: ['build_ready', 'build_failed'],
 };
 
 const LABEL: Record<AlertKind, string> = {
@@ -46,6 +50,9 @@ const LABEL: Record<AlertKind, string> = {
   hold_lapsed: 'Hold lapsed',
   stuck: 'Order stuck',
   refund_needed: 'Refund needed',
+  build_ready: 'Build ready',
+  build_failed: 'Build failed',
+  build_auto: 'Build started',
   test: 'Test alert',
 };
 

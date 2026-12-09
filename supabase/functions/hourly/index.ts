@@ -6,6 +6,7 @@ import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
+import { startAndDispatch } from '../_shared/studio.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -30,6 +31,14 @@ import { orderLink } from '../_shared/orders.ts';
  *               The email is claimed like the order emails (email_brief_only_closed) and sent without a button when
  *               there is no link; a failed send releases the claim and a later run (up to 3 days) sends it.
  *               A Stripe or database failure leaves the order for the next hour (failed).
+ *   staleBuilds failStaleBuilds(3): a build with no report from the robot after 3 h is failed (no_report; the stage goes
+ *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>.
+ *   autoBuild   each approved order past settings.auto_build_hours with no build yet (autoBuildCandidates): with a build
+ *               plan it is started (by 'auto') and dispatched, build_auto:<buildId> "Auto-build started: #<n> <plan>"; a
+ *               refused dispatch finishes the build as failed (stage back to approved) and rings build_failed. Without a
+ *               plan it rings build_failed "Can't auto-start #<n>: no build plan", no_plan:<orderId> (once, not hourly).
+ *               busy (the owner got there first) and wrong_stage count as skipped. Counts { started, failed, noPlan,
+ *               skipped }, plus deferred when the budget ran out (those orders are candidates again next hour).
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  */
@@ -203,6 +212,66 @@ async function closedEmail(deps: Deps, orderId: string): Promise<boolean> {
   }
 }
 
+const STALE_HOURS = 3;
+
+async function staleBuilds(deps: Deps, run: Run) {
+  const rows = await deps.db.failStaleBuilds(STALE_HOURS);
+  return raiseAll(deps, run, rows.map((b) => ({
+    orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
+    title: `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
+  })));
+}
+
+async function autoBuild(deps: Deps, run: Run) {
+  const rows = await deps.db.autoBuildCandidates();
+  const c = { started: 0, failed: 0, noPlan: 0, skipped: 0 };
+  let deferred = 0;
+  /** An alert's own failure to deliver counts as failed (it stays stored; the retry step tries again). */
+  const alert = async (a: Parameters<typeof raiseAlert>[1]) => {
+    run.raised.add(a.dedupeKey);
+    try {
+      if ((await raiseAlert(deps, a)) === 'failed') c.failed++;
+    } catch {
+      c.failed++;
+      console.warn('alert_failed', a.kind);
+    }
+  };
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      deferred++;
+      continue;
+    }
+    const order = { number: row.number, plan: row.plan };
+    if (!row.hasPlan) {
+      c.noPlan++;
+      await alert({
+        orderId: row.orderId, kind: 'build_failed', dedupeKey: `no_plan:${row.orderId}`, order,
+        title: `Can't auto-start #${row.number}: no build plan`,
+      });
+      continue;
+    }
+    try {
+      const r = await startAndDispatch(deps, row.orderId, 'auto', null);
+      if (r.outcome === 'busy' || r.outcome === 'wrong_stage' || r.outcome === 'not_found') c.skipped++;
+      else if (r.outcome === 'no_plan') c.noPlan++; // the plan was cleared since it was listed
+      else if (r.outcome === 'dispatch_failed') {
+        c.failed++;
+        if (r.alertKey) run.raised.add(r.alertKey);
+      } else {
+        c.started++;
+        await alert({
+          orderId: row.orderId, kind: 'build_auto', dedupeKey: `build_auto:${r.buildId}`, order,
+          title: `Auto-build started: #${row.number} ${row.plan ?? ''}`.trimEnd(),
+        });
+      }
+    } catch (e) {
+      c.failed++;
+      console.warn('auto_build_failed', reason(e));
+    }
+  }
+  return deferred > 0 ? { ...c, deferred } : c;
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -227,6 +296,8 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['holdEnding', holdEnding],
   ['events', events],
   ['secondChance', secondChance],
+  ['staleBuilds', staleBuilds],
+  ['autoBuild', autoBuild],
   ['retry', retry],
 ];
 

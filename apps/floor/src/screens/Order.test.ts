@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerOrder } from '../api.ts';
 import { closedWords, closePrompt, paymentLine } from './Order.tsx';
+import { BUILD_ERROR, BUILD_WORDS } from './parts.tsx';
 
 const order = (o: Partial<OwnerOrder['order']>): OwnerOrder['order'] => ({
   id: 'o1', number: 1001, firstName: 'Ann', plan: 'two_weeks', stage: 'brief', paymentState: 'held', feeCents: 1500, holdCents: 8400,
@@ -36,5 +37,16 @@ describe('closePrompt: the Close card names what will happen to the money', () =
   it('a held order releases its hold; otherwise nothing is held', () => {
     expect(closePrompt(order({ paymentState: 'held' }))).toBe('Close this order? The hold is released and they keep the brief.');
     expect(closePrompt(order({ paymentState: 'hold_expired' }))).toBe('Close this order? Nothing is held on their card, and they keep the brief.');
+  });
+});
+
+describe('BUILD_ERROR: every owner-build error code has words', () => {
+  it('covers each code the function answers', () => {
+    for (const code of ['busy', 'no_plan', 'wrong_stage', 'dispatch_failed', 'not_building']) expect(BUILD_ERROR[code], code).toBeTruthy();
+    expect(BUILD_ERROR.dispatch_failed).toBe("The build robot didn't start. Check the studio token in Settings → Key dates, then try again.");
+    expect(BUILD_ERROR.not_building).toBe('Nothing is building.');
+  });
+  it('BUILD_WORDS names why a build ended', () => {
+    expect(BUILD_WORDS).toEqual({ dispatch_failed: "the robot didn't start", no_report: 'the robot stopped answering', stopped: 'you stopped it' });
   });
 });
