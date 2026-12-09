@@ -17,6 +17,8 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - Not yet run against the real services: Twilio. Pushover, the hourly job, UptimeRobot's Emergency alerts, the owner sign-in and the Supabase passkeys beta were checked on 2026-12-09. The owner list below is what finishes that.
 - **Eastern time (2026-12-08, branch `claude/keen-euler-w2t78z`).** The Floor shows every date and time in Eastern, labelled ET, whatever the phone is set to. Client emails and texts say ET too (owner confirmed), so both sides quote the same time. Ruling: `docs/decisions.md`, "The business runs on Eastern time".
 - **Dev tools attachments (2026-12-09).** Notes in `/dev/` and the Floor can carry photos and documents. The files go to the private repo `AMXTH/ninthwindow-notes`; the public issue links them. At the start of a session, add that repo (add_repo) to open a note's files. The owner must add the notes repo and **Contents: Read and write** to the Dev tools token (setup.md §9). The updated `app-dev-harness` skill (with attachments standard) was sent to the owner to upload in claude.ai.
+- **Plan 3a-1 (the studio build robot) is built; the studio pull request, setup and trial are pending (2026-12-09, branch `claude/keen-euler-w2t78z`, draft PR #22).** An approved order now has a Build panel on the Floor (build plan, Build, Stop, preview, Send back), builds auto-start after `auto_build_hours` (6), and the hourly job fails silent builds. The robot is the private repo `AMXTH/ninthwindow-studio` (a GitHub Actions workflow runs Claude, tests, publishes a preview to Cloudflare Pages and reports back). The studio repo is built locally in `/home/user/ninthwindow-studio` but **not pushed** until the owner adds a README on GitHub.
+  - Plan: `docs/superpowers/plans/2026-12-09-plan-3a-1-studio-build-robot.md`. Spec: `docs/superpowers/specs/2026-12-09-plan-3-build-and-delivery-design.md`. Rulings: `docs/decisions.md`, "Plan 3a-1". Setup: `docs/setup-studio.md`.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Start here next session
@@ -39,6 +41,7 @@ Read this first in a new session. It is the bridge between sessions. Everything 
 
 ## Next plans
 
+- **Next: Plan 3a-2** (after the Plan 3a-1 trial passes): auto-drafted briefs and build plans, rounds and the client's notes panel, Cancel and refund, delivery and hosting, deleting test orders, per-kind stage rules (parked items in `docs/decisions.md`, "Plan 3a-1"). Then 3b (usage meter) and 3c (Skill Scout).
 - **Plan 3:** the /studio mod, the usage meter, and Skill Scout. The usage meter must split client-order usage into build and revision work (owner request: "Owner requests for Plans 3 and 4" in `docs/decisions.md`).
 - **Plan 4:** Money, Insights, Shelf, Plan, and the Upgrade Advisor. Revision costs are weighed against the price, labor and expenses (same request).
 - **Brainstorm with the owner:** what else each tier could include, without piling on options (owner request, 2026-12-07). Today the tiers differ only in revisions.
@@ -67,6 +70,20 @@ After the pull request is merged and deployed (setup.md 9), these are the owner'
 - [x] **The Gmail label** for client mail to `team@ninthwindow.app` (business guide step 4, 2026-12-09; lands in the Inbox).
 - **Twilio is optional.** Skip it and nothing breaks. The Texts to clients toggle (Floor, Settings) stays **off** until Twilio approves the toll-free number, which can take days (business guide step 6). Clients can tick "Text me order updates" only once it is on.
 - [x] (2026-12-09) Add the owner user in Supabase and turn off sign-ups (business guide step 5, items 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
+
+## Owner to do for the studio robot (Plan 3a-1; `docs/setup-studio.md`)
+
+Nothing here is verified against the live services yet. Claude walks the owner through it one step at a time.
+
+- [ ] Step 1: tap **Add a README** on `https://github.com/AMXTH/ninthwindow-studio`; Claude pushes the robot and opens the studio PR; the owner merges it after its checks are green. Studio Settings → Actions → General → Workflow permissions: **Read and write**; no branch rule on `main` blocking Actions.
+- [ ] Step 2: Claude access, studio Actions secret: `CLAUDE_CODE_OAUTH_TOKEN` (expires; key date; check Anthropic's terms) **or** `ANTHROPIC_API_KEY`.
+- [ ] Step 3: Cloudflare token (Pages edit only) and account id: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. Check the free plan's Pages limits.
+- [ ] Step 4: `STUDIO_KEY` (same value in Supabase secrets and studio secrets) and the studio variable `FUNCTIONS_URL`.
+- [ ] Step 5: fine-grained GitHub token (Actions read and write, studio repo only) as Supabase secret `STUDIO_GITHUB_TOKEN`, plus `STUDIO_REPO`. Key dates on the Floor for each expiring token.
+- [ ] Step 6: merge PR #22, then run Deploy Supabase and Deploy client.
+- [ ] Step 7: dry run (studio Actions → build → Run workflow, build_id `999999`): expect the fetch to fail with 404 and report-failure to run.
+- [ ] Step 8: the trial (test order, paste the sample plan, Build, Preview ready, Send back, a second build).
+- Remember to tell the owner to keep client contact details out of briefs and build plans.
 
 ## Owner setup progress (`docs/setup.md`)
 

@@ -1,0 +1,219 @@
+# Setting up the studio (the build robot)
+
+This guide sets up the robot that builds a client's app when you tap **Build** in the Floor. The robot lives in a
+private GitHub repo, **AMXTH/ninthwindow-studio**. It runs Claude on GitHub's computers, tests the app, puts a preview
+on the web and tells the Floor when it is ready. You check the preview on your phone, then tap **Send back** (and
+build again) or move on.
+
+**Do the other two guides first.** [setup.md](setup.md) (the client site) and [setup-business-app.md](setup-business-app.md)
+(the Floor and phone alerts). This guide assumes both are done and the Floor works on your phone.
+
+The same rules apply, plus one more:
+
+- Secret keys go **only** into a GitHub or Supabase **settings page** (where each step says), never into a chat, an
+  email, a note in this repo or a text message. Claude never needs you to paste a key into the chat.
+- This repo is public, so no key is ever written in a file here.
+- **Keep client contact details out of the brief and the build plan** (names, emails, phone numbers). The robot never
+  needs them, and what you paste into the build plan is read by Claude and kept in the private studio repo.
+
+Eight small jobs, about an hour and a half in all. Most are done on a phone. Step 2 may need a computer for one command
+(see option A). Do them in order.
+
+| Step | What | Needed? |
+|---|---|---|
+| 1 | The studio repo: add a README, then merge the first pull request | Yes |
+| 2 | Claude access for the robot | Yes |
+| 3 | Cloudflare: where previews are published | Yes |
+| 4 | `STUDIO_KEY`: the password between the robot and the Floor's server | Yes |
+| 5 | A GitHub token so the Floor can start the robot | Yes |
+| 6 | Deploy the new server functions and database change | Yes |
+| 7 | Dry run: prove the wiring before spending anything | Once |
+| 8 | The trial: one test order, start to finish | Once |
+
+Wherever this guide says `<ref>`, use your Supabase project's reference id (main guide, step 3).
+
+---
+
+## 1. The studio repo, and its first pull request
+
+The repo exists but is empty, and GitHub will not let Claude start it. It needs a first file from you.
+
+1. On your phone, open `https://github.com/AMXTH/ninthwindow-studio` (sign in if asked).
+2. Tap **Add a README**, then **Commit changes...** and **Commit changes** again (keep the default message and
+   **Commit directly to the main branch**).
+3. Tell Claude you did it. Claude pushes the robot's files to a branch and opens a pull request in the studio repo.
+4. Open that pull request. Wait until its checks show a green tick, then tap **Merge pull request** and **Confirm
+   merge**. (Claude tells you when it is ready, as with this repo's pull requests.)
+
+Check it worked: `https://github.com/AMXTH/ninthwindow-studio` now shows folders (`scripts`, `template`, `.github`) and
+the file `CLAUDE.md`.
+
+Two settings in the studio repo, once. Without the first one, the robot cannot save a finished app:
+
+1. Studio repo → **Settings → Actions → General**. Scroll to **Workflow permissions**, choose **Read and write
+   permissions**, and tap **Save**. (The robot's last job saves each built app onto the `main` branch.)
+2. Studio repo → **Settings → Branches**. If a rule is listed for `main`, delete it or make sure it does not block
+   GitHub Actions from pushing. (A fresh repo has none; leave it that way.)
+
+## 2. Claude access for the robot
+
+The robot needs permission to use Claude. Pick **one** of these two. Use only one: if both are saved, the robot gets
+confused.
+
+**A. Your Claude subscription token (`CLAUDE_CODE_OAUTH_TOKEN`).** It is paid for by your Claude plan, but it needs one
+command on a computer with Claude Code installed, it **expires** and must be remade, and the plan's usage limits are
+shared with your own use of Claude.
+
+- **First check Anthropic's current terms** (anthropic.com → Legal) on using a subscription for unattended business
+  automation. If it is not clearly allowed, use option B.
+- On the computer: `claude setup-token`. Sign in when the browser opens. It prints a long token: copy it into your
+  private note.
+- Add a key date for it (step 5, item 6 explains how), with the expiry the token has.
+- Save it as an Actions secret named `CLAUDE_CODE_OAUTH_TOKEN` (below).
+
+**B. An Anthropic Console API key (`ANTHROPIC_API_KEY`).** Pay per use, no expiry unless you set one, nothing to run on
+a computer. Easiest from a phone.
+
+- Open `https://console.anthropic.com` → **API keys** → **Create key**. Name: `ninthwindow-studio`. Copy it into
+  your private note. (Use a different key from the site's summary key in setup.md step 7, so either can be switched off
+  alone.)
+- Save it as an Actions secret named `ANTHROPIC_API_KEY` (below).
+- A build can use a lot of tokens. Set a spend limit under **Settings → Limits** in the Console.
+
+**Save the one you chose.** Studio repo → **Settings → Secrets and variables → Actions → Secrets tab → New repository
+secret**. Name exactly as above, paste the value, **Add secret**.
+
+Check it worked: the secret is listed (GitHub never shows the value again).
+
+## 3. Cloudflare: where previews are published
+
+Each built app is published as a preview web page by Cloudflare Pages (free). The robot needs a key that can do only
+that.
+
+1. Make a free account at `https://dash.cloudflare.com` if you have none. Confirm your email.
+2. Find your **Account ID**: **Workers & Pages** (left menu). It is shown on the right side of that page, with a copy
+   button. Copy it into your private note.
+3. **My Profile** (picture, top right) → **API Tokens** → **Create Token** → **Create Custom Token**:
+   - Token name: `ninthwindow-studio`
+   - Permissions: **Account** → **Cloudflare Pages** → **Edit**. Nothing else.
+   - Account Resources: **Include** → your account.
+   - **Continue to summary** → **Create Token**. Copy the token into your note (it is shown once).
+4. **Check the free plan's limits** before the first real order, on Cloudflare's own Pages limits page (search
+   "Cloudflare Pages limits"). Look at: how many Pages projects one account can have (each client's app is its own
+   project), the file-count and file-size limits for direct uploads, and the monthly limits. If the project count is
+   low, tell Claude: it matters once you have many clients.
+5. Save two Actions secrets in the studio repo (same page as step 2): `CLOUDFLARE_API_TOKEN` (the token) and
+   `CLOUDFLARE_ACCOUNT_ID` (the account id).
+
+Add a key date if you gave the token an expiry (step 5, item 6 explains how).
+
+## 4. `STUDIO_KEY`: the password between the robot and the server
+
+The robot asks the Floor's server for an order's brief and reports back when done. `STUDIO_KEY` is the shared password
+for that. **The same value** goes in two places.
+
+1. Make it in the browser, as you did the cron secret (setup-business-app.md step 2): Supabase **SQL Editor**, run
+   `select encode(extensions.gen_random_bytes(36), 'hex');`. It gives a 72-character value (letters and numbers only). Copy it into your private note. Delete that query from the SQL
+   Editor's list afterwards.
+2. **Supabase** → **Edge Functions → Secrets → Add new secret**: name `STUDIO_KEY`, the value. (At least 32
+   characters are required.)
+3. **Studio repo** → **Settings → Secrets and variables → Actions → Secrets tab → New repository secret**: name
+   `STUDIO_KEY`, the **same** value.
+4. Still in the studio repo, open the **Variables** tab → **New repository variable**: name `FUNCTIONS_URL`, value
+   `https://<ref>.supabase.co/functions/v1` (with your `<ref>`; no slash at the end). A variable is not secret.
+
+Check it worked: both secrets and the variable are listed. If the robot later says the key was refused (401), the two
+`STUDIO_KEY` values differ: set both again.
+
+## 5. A GitHub token so the Floor can start the robot
+
+When you tap **Build**, the server asks GitHub to run the robot. It needs its own token, limited to that.
+
+1. GitHub → your picture → **Settings → Developer settings → Fine-grained tokens → Generate new token**.
+2. Name `ninthwindow-studio-dispatch`. Expiration: **90 days**. Resource owner: AMXTH.
+3. **Repository access: Only select repositories** → `AMXTH/ninthwindow-studio`. Nothing else.
+4. **Repository permissions → Actions: Read and write** (it must be able to start and stop runs). Leave every other
+   permission at "No access". **Generate token**, copy it into your private note.
+5. Save two **Supabase** function secrets (**Edge Functions → Secrets → Add new secret**):
+   - `STUDIO_GITHUB_TOKEN`: the token;
+   - `STUDIO_REPO`: `AMXTH/ninthwindow-studio` (not secret, but it lives there).
+6. **Add key dates** on the Floor, so it reminds you 5 days ahead. Floor → gear (**Settings**) → **Key dates** →
+   **Add a key date**:
+   - **Name:** `Studio GitHub token`; **Expires on:** the date GitHub showed; **Doc link:** `setup-studio.md §5`.
+   - If you chose option A in step 2: also `Studio Claude token`, **Doc link:** `setup-studio.md §2`.
+   - If you gave the Cloudflare token an expiry: also `Studio Cloudflare token`, **Doc link:** `setup-studio.md §3`.
+
+   When one is due, make a new token the same way, replace the secret, then tap **Done** on the Floor and give the new
+   date.
+
+## 6. Deploy the new server functions and database change
+
+This is how the Floor's Build panel and the studio's functions reach the server. It is the same as setup.md step 9.
+
+1. After the pull request for this work (the one Claude opened in this repo) is merged, GitHub → **Actions → Deploy
+   Supabase**. It runs by itself on a merge; if it did not, tap **Run workflow**. Wait for the green tick. It adds the
+   database change (builds) and the functions `owner-build`, `studio-order` and `studio-report`.
+2. **Actions → Deploy client** the same way (the Floor's new Build panel).
+3. Reload the Floor on your phone. An approved order now shows a **Build** box.
+
+Check it worked: open an approved order (or place a test one, step 8). The **Build** box shows **Build plan** and **Save
+plan**.
+
+## 7. Dry run: prove the wiring before the trial
+
+This costs nothing and starts no Claude. It checks that the studio's secrets and `FUNCTIONS_URL` are right.
+
+1. Studio repo → **Actions** tab → **build** (left list) → **Run workflow**.
+2. In **build_id** type `999999` (no such build exists) → **Run workflow**.
+3. Wait a minute and open the run.
+
+**Expected:** the run **fails**, on purpose. The first job (`fetch`) fails with a 404 ("not found"), and the last job
+(`report-failure`) **runs**. That shows the robot reached your server with the right `STUDIO_KEY`, and that the failure
+reporting works.
+
+If instead the first job fails with 401, the two `STUDIO_KEY` values differ (step 4). If it fails with a connection
+error or "could not resolve", `FUNCTIONS_URL` is wrong (step 4, no slash at the end, and your `<ref>` right). Fix it and
+run again.
+
+## 8. The trial: one test order, start to finish
+
+Stripe is still in test mode, so this costs only the robot's Claude and Cloudflare use. Do it on your phone.
+
+1. **Place an order** on `https://ninthwindow.app/` with a Stripe test card (setup.md step 10). Use your own email.
+2. In the Floor, send its brief and approve it as the client (setup.md step 10). The order is now **Approved**.
+3. Open the order. In **Build plan**, paste this small sample, tap **Save plan**:
+
+       App: a one-screen "Water tracker".
+       Screen 1 (Home): a big button "Add a glass"; today's count in large type; a "Reset today" button.
+       Saved on the phone only. Blue and white. Works offline.
+
+4. Tap **Build**. The box says **Building**. (Otherwise it starts by itself after 6 hours, with a quiet "Build started"
+   alert.)
+5. **Wait.** A first build usually takes 10 to 30 minutes. Within the hour, Pushover rings **Preview ready** (the
+   bugle). Tap the alert to open the order.
+6. Tap **Open preview**. The app opens at its own web address. Check it on the phone: the button counts, it works with
+   the phone in airplane mode after the first load.
+7. Tap **Send back**, write `Make the count bigger`, tap **Build again**. A second build runs and a second **Preview
+   ready** arrives. Open the preview again.
+
+**If it fails:** the Floor shows "Last build failed" with a short reason, and Pushover plays the falling sound. Tell
+Claude the reason. The run's logs are in the studio repo → **Actions** tab. They show build numbers and tags only,
+never client details.
+
+When the trial works, the build robot is ready. After the trial, delete the test order as you did in setup.md step 10.
+
+---
+
+## The studio's secrets, in one place
+
+| Where | Name | What it is |
+|---|---|---|
+| Supabase function secret | `STUDIO_KEY` | Password between the robot and the Floor's server (step 4). Same value as below |
+| Supabase function secret | `STUDIO_GITHUB_TOKEN` | Lets the Floor start and stop the robot (step 5). Expires |
+| Supabase function secret | `STUDIO_REPO` | `AMXTH/ninthwindow-studio` |
+| Studio Actions secret | `STUDIO_KEY` | Same value as in Supabase |
+| Studio Actions secret | `CLAUDE_CODE_OAUTH_TOKEN` **or** `ANTHROPIC_API_KEY` | Claude access (step 2). One only |
+| Studio Actions secret | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Publish previews (step 3) |
+| Studio Actions variable | `FUNCTIONS_URL` | `https://<ref>.supabase.co/functions/v1` (step 4). Not secret |
+
+Never paste any of these into GitHub files, a chat or an email.
