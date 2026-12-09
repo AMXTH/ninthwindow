@@ -14,15 +14,16 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - What it is: the Floor at `ninthwindow.app/floor/` (an installable app, passkey sign-in with an email-link recovery); sound-coded Pushover alerts with an email fallback and an hourly job; sending a brief and up to 3 updates (PDF copy, email, optional text); close an order for the client; key renewal reminders and settings; one client-confirmed second chance when a card hold runs out, then brief-only; optional order-update texts (off).
   - Plan: `docs/superpowers/plans/2026-12-08-plan-2-business-app.md`. Spec: `docs/superpowers/specs/2026-12-08-plan-2-business-app-design.md`. Every ruling: `docs/decisions.md`, section "Plan 2: the business app".
   - Plan 1's carry-overs N-1, N-2, M-6 and M-8 and the stale `stripe_payment_method` are done. Still open from the Plan 1 list: M-7 (`clientIp` headers, checked in setup.md 10 step 10), the contract-test recommendation, and T12.
-  - Not yet run against the real services: the Supabase passkeys beta, Twilio. Pushover, the hourly job and UptimeRobot's Emergency alerts were checked on 2026-12-09. The owner list below is what finishes that.
+  - Not yet run against the real services: Twilio. Pushover, the hourly job, UptimeRobot's Emergency alerts, the owner sign-in and the Supabase passkeys beta were checked on 2026-12-09. The owner list below is what finishes that.
 - **Eastern time (2026-12-08, branch `claude/keen-euler-w2t78z`).** The Floor shows every date and time in Eastern, labelled ET, whatever the phone is set to. Client emails and texts say ET too (owner confirmed), so both sides quote the same time. Ruling: `docs/decisions.md`, "The business runs on Eastern time".
 - **Dev tools attachments (2026-12-09).** Notes in `/dev/` and the Floor can carry photos and documents. The files go to the private repo `AMXTH/ninthwindow-notes`; the public issue links them. At the start of a session, add that repo (add_repo) to open a note's files. The owner must add the notes repo and **Contents: Read and write** to the Dev tools token (setup.md §9). The updated `app-dev-harness` skill (with attachments standard) was sent to the owner to upload in claude.ai.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Start here next session
 
-1. **Help the owner finish `docs/setup-business-app.md`: steps 5 (in progress) to 7 are left** (steps 1 to 4 done 2026-12-09). Step 5 so far: `OWNER_EMAIL` reset to the owner's personal Gmail, the owner invited, the Site URL and redirect URL set to `https://ninthwindow.app/floor/` (the guides never set the Site URL: Supabase's default `localhost:3000` broke the invitation link; add this to the guide), the Floor installed on the owner's Android phone (the public client app had to be removed first). Still unchecked: the Supabase passkeys beta switch and its field names (step 5). Once step 5 is done, use the Floor's Settings → Test key to send a Pushover test through the app (not yet tried). The owner reads files on a phone: send files with the file-send tool, or give GitHub links, not bare paths.
-2. **Small leftovers from the Plan 2 review** (not urgent): alert titles show internal names ("stuck fee paid") instead of plain words; on narrow screens the Dev tools tab partly covers the Floor's "All orders" link; Android asks once before several photo downloads.
+1. **Help the owner finish `docs/setup-business-app.md`: steps 6 (Twilio, optional) and 7 are left** (steps 1 to 5 done 2026-12-09: Pushover, hourly job, UptimeRobot, Gmail label, owner sign-in with fingerprint passkey, sign-ups off, Floor test alert rang). Lessons are in the guide: Site URL before the invitation; Resend SMTP for Supabase Auth emails (the built-in sender's hourly cap silently dropped sign-in links); the Passkeys page; Google Password Manager's passkey reset on the owner's Samsung. The owner reads files on a phone: send files with the file-send tool, or give GitHub links, not bare paths.
+2. **For the Plan 3 brainstorm (owner questions, 2026-12-09):** how the owner manages orders past Approved (the queue to Claude, building, delivered, complete, cancelled or refunded: the stages exist in the database, but nothing in the app moves an order past Approved yet), and a **Delete test order** action (in Settings or the Dev tools; suggested: sandbox orders only, so a real order can never be deleted). Until then, test orders are deleted in the SQL Editor (`delete from orders where number in (...)`; events, alerts and briefs cascade).
+3. **Small leftovers from the Plan 2 review** (not urgent): alert titles show internal names ("stuck fee paid") instead of plain words; on narrow screens the Dev tools tab partly covers the Floor's "All orders" link; Android asks once before several photo downloads.
 
 ## Source of truth for what to build
 
@@ -53,10 +54,10 @@ How to start Plan 3: brainstorm it with the owner first (the brainstorming skill
 After the pull request is merged and deployed (setup.md 9), these are the owner's. Nothing here was verified against the live services.
 
 - **Unverified, check each on screen:**
-  - [ ] **The Supabase passkeys beta switch** on the project (business guide step 5, item 5), and its site settings (relying party ID `ninthwindow.app`, origin `https://ninthwindow.app`). The field names may differ because it is a beta. If the switch is missing, the email sign-in link still works; tell Claude so the fallback is planned.
+  - [x] **The Supabase passkeys beta switch** (business guide step 5, 2026-12-09): Authentication → Passkeys, relying party ID `ninthwindow.app`, origin `https://ninthwindow.app`. Fingerprint sign-in works on the owner's phone.
   - [x] **UptimeRobot's Emergency-priority alerts** (business guide step 3, 2026-12-09). The free plan offers Emergency; it allows one Pushover integration per user key, so Pushover rings for Down only and the all-clear comes by email. Three monitors up, outage test rang the phone.
 - **New secrets** (Supabase function secrets only, setup 8b; never in a file or in GitHub):
-  - [ ] `OWNER_USER_ID`: the owner's Supabase user id (business guide step 5). Until it is set, every owner function refuses everyone.
+  - [x] `OWNER_USER_ID` (set 2026-12-09): the owner's Supabase user id (business guide step 5). Until it is set, every owner function refuses everyone.
   - [ ] `OWNER_EMAIL`: already in the secrets table; it is also where an alert goes when Pushover cannot be reached.
   - [x] `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (business guide step 1, set 2026-12-09). Pushover costs a one-off $4.99 per platform after a 30-day trial.
   - [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM`: **optional**, see below.
@@ -64,7 +65,7 @@ After the pull request is merged and deployed (setup.md 9), these are the owner'
   - Anything else setup.md 8b lists that is not yet set: `DAILY_CRON_SECRET` is shared by the daily and hourly jobs.
 - [x] **The Gmail label** for client mail to `team@ninthwindow.app` (business guide step 4, 2026-12-09; lands in the Inbox).
 - **Twilio is optional.** Skip it and nothing breaks. The Texts to clients toggle (Floor, Settings) stays **off** until Twilio approves the toll-free number, which can take days (business guide step 6). Clients can tick "Text me order updates" only once it is on.
-- [ ] Add the owner user in Supabase and turn off sign-ups (business guide step 5, items 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
+- [x] (2026-12-09) Add the owner user in Supabase and turn off sign-ups (business guide step 5, items 1 and 6), and register the passkey at the first sign-in at `ninthwindow.app/floor/`.
 
 ## Owner setup progress (`docs/setup.md`)
 
