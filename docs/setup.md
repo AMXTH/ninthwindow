@@ -249,8 +249,13 @@ time, run them by hand, **Supabase first**:
      On your phone it installs as a separate app called "NinthWindow (dev)".
      The Dev tools panel asks once for a GitHub token. Make a **fine-grained** one (GitHub → your picture →
      **Settings → Developer settings → Fine-grained tokens → Generate new token**): repository access **Only
-     AMXTH/ninthwindow**, permissions **Issues: Read and write** and nothing else, expiry 90 days. It stays on that
-     phone. Use only `/dev/` for notes, and never paste the token anywhere else.
+     select repositories: AMXTH/ninthwindow and AMXTH/ninthwindow-notes** (private: it keeps the photos and files
+     attached to notes), permissions **Issues: Read and write** and **Contents: Read and write** and nothing else,
+     expiry 90 days. Already made one with Issues only? Edit it on the same page to add the notes repo and Contents;
+     the token stays the same. It stays on that phone. Use only `/dev/` (or the Floor's Dev tools) for notes, and never
+     paste the token anywhere else.
+   - To install `/dev/` as its own app on Android, the public NinthWindow app must not be installed on that phone: it
+     covers the whole site, so Chrome treats `/dev/` and `/floor/` as part of it (2026-12-09).
    - The preview uses the same payments and database as the public site: an order paid from `/dev/` is a real order.
 
 After that, whenever both the site and the functions change together (for example the payment step), let both

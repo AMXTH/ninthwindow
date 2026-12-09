@@ -31,6 +31,13 @@
 .nt-head { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 8px; align-items: center; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; background: none; color: inherit; font: 500 14px var(--font); text-align: left; cursor: pointer; border-radius: 14px; }
 .nt-head:focus-visible { outline: 2px solid var(--acc); }
 .nt-head .sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-marks { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; color: #c8ccd2; }
+.nt-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.nt-files li { display: grid; grid-template-columns: 16px 1fr auto auto; gap: 6px; align-items: center; font-size: 13px; padding: 6px 8px; border-radius: 10px; background: rgba(0,0,0,.25); }
+.nt-files li > a, .nt-files li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-files small { color: #9ea2aa; }
+.nt-files button { width: 44px; height: 44px; margin: -6px -6px -6px 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; }
+.nt-files button:focus-visible { outline: 2px solid var(--acc); }
 .nt-dot { width: 8px; height: 8px; border-radius: 50%; }
 .nt-body { padding: 0 12px 12px; display: grid; gap: 8px; font-size: 14px; -webkit-user-select: text; user-select: text; }
 .nt-body small { color: #9ea2aa; }

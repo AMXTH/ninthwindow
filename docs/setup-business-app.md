@@ -132,14 +132,16 @@ If the label does not show in the list, hover over **More** in the left-hand lis
 
 Only your account may use the owner app. Supabase Auth holds the account; nobody can sign up for it.
 
-1. In Supabase → **Authentication** → **Users** → **Add user** → **Send invitation**. Use the same address as `OWNER_EMAIL`.
+1. First do item 4 below (Site URL). Then in Supabase → **Authentication** → **Users** → **Add user** → **Send invitation**. Use the same address as `OWNER_EMAIL` (the Floor's sign-in link is sent there).
    Open the invitation email and follow it to set up the account.
 2. Back in **Users**, click your row and copy **User UID** (a long id with dashes).
-3. Save it as a function secret. In a terminal on your computer:
-   `supabase secrets set OWNER_USER_ID='<the User UID>'`
+3. Save it as a function secret: **Edge Functions → Secrets → Add new secret**, name `OWNER_USER_ID` (or in a terminal:
+   `supabase secrets set OWNER_USER_ID='<the User UID>'`).
    Until this is set, every owner function answers with an error and nobody gets in.
-4. **Authentication** → **URL Configuration** → **Redirect URLs** → **Add URL** → `https://ninthwindow.app/floor/` → **Save**.
-   The recovery email link lands there.
+4. **Authentication** → **URL Configuration**: set **Site URL** to `https://ninthwindow.app/floor/`, then **Redirect URLs** →
+   **Add URL** → `https://ninthwindow.app/floor/` → **Save**. The recovery email link lands there. Do this **before** step 1's
+   invitation: Supabase's default Site URL is `http://localhost:3000`, so an invitation sent first ends on "site can't be
+   reached" (the invitation still works; each email link works once, so ask the Floor for a fresh sign-in link).
 5. **Authentication** → **Sign In / Providers** (or **Settings**) → turn on **Passkeys** (beta). If the switch is not there,
    tell your developer; the email link still works meanwhile.
    Passkeys are a beta, so the exact screen and field names may differ from what is written here. Check them on screen.

@@ -157,6 +157,48 @@ test("the Floor's Dev tools keep their own notes: the client /dev/ build's queue
   expect(stored[1]).toContain('floor note');
 });
 
+test('a note can carry photos and files: they go to the private notes repo first, and the issue links them', async ({ page }) => {
+  await mockAuth(page);
+  await page.addInitScript(() => localStorage.setItem('nw.devtools.token', JSON.stringify({ state: { token: 'tok' }, version: 0 })));
+  const gh: { method: string; url: string; body: Record<string, unknown> }[] = [];
+  await page.route('https://api.github.com/**', async (route) => {
+    const req = route.request();
+    gh.push({ method: req.method(), url: req.url(), body: req.postDataJSON() as Record<string, unknown> });
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ number: 42 }) });
+  });
+  await page.goto('/floor/');
+  await page.getByRole('button', { name: 'Dev tools' }).click();
+  const panel = page.getByRole('dialog', { name: 'Dev tools' });
+  await panel.getByRole('textbox', { name: 'Note' }).fill('The total looks wrong');
+  await panel.getByLabel('Attach photos or files: choose').setInputFiles([
+    { name: 'Screen 1.png', mimeType: 'image/png', buffer: Buffer.from('png-bytes') },
+    { name: 'notes.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+  ]);
+  const picked = panel.getByRole('list', { name: 'Attachments' });
+  await expect(picked).toContainText('Screen 1.png');
+  await panel.getByRole('button', { name: 'Remove notes.pdf' }).click();
+  await expect(picked).not.toContainText('notes.pdf');
+  await panel.getByRole('button', { name: 'Save note' }).click();
+  await expect(panel.getByRole('button', { name: 'Send to GitHub' })).toHaveText('1');
+
+  await panel.getByRole('button', { name: 'Send to GitHub' }).click();
+  await expect(panel.getByText('Sent 1')).toBeVisible();
+  expect(gh.map((c) => c.method)).toEqual(['PUT', 'POST']);
+  expect(gh[0]!.url).toMatch(/^https:\/\/api\.github\.com\/repos\/AMXTH\/ninthwindow-notes\/contents\/notes\/\d{4}-\d{2}-\d{2}\/n\d+-f\w+-screen-1\.png$/);
+  expect(gh[0]!.body.content).toBe(Buffer.from('png-bytes').toString('base64'));
+  expect(gh[1]!.url).toBe('https://api.github.com/repos/AMXTH/ninthwindow/issues');
+  expect(String(gh[1]!.body.body)).toContain('[Screen 1.png](https://github.com/AMXTH/ninthwindow-notes/blob/main/notes/');
+
+  // once sent, the note links its file and keeps no copy on the phone
+  await panel.getByRole('button', { name: /The total looks wrong/ }).click();
+  await expect(panel.getByRole('link', { name: 'Screen 1.png' })).toHaveAttribute('href', /ninthwindow-notes\/blob\/main\/notes\//);
+  const kept = await page.evaluate(() => new Promise<number>((resolve) => {
+    const req = indexedDB.open('nw.devtools.files', 1);
+    req.onsuccess = () => { const c = req.result.transaction('files').objectStore('files').count(); c.onsuccess = () => resolve(c.result); };
+  }));
+  expect(kept).toBe(0);
+});
+
 test('installs as NinthWindow Floor, with its own icon and scope', async ({ page, request }) => {
   await mockAuth(page);
   await page.goto('/floor/');

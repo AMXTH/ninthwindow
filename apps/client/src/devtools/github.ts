@@ -1,11 +1,22 @@
 import type { Note } from './store.ts';
 import { METRICS, type Rating } from './ratings.ts';
+import { base64Of, filePath, sizeWords } from './attachments.ts';
 
 export const REPO = 'AMXTH/ninthwindow';
+/** Private: holds the photos and documents attached to notes. The public issue links to them (only the owner, and
+ * Claude given the repo, can open the links). The token needs Contents: Read and write on it. */
+export const NOTES_REPO = 'AMXTH/ninthwindow-notes';
+export const fileLink = (path: string) => `https://github.com/${NOTES_REPO}/blob/main/${path}`;
 
 export function issueBody(n: Note): string {
+  const files = n.files ?? [];
   return [
     n.text,
+    ...(files.length ? [
+      '',
+      `**Attachments** (private: ${NOTES_REPO})`,
+      ...files.map((f) => (f.path ? `- [${f.name}](${fileLink(f.path)}) · ${sizeWords(f.size)}` : `- ${f.name} · ${sizeWords(f.size)} (not uploaded)`)),
+    ] : []),
     '',
     `— ${n.tag} · ${new Date(n.at).toISOString()}`,
     '',
@@ -17,9 +28,9 @@ export function issueBody(n: Note): string {
 
 const titleOf = (n: Note) => (n.text.split('\n')[0] ?? '').trim().slice(0, 60) || `${n.tag} note`;
 
-async function gh<T = unknown>(path: string, method: string, token: string, body: unknown, fetchImpl: typeof fetch): Promise<T> {
+async function gh<T = unknown>(path: string, method: string, token: string, body: unknown, fetchImpl: typeof fetch, repo = REPO): Promise<T> {
   if (!token) throw new Error('No GitHub token set');
-  const res = await fetchImpl(`https://api.github.com/repos/${REPO}${path}`, {
+  const res = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -61,10 +72,42 @@ export async function sendRating(r: Rating, gadgetName: string, token: string, f
   return { issue: data.number };
 }
 
-export async function sendQueued(notes: Note[], token: string, mark: (id: string, issue: number) => void, fetchImpl: typeof fetch = fetch): Promise<{ sent: number; failed?: string }> {
+/** Where sendQueued finds the files waiting on this device, and tells the app each one is uploaded. */
+export type FileSource = {
+  blob(noteId: string, fileId: string): Promise<Blob | undefined>;
+  uploaded(noteId: string, fileId: string, path: string): void;
+};
+
+/**
+ * Uploads a note's waiting files to NOTES_REPO and returns the note with their paths. A file this device no longer
+ * has stays unlinked (the issue says "not uploaded"). A path already in the repo (422: a retry after a cut-off send)
+ * counts as uploaded. Any other failure throws, so the issue is never posted without its files.
+ */
+async function uploadFiles(n: Note, token: string, src: FileSource, fetchImpl: typeof fetch): Promise<Note> {
+  const files = [];
+  for (const f of n.files ?? []) {
+    const blob = f.path ? undefined : await src.blob(n.id, f.id);
+    if (!blob) { files.push(f); continue; }
+    const path = filePath(n.id, f, n.at);
+    const url = `https://api.github.com/repos/${NOTES_REPO}/contents/${path.split('/').map(encodeURIComponent).join('/')}`;
+    const res = await fetchImpl(url, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28' },
+      body: JSON.stringify({ message: `Dev note ${n.id}: ${f.name}`, content: await base64Of(blob) }),
+    });
+    if (!res.ok && res.status !== 422) throw new Error(`GitHub ${res.status}`);
+    src.uploaded(n.id, f.id, path);
+    files.push({ ...f, path });
+  }
+  return { ...n, files };
+}
+
+export async function sendQueued(notes: Note[], token: string, mark: (id: string, issue: number) => void, fetchImpl: typeof fetch = fetch, src?: FileSource): Promise<{ sent: number; failed?: string }> {
   let sent = 0;
-  for (const n of notes.filter((x) => !x.sent || needsUpdate(x)).sort((a, b) => a.at - b.at)) {
+  for (const queued of notes.filter((x) => !x.sent || needsUpdate(x)).sort((a, b) => a.at - b.at)) {
     try {
+      if (!token) throw new Error('No GitHub token set');
+      const n = src && queued.files?.some((f) => !f.path) ? await uploadFiles(queued, token, src, fetchImpl) : queued;
       if (n.sent) {
         await updateNoteIssue(n, token, fetchImpl);
         mark(n.id, n.sent.issue);
@@ -74,7 +117,7 @@ export async function sendQueued(notes: Note[], token: string, mark: (id: string
       }
       sent++;
     } catch {
-      return { sent, failed: n.id };
+      return { sent, failed: queued.id };
     }
   }
   return { sent };

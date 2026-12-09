@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { safeStorage } from '../lib/storage.ts';
 import type { ProbeCtx } from './probe.ts';
+import type { NoteFile } from './attachments.ts';
 
 export type NoteTag = 'bug' | 'idea' | 'question';
 export type Note = {
@@ -14,6 +15,8 @@ export type Note = {
   sent?: { issue: number; at?: number };
   priority?: boolean;
   updatedAt?: number;
+  /** Photos and documents (attachments.ts). The files themselves wait on the device until uploaded. */
+  files?: NoteFile[];
 };
 
 type NotesState = {
@@ -22,6 +25,12 @@ type NotesState = {
   markSent(id: string, issue: number): void;
   remove(id: string): void;
   edit(id: string, patch: Partial<Pick<Note, 'text' | 'tag' | 'priority'>>): void;
+  /** Adds files to a note (an edit: a sent note is sent again with them). */
+  attach(id: string, files: NoteFile[]): void;
+  /** Drops a file that was never uploaded. */
+  detach(id: string, fileId: string): void;
+  /** Records where a file was uploaded (not an edit). */
+  markFile(id: string, fileId: string, path: string): void;
 };
 
 /**
@@ -44,6 +53,9 @@ const makeNotes = (name: string) => create<NotesState>()(
       markSent: (id, issue) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, sent: { issue, at: Date.now() } } : n)) })),
       edit: (id, patch) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: Date.now() } : n)) })),
       remove: (id) => set((s) => ({ notes: s.notes.filter((n) => n.id !== id) })),
+      attach: (id, files) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, files: [...(n.files ?? []), ...files], updatedAt: Date.now() } : n)) })),
+      detach: (id, fileId) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, files: (n.files ?? []).filter((f) => f.id !== fileId || !!f.path) } : n)) })),
+      markFile: (id, fileId, path) => set((s) => ({ notes: s.notes.map((n) => (n.id === id ? { ...n, files: (n.files ?? []).map((f) => (f.id === fileId ? { ...f, path } : f)) } : n)) })),
     }),
     { name, storage: createJSONStorage(safeStorage) },
   ),
