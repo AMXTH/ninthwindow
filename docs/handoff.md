@@ -55,6 +55,7 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - what she may only read and what she may do (suggested: read-only at first);
   - cost per conversation;
   - how her filter keeps client personal data out.
+- **Floor auto sign-out when idle (owner request, 2026-12-09, small build):** sign the owner out of the Floor after 5 minutes with no activity, adjustable in Settings. Activity means taps, scrolling and typing, so reading and scrolling through an order counts as active. Suggested: a short "Still there?" warning about 30 seconds before sign-out, which any tap dismisses. Also sign out (or ask for the passkey again) when the app comes back after being in the background longer than the limit. Signing back in uses the passkey as usual.
 - **Portfolio page (owner idea, 2026-12-08, not scheduled):** our own apps and, later, finished client work with reviews, in two tabs. Notes: `docs/backlog/portfolio.md`. Brainstorm it once there is something to show.
 - **Revision model, for Plan 2 and later:** the business plan's offer section ("How revisions work"). Starter: 3 rounds within 72 hours. 2 weeks: up to 14 rounds. 30 days: changes any day, up to 3 rounds a day.
 
