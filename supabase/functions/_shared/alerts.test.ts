@@ -1,7 +1,7 @@
 import { assertEquals, assertStringIncludes, assert } from 'jsr:@std/assert@1';
 import { createFakeDb } from './db.ts';
 import type { Deps } from './db.ts';
-import { alertForOrder, ALERT_STYLE, alertTitle, deliverAlert, raiseAlert, RESOLVED_BY } from './alerts.ts';
+import { alertForOrder, ALERT_STYLE, alertTitle, deliverAlert, PUSH_ONLY, raiseAlert, RESOLVED_BY } from './alerts.ts';
 
 type Call = { url: string; body: string };
 function setup(respond: (url: string) => Response | Error, env: Record<string, string> = {}) {
@@ -35,6 +35,15 @@ Deno.test('style table and resolution map', () => {
   assertEquals(ALERT_STYLE.stuck, { sound: 'siren', priority: 2 });
   assertEquals(ALERT_STYLE.hold_lapsed, { sound: 'climb', priority: 1 });
   assertEquals(RESOLVED_BY.hold_confirmed, ['hold_ending', 'hold_lapsed']);
+});
+
+Deno.test('build alert kinds: styles, push-only and resolution', () => {
+  assertEquals(ALERT_STYLE.build_ready, { sound: 'bugle', priority: 0 });
+  assertEquals(ALERT_STYLE.build_failed, { sound: 'falling', priority: 1 });
+  assertEquals(ALERT_STYLE.build_auto, { sound: 'tugboat', priority: 0 });
+  assert(PUSH_ONLY.has('build_auto') && !PUSH_ONLY.has('build_ready') && !PUSH_ONLY.has('build_failed'));
+  assertEquals(RESOLVED_BY.build_started, ['build_ready', 'build_failed']);
+  assertEquals(alertTitle('build_ready', { number: 12, plan: null }), 'Build ready · #12');
 });
 
 Deno.test('raiseAlert posts the exact Pushover form and marks sent', async () => {

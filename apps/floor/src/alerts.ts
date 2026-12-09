@@ -8,17 +8,19 @@ export const PUSHOVER_SOUNDS = [
 ] as const;
 
 /** The kinds the owner can set a sound for (test alerts play the sound of the kind tested). */
-export const ALERT_KINDS = ['new_order', 'approved', 'declined', 'brief_due', 'hold_ending', 'hold_lapsed', 'stuck', 'refund_needed'] as const;
+export const ALERT_KINDS = ['new_order', 'approved', 'declined', 'brief_due', 'hold_ending', 'hold_lapsed', 'stuck', 'refund_needed',
+  'build_ready', 'build_failed', 'build_auto'] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
 /** Each kind's sound when the owner hasn't picked one (ALERT_STYLE). */
 export const DEFAULT_SOUND: Record<AlertKind, string> = {
   new_order: 'cashregister', approved: 'magic', declined: 'gamelan', brief_due: 'climb', hold_ending: 'climb', hold_lapsed: 'climb',
-  stuck: 'siren', refund_needed: 'siren',
+  stuck: 'siren', refund_needed: 'siren', build_ready: 'bugle', build_failed: 'falling', build_auto: 'tugboat',
 };
 
 /** The kinds in plain words, for Settings. */
 export const ALERT_LABEL: Record<AlertKind, string> = {
   new_order: 'New order', approved: 'Approved', declined: 'Declined', brief_due: 'Brief due', hold_ending: 'Hold ending',
   hold_lapsed: 'Hold lapsed', stuck: 'Order stuck', refund_needed: 'Refund needed',
+  build_ready: 'Build ready', build_failed: 'Build failed', build_auto: 'Build started',
 };
