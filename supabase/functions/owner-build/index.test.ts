@@ -60,6 +60,17 @@ Deno.test('owner-build: a refused dispatch is 502, the stage goes back, the buil
   assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key]), [['build_failed', 'build_failed:1']]);
 });
 
+Deno.test('owner-build: a Stop landing between the start and a refused dispatch raises no build_failed alert', async () => {
+  const s = setupOwner({ env: ENV, other: (url: string) => {
+    if (!url.startsWith('https://api.github.com/')) return undefined;
+    s.db.stopBuild(o.id); // the owner's Stop, while the dispatch is in flight
+    return new Response(null, { status: 500 });
+  } });
+  const o = await approved(s);
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id, action: 'start' }));
+  assertEquals([res.status, s.db.builds[0].status, s.db.ownerAlerts.length], [502, 'stopped', 0]);
+});
+
 Deno.test('owner-build: stop cancels the run and puts the stage back; with nothing open it is 409 not_building', async () => {
   const s = setupOwner({ env: ENV, other: gh(202) });
   const o = await approved(s);

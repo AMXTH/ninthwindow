@@ -1,4 +1,5 @@
-import type { Deps } from './db.ts';
+import type { Deps, StartOutcome } from './db.ts';
+import { raiseAlert } from './alerts.ts';
 import { json } from './http.ts';
 import { secretMatches } from './cron.ts';
 
@@ -54,4 +55,27 @@ export async function requireStudio(deps: Deps, req: Request, origin: string | n
   const given = /^Bearer ([^\s]+)$/.exec(req.headers.get('authorization') ?? '')?.[1] ?? null;
   if (await secretMatches(given, deps.env('STUDIO_KEY'))) return true;
   return json({ error: 'unauthorized' }, 401, origin);
+}
+
+/**
+ * The owner's Start and the hourly auto-start share this: start_build claims the order, `onStarted` runs (the owner
+ * dismisses the old build alerts), then the workflow is dispatched. If GitHub refuses, the build finishes as failed
+ * (dispatch_failed, which puts the stage back) and a build_failed alert rings, unless finishBuild says 'already' (a Stop
+ * landed in between: it has put things back, so nothing more to report). `alertKey` is the alert's dedupe key.
+ */
+export async function startAndDispatch(
+  deps: Deps, orderId: string, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>,
+): Promise<{ outcome: StartOutcome | 'dispatch_failed' | 'dispatched'; buildId: number | null; alertKey: string | null }> {
+  const { outcome, buildId } = await deps.db.startBuild(orderId, 'build', by, note);
+  if (outcome !== 'started' || buildId === null) return { outcome, buildId: null, alertKey: null };
+  if (onStarted) await onStarted();
+  if (await dispatchBuild(deps, buildId)) return { outcome: 'dispatched', buildId, alertKey: null };
+  const result = await deps.db.finishBuild(buildId, { ok: false, previewUrl: null, commit: null, summary: 'dispatch_failed' });
+  if (result === 'already') return { outcome: 'dispatch_failed', buildId, alertKey: null };
+  const alertKey = `build_failed:${buildId}`;
+  const o = await deps.db.getOrder(orderId);
+  await raiseAlert(deps, {
+    orderId, kind: 'build_failed', dedupeKey: alertKey, order: o ? { number: o.number, plan: o.plan } : null,
+  }).catch(() => console.warn('alert_failed', 'build_failed'));
+  return { outcome: 'dispatch_failed', buildId, alertKey };
 }

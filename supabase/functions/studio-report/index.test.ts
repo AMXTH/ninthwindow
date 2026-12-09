@@ -25,6 +25,8 @@ Deno.test('studio-report: started records the run id; a repeat or a closed build
   const { s, h } = await setup();
   const res = await h(req({ buildId: 1, event: 'started', runId: 77 }));
   assertEquals([res.status, await res.json(), s.db.builds[0].run_id, s.db.builds[0].status], [200, { ok: true }, 77, 'running']);
+  const repeat = await h(req({ buildId: 1, event: 'started', runId: 78 }));
+  assertEquals([repeat.status, await repeat.json(), s.db.builds[0].run_id], [409, { error: 'not_running' }, 77]);
   for (const runId of [0, -1, 1.5, '7']) assertEquals((await h(req({ buildId: 1, event: 'started', runId }))).status, 400);
   await s.db.stopBuild(s.db.builds[0].order_id);
   const late = await h(req({ buildId: 1, event: 'started', runId: 78 }));
@@ -75,4 +77,14 @@ Deno.test('studio-report: bad commit, long summary, unknown event, unknown build
   }
   assertEquals((await h(req({ buildId: 1, event: 'exploded' }))).status, 400);
   assertEquals((await h(req({ ...ok, buildId: 9 }))).status, 404);
+});
+
+Deno.test('studio-report: a late ok report for a build that is no longer open is already, even with a bad or missing preview', async () => {
+  const { s, o, h } = await setup();
+  await s.db.stopBuild(o.id);
+  for (const extra of [{}, { previewUrl: 'https://evil.example.com' }]) {
+    const res = await h(req({ buildId: 1, event: 'finished', ok: true, ...extra }));
+    assertEquals([res.status, await res.json()], [200, { already: true }]);
+  }
+  assertEquals(s.db.ownerAlerts.length, 0);
 });

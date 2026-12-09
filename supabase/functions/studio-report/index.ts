@@ -44,6 +44,7 @@ export function makeHandler(deps: Deps) {
     const o = await deps.db.getOrder(build.order_id);
     if (!o) return json({ error: 'not_found' }, 404, origin);
 
+    if (build.status !== 'starting' && build.status !== 'running') return json({ already: true }, 200, origin); // before the preview check: a late report is not a bad one
     let previewUrl: string | null = null;
     if (b.ok) {
       if (typeof b.previewUrl !== 'string' || !o.app_slug || !previewUrlOk(b.previewUrl, o.app_slug)) return json({ error: 'bad_preview' }, 400, origin);

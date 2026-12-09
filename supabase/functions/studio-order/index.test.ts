@@ -71,3 +71,13 @@ Deno.test('studio-order: firstBuild is false once an earlier build is ok', async
   const body = await (await makeHandler(s.deps)(req({ buildId: 2 }))).json();
   assertEquals(body.firstBuild, false);
 });
+
+Deno.test('studio-order: a build in running status (the robot has reported its run) is served too', async () => {
+  const s = setup();
+  const o = await seed(s);
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.buildRunStarted(1, 77);
+  assertEquals(s.db.builds[0].status, 'running');
+  const res = await makeHandler(s.deps)(req({ buildId: 1 }));
+  assertEquals([res.status, (await res.json()).buildId], [200, 1]);
+});

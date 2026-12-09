@@ -1,8 +1,8 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
-import { RESOLVED_BY, raiseAlert } from '../_shared/alerts.ts';
-import { cancelRun, dispatchBuild } from '../_shared/studio.ts';
+import { RESOLVED_BY } from '../_shared/alerts.ts';
+import { cancelRun, startAndDispatch } from '../_shared/studio.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_NOTE = 2000;
@@ -14,7 +14,7 @@ const MAX_PLAN = 20_000;
  *       start_build claims the order (stage 'building'); not_found 404, wrong_stage / no_plan / busy 409 { error }.
  *       Then the order's build_ready and build_failed alerts are dismissed (RESOLVED_BY.build_started), then the studio
  *       workflow is dispatched. If GitHub refuses, the build finishes as failed (dispatch_failed), a build_failed alert
- *       rings, and the answer is 502. Success: 200 { stage: 'building', buildId }.
+ *       rings (unless a Stop already ended the build), and the answer is 502. Success: 200 { stage: 'building', buildId }.
  *   'stop'  stop_build, then the GitHub run is cancelled when there is one. 200 { stage, cancelled }; 409 not_building.
  *   'plan'  (+ text, 1 to 20 000 characters, trimmed) saves the build plan. 200 { saved: true }; 409 wrong_stage.
  * Anything else is 400 bad_request. Logs reason codes only.
@@ -32,18 +32,11 @@ export function makeHandler(deps: Deps) {
     if (b.action === 'start') {
       if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return bad();
       const note = typeof b.note === 'string' && b.note.trim() !== '' ? b.note.trim() : null;
-      const { outcome, buildId } = await deps.db.startBuild(orderId, 'build', 'owner', note);
+      const { outcome, buildId } = await startAndDispatch(deps, orderId, 'owner', note, () =>
+        deps.db.dismissAlerts(orderId, RESOLVED_BY.build_started).then(() => {}, () => console.warn('alert_dismiss_failed', 'build_started')));
       if (outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
-      if (outcome !== 'started' || buildId === null) return json({ error: outcome }, 409, origin);
-      await deps.db.dismissAlerts(orderId, RESOLVED_BY.build_started).catch(() => console.warn('alert_dismiss_failed', 'build_started'));
-      if (!(await dispatchBuild(deps, buildId))) {
-        await deps.db.finishBuild(buildId, { ok: false, previewUrl: null, commit: null, summary: 'dispatch_failed' });
-        const o = await deps.db.getOrder(orderId);
-        await raiseAlert(deps, {
-          orderId, kind: 'build_failed', dedupeKey: `build_failed:${buildId}`, order: o ? { number: o.number, plan: o.plan } : null,
-        }).catch(() => console.warn('alert_failed', 'build_failed'));
-        return json({ error: 'dispatch_failed' }, 502, origin);
-      }
+      if (outcome === 'dispatch_failed') return json({ error: 'dispatch_failed' }, 502, origin);
+      if (outcome !== 'dispatched') return json({ error: outcome }, 409, origin);
       return json({ stage: 'building', buildId }, 200, origin);
     }
 
