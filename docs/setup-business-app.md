@@ -142,18 +142,34 @@ Only your account may use the owner app. Supabase Auth holds the account; nobody
    **Add URL** → `https://ninthwindow.app/floor/` → **Save**. The recovery email link lands there. Do this **before** step 1's
    invitation: Supabase's default Site URL is `http://localhost:3000`, so an invitation sent first ends on "site can't be
    reached" (the invitation still works; each email link works once, so ask the Floor for a fresh sign-in link).
-5. **Authentication** → **Sign In / Providers** (or **Settings**) → turn on **Passkeys** (beta). If the switch is not there,
-   tell your developer; the email link still works meanwhile.
-   Passkeys are a beta, so the exact screen and field names may differ from what is written here. Check them on screen.
-   Beside the switch, set the passkey site settings to:
+5. **Authentication** → **Passkeys** (its own item in the sidebar, beside Sign In / Providers; checked 2026-12-09) → turn
+   the switch **on** and save. Until it is on, the Floor answers "Passkeys aren't switched on yet". On the same page:
    - **Relying party ID** (also shown as the **site** or **domain**): `ninthwindow.app`
    - **Origin** (the allowed origin): `https://ninthwindow.app`
 
    A passkey only works on the address it was made for, so the ID has no `https://` and no path, and the origin has no
    trailing slash. If a field is missing or named differently, tell your developer rather than guessing.
-6. Also in **Authentication**, make sure **Allow new users to sign up** is off, so the invitation is the only way in.
+
+   **Make your passkey:** sign in with the email link; straight after, the Floor offers the fingerprint. Accept it.
+   ("Sign in with your fingerprint" only works once a passkey exists: before that, Google says there are no passkeys.)
+   If Google says your passkeys "aren't unlocked" and offers to reset: that resets only Google's saved passkeys (check at
+   passwords.google.com first; with none saved, nothing is lost). Accept, set a Google Password Manager PIN, keep it
+   in your notes, and try again. Chrome uses Google's manager even when the phone prefers Samsung Pass, unless Chrome →
+   Settings → Autofill services says "Autofill using another service".
+6. Also in **Authentication → Sign In / Providers**, make sure **Allow new users to sign up** is off, so the invitation is
+   the only way in.
+6b. **Send sign-in emails through Resend** (do this before you need many links). Supabase's built-in email allows only a
+   couple of emails an hour; past that the sign-in link silently never arrives (the Floor still says "check your
+   email"; the owner-login-link logs show `owner_link_failed status_429`). Resend → **API Keys → Create API key**
+   (`supabase-auth`, Sending access). Supabase → **Authentication → Emails → SMTP Settings** → **Enable custom SMTP**:
+   sender `team@ninthwindow.app`, name `NinthWindow`, host `smtp.resend.com`, port `465`, username `resend`, password
+   the new key. Save. (Done 2026-12-09.)
 7. Check it after the owner app is deployed: open `https://ninthwindow.app/floor/`, ask for the sign-in link, and open it from
-   your email. If you lose your passkey, the same email link signs you in again.
+   your email. If you lose your passkey, the same email link signs you in again. Then **Settings (gear) → Test** beside
+   any alert: the phone rings and the screen says "Test sent".
+
+   Installing the Floor on Android: if the public NinthWindow app is installed, Chrome will not install the Floor
+   separately (it covers the whole site). Remove it first, then open `/floor/` in Chrome → ⋮ → **Install app**.
 
 ## 6. Twilio: optional text updates to clients (leave off until approved)
 
