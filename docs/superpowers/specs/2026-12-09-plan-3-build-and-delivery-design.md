@@ -18,8 +18,11 @@ test orders. Plan 3 closes that gap, so an approved order becomes an installed a
   down, and alerts fire before the promise is missed.
 - **One tap to build:** the owner taps **Build** and a build robot writes and tests the app while the owner gets on
   with their day. The owner checks an unlisted preview link on the phone, then taps **Deliver** or **Send back**.
+- **Auto-start:** if the owner hasn't tapped Build within **6 hours** (a setting), the robot starts by itself, so an
+  order never waits while the owner is driving. The same applies to rounds.
 - The client gets an email, plus a text if they opted in, with a link to **their app with a notes panel**. One list of
-  notes sent is **one round**. The plan's limits (rounds and time) are enforced by the server, not by trust.
+  notes sent is **one round**. Rounds have **their own queue** on the Floor, and a client may send another round
+  while an earlier one is still in it. The plan's limits (rounds and time) are enforced by the server, not by trust.
 - Rounds have **safety nets:** a cap on notes per round, and notes that look like a redesign or a new feature are
   flagged for the owner to rule on before anything is built.
 - At the end, the client gets the **final app, its documents and the code of every version**. The app stays hosted for
@@ -29,10 +32,12 @@ test orders. Plan 3 closes that gap, so an approved order becomes an installed a
 
 Non-goals (later): invoices and receipts (after the LLC and bank are set up); apps with a server, such as accounts,
 shared data or emails (a later tier); store apps (Tier 2); the usage meter (Plan 3b, after checking that Claude usage
-can be read); Skill Scout (Plan 3c); fully automatic builds ("Autopilot", V3).
+can be read); Skill Scout (Plan 3c); delivering without the owner's check (the rest of "Autopilot", V3).
 
 Anti-goals:
-- A build started with nobody choosing to start it.
+- A build started with nobody choosing to start it, except by the owner's own auto-start setting, which alerts the
+  owner when it fires.
+- A preview reaching the client before the owner has checked it.
 - Client details (surname, email, phone) in the studio repo, in build prompts, or in the delivered app. The robot gets
   the brief, the build plan, reference pictures and notes, nothing else.
 - Client notes in public GitHub. Notes live in our database.
@@ -46,10 +51,15 @@ Anti-goals:
 |---|---|
 | Pre-build apps before approval? | No. The brief carries a hidden **build plan** instead, so a build is pure execution. |
 | Interactive brief? | Yes, as the **Clickable preview** add-on, +$20, not credited, non-refundable once sent. |
-| What happens on approval? | **One tap to build** (not automatic). |
+| What happens on approval? | **One tap to build**, and **auto-start after 6 hours** if the owner hasn't tapped it (added later the same day). |
 | Hosting after the job closes | **We host for 30 days, then hand over** the code and a hosting guide. |
 | What a client app may include | **Phone-only** (saved on the phone, no accounts or server). Server apps are a later tier. |
 | Build promise | **48 hours, aim for 24.** |
+| Round turnaround | **24 hours.** The plan's clock pauses while a round is with us. |
+| More than one round in a day | Allowed: rounds queue. The 30-day plan reads **"3 rounds of changes a day"**. |
+| Notes per round | **25 notes, 5 photos** (to revisit if needed). |
+| Brief fee on a cancel and refund | **Kept:** brief fees are non-refundable. |
+| Robot's Claude access | Set up together at setup time (§9). |
 | Invoices | Later, once the LLC and bank exist. |
 
 ## Approaches
@@ -75,56 +85,71 @@ Anti-goals:
 
 ## Design
 
-### 1. Stages
+### 1. Stages and rounds
 
-The `orders.stage` check already has most of the build stages. Plan 3 gives them meaning, adds `changes`, and the
-Floor's **On the line** shows them all (`owner-floor`'s counts grow to match):
+The `orders.stage` check already has the build stages. Plan 3 gives them meaning, and the Floor's **On the line**
+shows them all (`owner-floor`'s counts grow to match). Rounds of changes are **not** order stages: they have their own
+table and their own queue (§5), and the order stays `delivered` while they come and go.
 
 | Stage | Meaning | The owner's keys |
 |---|---|---|
 | `submitted` | Paid, brief owed (as today). With the add-on, the sketch is made here (§4). | **Make preview** |
-| `approved` | **Queue:** paid, waiting for the first build. | **Build**, **Cancel and refund** |
-| `building` | The robot is working (first build, a round, or the handover). | **Stop** |
-| `testing` | A preview is ready for the owner to check. | **Deliver**, **Send back** (with a note), **Cancel and refund** (first build only) |
-| `delivered` | With the client: they use it and collect notes. The only stage that accepts notes. | **Close job** |
-| `changes` (new) | A round arrived and waits for the owner: flags to rule on, then Build. | **Build**, strike notes |
+| `approved` | **Build queue:** paid, waiting for the first build. | **Build**, **Cancel and refund** |
+| `building` | The robot is on the first build or the handover. | **Stop** |
+| `testing` | The first build's preview is ready for the owner to check. | **Deliver**, **Send back** (with a note), **Cancel and refund** |
+| `delivered` | With the client: they use it and send rounds (§5). | **Close job** |
 | `complete` | **Done:** closed, handed over. | (handover zip, hosting end date) |
 | `declined` | **Cancelled:** declined or closed before approval, or cancelled and refunded. | **Delete** for test orders |
 
 **Moves:**
 - approved → building → testing → delivered;
-- delivered → changes (a round arrives) → building → testing → delivered;
+- testing → building on **Send back**;
 - delivered → building (handover) → complete;
-- **Stop** returns a run to the stage it started from: approved, changes or testing.
-- A failed run also returns to its start stage, with a **Build failed** alert.
+- **Stop** returns a run to the stage it started from;
+- a failed run also returns to its start stage, with a **Build failed** alert.
 
 New columns on `orders`:
-- `build_due_at`, `round`, `rounds_max`, `plan_ends_at`, `paused_at`;
+- `build_due_at`, `rounds_max`, `plan_ends_at`, `paused_at`;
 - `app_slug`, `app_url`, `preview_url`, `notes_key_hash`, `hosted_until`;
 - `test` (bool), `add_preview` (bool).
 
-Existing approved orders get `build_due_at` backfilled by the migration.
+Existing approved orders get `build_due_at` backfilled by the migration. Settings gains `auto_build_hours` (default 6;
+empty means off).
 
 New tables:
-- `builds`: one row per robot run. It records the order, round, kind (sketch, build, round, handover), the start
-  stage, status, the GitHub run id, start and finish times, the preview URL, the commit, a short log line, and the
-  owner's send-back note.
-- `notes`: see §5.
+- `builds`: one row per robot run. It records the order, kind (sketch, build, round, handover), the rounds it covers,
+  the start stage, how it started (owner or auto), status, the GitHub run id, start and finish times, the preview URL,
+  the commit, a short log line, and the owner's send-back note. Only one run per order at a time.
+- `rounds`: one row per round a client sends. It records the order, its number, status (queued, building, testing,
+  delivered), `sent_at`, `due_at` (sent plus 24 hours) and `delivered_at`.
+- `notes`: one row per note, attached to its round (§5).
 
-### 2. The queue and the Floor
+### 2. The queues and the Floor
 
+- The Floor has two queues:
+  - **Builds:** approved orders waiting for their first build;
+  - **Changes:** rounds waiting, oldest due first.
+  Each row shows its countdown and "auto-starts in 3 h" when that applies.
 - On approval, `build_due_at = approved_at + 48 h`.
-- The "approved" alert stays **push-only**, as `docs/decisions.md` rules, so the order shows in the queue count rather
-  than in Needs you.
+- **Auto-start:**
+  - The hourly job starts the robot by itself for an approved order whose `approved_at` is `auto_build_hours` old
+    with no build yet, and for a queued round whose `sent_at` is that old.
+  - It works exactly like the owner's tap (`builds.started_by = 'auto'`).
+  - It sends a Pushover alert: "Auto-build started: #1006 Sam (no tap in 6 h)."
+  - It never delivers. The preview still waits for the owner's check, and the 48-hour or 24-hour promise leaves
+    room for that.
+  - Notes the scope check flagged are left out of an auto-built round and held for the owner (§5).
+- The "approved" alert stays **push-only**, as `docs/decisions.md` rules; the order shows in the Builds queue instead
+  of Needs you.
 - **Needs you** gets these items:
-  - a build due within 12 hours (any stage before `delivered`);
+  - a first build due within 12 hours (any stage before `delivered`);
   - a build that failed;
   - a preview ready to check;
-  - a round that arrived (with the flagged count);
+  - a round with flagged notes to rule on;
   - a round's update due within 6 hours;
   - a refund to do by hand (§4).
-- A **missed promise** is an **emergency** Pushover alert, like a stuck payment. That's `build_due_at` passed while
-  the order is in any stage before `delivered`, or a round's 24 hours passed.
+- A **missed promise** is an **emergency** Pushover alert, like a stuck payment: `build_due_at` passed before
+  `delivered`, or a round's `due_at` passed before it's delivered.
 - Alerts carry the order number and first name only, as today.
 
 ### 3. The build robot (studio repo)
@@ -135,9 +160,11 @@ New tables:
   - the **build instructions** for Claude (a `CLAUDE.md` and a skill based on `app-dev-harness`);
   - one folder per order, `apps/<slug>/`. The **slug is random** (`nw-` plus 10 random letters) and never contains the
     order number or the client's name.
-- **Start:** **Build** calls an owner-only function, `owner-build`:
-  - It checks that the move is allowed (§1).
-  - It writes a `builds` row in status `starting` and sets the stage to `building` in one database step.
+- **Start:** **Build** (or auto-start) calls `start_build`, shared by the owner-only function `owner-build` and the
+  hourly job:
+  - It checks that the move is allowed (§1) and that no other run for the order is open.
+  - It writes a `builds` row in status `starting` and sets the stage, or the rounds' status, to `building` in one
+    database step.
   - It starts the workflow with GitHub's `workflow_dispatch` API, passing the build id only.
 - The run's first step reports its GitHub run id to `studio-report`, so **Stop** can cancel that exact run.
 - **The run fetches its own inputs** from `studio-order`, guarded by a studio key. It serves only a build that is
@@ -192,12 +219,11 @@ New tables:
 
 ### 5. Delivery and rounds
 
-- **Deliver** (from testing):
+- **Deliver** (from the first build's testing, or a round's):
   - redeploys to the app's real address (`<slug>.pages.dev` for now);
   - stores `app_url`;
   - on the **first** delivery, sets `plan_ends_at` from the plan: Starter 72 hours, 2 weeks, or 30 days;
-  - on later deliveries, moves `plan_ends_at` later by the time since `paused_at`, then clears it;
-  - sets the stage to `delivered`;
+  - sets the stage to `delivered` (round deliveries mark their rounds delivered instead);
   - emails the client, and texts them if they opted in.
 - **Install link and notes key:**
   - The email links to the order page, which shows the install steps, rounds left and the end date.
@@ -212,26 +238,39 @@ New tables:
   - The panel says plainly: "Collect everything, then send once: each send is one round. Rounds left: 2 of 3 ·
     until Sat 12 Dec, 9:00 pm ET."
 - **Server rules** (`client-notes`, rate-limited per key):
-  - notes are accepted only at stage `delivered`, with rounds left and `plan_ends_at` not passed;
-  - at most **25 notes per round**, 2,000 characters each;
-  - a round that arrives moves the stage to `changes` and sets `paused_at`, so no second round can arrive while one
-    is open;
+  - notes are accepted at stage `delivered` with rounds left and `plan_ends_at` not passed, **even while earlier
+    rounds are still in the queue**;
+  - at most **25 notes and 5 photos per round**, 2,000 characters a note;
   - `rounds_max`: Starter 3, 2 weeks 14, 30 days 3 a day (counted per ET day);
-  - otherwise the panel shows that it's closed and why.
+  - when the limit is reached, the panel shows that it's closed and why.
+- **Rounds in the queue:**
+  - A round waits in the Changes queue and is built in order.
+  - Rounds that are queued together when a run starts are built in one run, delivered together, and each still
+    counts as a round.
+  - A round sent while another is building waits for the next run.
+  - The client's order page lists each round: "Round 2: in the queue · back by Thu 10 Dec, 4:00 pm ET".
+- **Wording** (business plan, order page, notes panel):
+  - 30-day plan: **"Changes any day: up to 3 rounds of changes a day."**
+  - All plans: "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can
+    send another while one is in the queue."
+- **The plan's clock:** it pauses while any round is queued, building or in testing (`paused_at`). `plan_ends_at`
+  moves later by the paused time when the queue empties, so the client never loses time waiting for us.
 - **Scope check:**
   - One Claude call (as in `summarize`) compares each note with the brief and marks it **in scope** or **looks like a
     redesign or new feature**.
-  - In `changes`, the owner sees the flags and can strike any note with a short reason the client sees.
-  - Then **Build** runs the round.
-- **Turnaround:** a round's update is promised within **24 hours** (aim: same day). The plan's clock is paused from
-  the moment the round is sent until its update is delivered. *(Proposal; see open questions, including what "3
-  rounds a day" can mean with one round open at a time.)*
+  - The owner sees the flags on the round and can strike any note with a short reason the client sees, or let it
+    through.
+  - Flagged notes are never built until the owner lets them through. If auto-start runs first, they're held and the
+    client sees "being reviewed". A note let through later goes into the next run and doesn't cost the client a
+    round.
+- **Turnaround:** a round comes back within **24 hours** of being sent (aim: same day).
 - **Approve early:** the order page has **I'm happy: finish my app**, which closes the job like the end of the plan.
 
 ### 6. Closing and handover
 
 - The job closes at the end of the plan (checked by the hourly job), on approve early, or on the owner's **Close
-  job**. Any of these:
+  job**. Rounds already sent are delivered first: the handover waits until the Changes queue for that order is
+  empty. Then:
   - runs a **handover build**, which removes the notes panel and adds `HANDOVER.md` (what the app is, how to install
     it, and how to host it free on Cloudflare Pages or Netlify, step by step);
   - makes the zip from **only `apps/<slug>/`** at each of its tags (`git archive <tag> apps/<slug>`), so it never
@@ -292,11 +331,4 @@ New tables:
 
 ## Open questions for the owner's review
 
-- The paused plan clock during a round, and the 24-hour turnaround for rounds (§5).
-- **30-day plan:** the business plan sells "up to 3 rounds a day", but with one round open at a time and a 24-hour
-  turnaround, about one a day is realistic. Either promise same-day turnaround on that plan, or change the wording
-  to "a round of changes every day".
-- 25 notes per round, 5 photos per round.
-- Refunding the $20 by hand if the sketch can't make the brief's 72 hours (§4).
-- Cancel and refund: whether the brief fee is kept (§7).
-- Claude plan token or pay-per-use key for the robot (§9).
+- None left from the first review. The owner's answers are in the decisions table.
