@@ -99,6 +99,17 @@ export type OwnerOrder = {
   photos: { url: string }[];
   briefs: { version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string }[];
   timeline: { kind: string; at: string; text: string }[];
+  /** The latest build of this order (owner-build starts and stops them), or null when none has run. */
+  build: {
+    id: string; status: string; kind: string; startedBy: string | null; previewUrl: string | null;
+    startedAt: string | null; finishedAt: string | null; summary: string | null;
+  } | null;
+  buildPlan: string | null;
+  appSlug: string | null;
+  buildDueAt: string | null;
+  approvedAt: string | null;
+  /** Hours after approval when the build starts by itself, or null when that is off. */
+  autoBuildHours: number | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
 };

@@ -86,3 +86,31 @@ test('settings', async ({ page }) => {
   await signIn(page, '#settings');
   await shoot(page, 'settings');
 });
+
+const build = (o: Record<string, unknown>) => ({ id: 'b1', status: 'running', kind: 'build', startedBy: 'auto', previewUrl: null, startedAt: ago(2), finishedAt: null, summary: null, ...o });
+const buildOrder = (stage: string, extra: Record<string, unknown>) => ({
+  order: {
+    id: ID, number: 14, firstName: 'Maria', plan: 'two_weeks', stage, paymentState: 'held', feeCents: 1500, holdCents: 8400,
+    holdExpiresAt: inH(24 * 5), createdAt: ago(80), dueAt: inH(19), briefVersion: 1, briefChanges: 0, secondChanceUntil: null,
+  },
+  summary: [{ key: 'what', title: 'What it does', text: 'Keeps track of my plants.', flagged: false, note: '' }],
+  refLinks: [], photos: [], briefs: [],
+  timeline: [{ kind: 'paid', at: ago(80), text: 'Brief fee paid' }],
+  buildPlan: '### Plant Shelf\n\nA calm list of plants and when each needs water.', appSlug: 'plant-shelf', buildDueAt: inH(40), approvedAt: ago(5), autoBuildHours: 6,
+  build: null, ...extra,
+});
+
+test('order building', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: buildOrder('building', { build: build({}) }) }) });
+  await signIn(page, `#order-${ID}`);
+  await shoot(page, 'order-building');
+});
+
+test('order testing', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: buildOrder('testing', {
+    build: build({ status: 'succeeded', previewUrl: 'https://plant-shelf.preview.example.test', finishedAt: ago(0.5), summary: 'Built the plant list.' }) }) }) });
+  await signIn(page, `#order-${ID}`);
+  await shoot(page, 'order-testing');
+});

@@ -95,6 +95,11 @@
 .fl-brief, .fl-set, .fl-sent, .fl-contact, .fl-close, .fl-timeline { display: grid; gap: 10px; }
 .fl-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .fl-brief__pane { display: grid; gap: 8px; }
+.fl-build, .fl-build__plan, .fl-build__state { display: grid; gap: 10px; }
+.fl-build .nw-field { max-width: 100%; box-sizing: border-box; }
+textarea.fl-build__note { min-height: 100px; resize: vertical; }
+.fl-build .nw-key { text-decoration: none; justify-content: center; text-align: center; }
+.fl-build p { overflow-wrap: anywhere; }
 textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .fl-preview { display: grid; gap: 8px; padding: 14px; border-radius: 16px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
 .fl-file { font: inherit; max-width: 100%; min-height: 44px; }

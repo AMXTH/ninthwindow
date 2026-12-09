@@ -8,6 +8,7 @@ const order: OwnerOrder = {
     paymentState: 'held', feeCents: 1500, holdCents: 8400, holdExpiresAt: '2026-12-15T10:00:00Z', createdAt: '2026-12-08T10:00:00Z',
     dueAt: '2026-12-11T10:00:00Z', briefVersion: 0, briefChanges: 0, secondChanceUntil: null,
   },
+  build: null, buildPlan: null, appSlug: null, buildDueAt: null, approvedAt: null, autoBuildHours: 6,
   summary: [
     { key: 'what', title: 'What it does', text: 'Tracks which plants need water.', flagged: false, note: '' },
     { key: 'look', title: 'How it looks', text: 'Green and calm.', flagged: true, note: 'Make it darker at night' },

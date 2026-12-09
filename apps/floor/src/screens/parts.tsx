@@ -113,3 +113,18 @@ export const PAYMENT_WORDS: Record<string, string> = {
   fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
   captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
 };
+
+/** What each owner-build error code says to the owner. */
+export const BUILD_ERROR: Record<string, string> = {
+  busy: 'A build is already running.',
+  no_plan: 'Add a build plan first.',
+  wrong_stage: "This order can't be built now.",
+  dispatch_failed: "The build robot didn't start. Check the studio token in Settings → Key dates, then try again.",
+  not_building: 'Nothing is building.',
+};
+/** Why a build ended without a result, after "Last build failed:" / "stopped:". */
+export const BUILD_WORDS: Record<string, string> = {
+  dispatch_failed: "the robot didn't start",
+  no_report: 'the robot stopped answering',
+  stopped: 'you stopped it',
+};
