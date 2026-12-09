@@ -56,6 +56,11 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - cost per conversation;
   - how her filter keeps client personal data out.
 - **Floor auto sign-out when idle (owner request, 2026-12-09, small build):** sign the owner out of the Floor after 5 minutes with no activity, adjustable in Settings. Activity means taps, scrolling and typing, so reading and scrolling through an order counts as active. Suggested: a short "Still there?" warning about 30 seconds before sign-out, which any tap dismisses. Also sign out (or ask for the passkey again) when the app comes back after being in the background longer than the limit. Signing back in uses the passkey as usual.
+- **Floor polish from the first trial (owner requests, 2026-12-09, small build; pair with idle sign-out):**
+  - *After Send brief, go back to the order.* Today the button greys out and a "sent" message appears below it, which left the owner unsure what happened. Keep the message, then return to the order screen so the new stage (Brief) shows at once.
+  - *Tappable "On the line" counts.* On the Floor home, tapping New, Brief or Approved jumps to the order list filtered to that stage (or scrolls to that group).
+  - *Colour-coded stages in the order list,* so orders don't get lost. Owner's suggestion: New red, Brief orange/yellow, Approved green. To settle in the build: a colour for Building/Testing and the later stages, and pairing each colour with its stage word or a shape so it reads in sunlight and for colour-blind eyes (red can also read as "error", so New might be a strong coral or use a dot plus the word).
+  - *Brief card preview on the client's page* (Claude's note, owner to decide): the one-line gist under "Read the brief" comes from the client's own summary, not the owner's brief. Option: take it from the brief's first line instead.
 - **Portfolio page (owner idea, 2026-12-08, not scheduled):** our own apps and, later, finished client work with reviews, in two tabs. Notes: `docs/backlog/portfolio.md`. Brainstorm it once there is something to show.
 - **Revision model, for Plan 2 and later:** the business plan's offer section ("How revisions work"). Starter: 3 rounds within 72 hours. 2 weeks: up to 14 rounds. 30 days: changes any day, up to 3 rounds a day.
 
