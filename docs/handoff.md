@@ -58,7 +58,7 @@ After the pull request is merged and deployed (setup.md 9), these are the owner'
   - [x] **UptimeRobot's Emergency-priority alerts** (business guide step 3, 2026-12-09). The free plan offers Emergency; it allows one Pushover integration per user key, so Pushover rings for Down only and the all-clear comes by email. Three monitors up, outage test rang the phone.
 - **New secrets** (Supabase function secrets only, setup 8b; never in a file or in GitHub):
   - [x] `OWNER_USER_ID` (set 2026-12-09): the owner's Supabase user id (business guide step 5). Until it is set, every owner function refuses everyone.
-  - [ ] `OWNER_EMAIL`: already in the secrets table; it is also where an alert goes when Pushover cannot be reached.
+  - [x] `OWNER_EMAIL` (reset to the owner's personal Gmail, 2026-12-09; must match the owner user's address, since the sign-in link goes there): it is also where an alert goes when Pushover cannot be reached.
   - [x] `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (business guide step 1, set 2026-12-09). Pushover costs a one-off $4.99 per platform after a 30-day trial.
   - [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM`: **optional**, see below.
   - [x] `hourly_url` in Supabase Vault, beside `daily_url` (business guide step 2, 2026-12-09). The first check gave 401: `cron_secret` and `DAILY_CRON_SECRET` did not match, so the daily job had likely been failing since the first deploy. Both were reset to one new value; the hourly check now gives 200 (confirm `select public.invoke_daily();` gives 200 too, if not yet done). The guide's step 2 has the fix.
