@@ -116,3 +116,20 @@ Deno.test('owner-order: 404 for an unknown order, 400 for bad bodies', async () 
     assertEquals((await call(s, body)).status, 400, JSON.stringify(body));
   }
 });
+
+Deno.test('owner-order: the answer carries the latest build, the plan, the app slug, the dates and the auto-build hours', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'approved', build_plan: 'Make it blue', app_slug: 'nw-abcdefghij', approved_at: '2026-12-07T10:00:00.000Z',
+    build_due_at: '2026-12-09T10:00:00.000Z' });
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.build, body.buildPlan, body.appSlug, body.buildDueAt, body.approvedAt, body.autoBuildHours],
+    [null, 'Make it blue', 'nw-abcdefghij', '2026-12-09T10:00:00.000Z', '2026-12-07T10:00:00.000Z', 6]);
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.finishBuild(1, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
+  await s.db.startBuild(o.id, 'build', 'auto', null);
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.build, { id: 2, status: 'starting', kind: 'build', startedBy: 'auto', previewUrl: null, startedAt: '2026-12-06T10:00:00.000Z', finishedAt: null, summary: null });
+  const bare = await seedOrder(s.db, { number: 2 });
+  body = await (await call(s, { orderId: bare.id })).json();
+  assertEquals([body.build, body.buildPlan, body.appSlug], [null, null, null]);
+});

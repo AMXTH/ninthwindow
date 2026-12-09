@@ -53,16 +53,20 @@ Deno.test('dispatchBuild sends the exact request and is true on 204', async () =
 });
 
 Deno.test('dispatchBuild is false on 401, 404, 500, a network error and a missing token, and logs neither token nor body', async () => {
-  for (const r of [new Response('x', { status: 401 }), new Response('x', { status: 404 }), new Response('x', { status: 500 }), new Error('net')]) {
+  const cases: [Response | Error, string][] = [
+    [new Response('x', { status: 401 }), 'http_401'], [new Response('x', { status: 404 }), 'http_404'],
+    [new Response('x', { status: 500 }), 'http_500'], [new Error('net'), 'network'],
+  ];
+  for (const [r, reason] of cases) {
     const { deps } = setup(() => r);
     const logs = await captureLogs(async () => assertEquals(await dispatchBuild(deps, 7), false));
-    assert(logs.length > 0, 'the reason is logged');
+    assertStringIncludes(logs, `studio_dispatch_failed ${reason}`);
     assert(!logs.includes(TOKEN) && !logs.includes('build_id'));
   }
   const { deps, calls } = setup(() => new Response(null, { status: 204 }), { STUDIO_GITHUB_TOKEN: '' });
   const logs = await captureLogs(async () => assertEquals(await dispatchBuild(deps, 7), false));
   assertEquals(calls.length, 0);
-  assertStringIncludes(logs, 'studio_dispatch_failed');
+  assertStringIncludes(logs, 'studio_dispatch_failed not_configured');
 });
 
 Deno.test('cancelRun is true on 202 and 409, false on 500', async () => {
@@ -74,6 +78,13 @@ Deno.test('cancelRun is true on 202 and 409, false on 500', async () => {
   }
   const { deps } = setup(() => new Error('net'));
   assertEquals((await captureLogs(async () => assertEquals(await cancelRun(deps, 99), false))).includes(TOKEN), false);
+});
+
+Deno.test('cancelRun makes no call without a token and says why', async () => {
+  const { deps, calls } = setup(() => new Response('{}', { status: 202 }), { STUDIO_GITHUB_TOKEN: '' });
+  const logs = await captureLogs(async () => assertEquals(await cancelRun(deps, 99), false));
+  assertEquals(calls.length, 0);
+  assertStringIncludes(logs, 'studio_cancel_failed not_configured');
 });
 
 Deno.test('requireStudio checks the bearer key', async () => {

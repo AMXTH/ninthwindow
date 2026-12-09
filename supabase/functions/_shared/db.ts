@@ -322,6 +322,8 @@ export interface Db {
   autoBuildCandidates(): Promise<{ orderId: string; number: number; plan: string | null; hasPlan: boolean }[]>;
   /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. */
   setBuildPlan(orderId: string, text: string): Promise<boolean>;
+  /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
+  getAutoBuildHours(): Promise<number | null>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
@@ -761,6 +763,10 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const rows = (must(await sb.rpc('auto_build_candidates')) as
         { order_id: string; number: number; plan: string | null; has_plan: boolean }[] | null) ?? [];
       return rows.map((r) => ({ orderId: r.order_id, number: r.number, plan: r.plan, hasPlan: r.has_plan }));
+    },
+    async getAutoBuildHours() {
+      const r = must(await sb.from('settings').select('auto_build_hours').eq('id', 1).single()) as { auto_build_hours: number | null };
+      return r.auto_build_hours;
     },
     async setBuildPlan(orderId, text) {
       return must(await sb.rpc('set_build_plan', { p_order: orderId, p_text: text })) === true;
@@ -1414,6 +1420,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         .sort((a, b) => (a.approved_at ?? '').localeCompare(b.approved_at ?? ''))
         .map((o) => ({ orderId: o.id, number: o.number, plan: o.plan, hasPlan: (o.build_plan ?? '').trim() !== '' })));
     },
+    getAutoBuildHours: () => Promise.resolve(settings.auto_build_hours),
     setBuildPlan(orderId, text) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || !['submitted', 'brief', 'approved', 'testing'].includes(o.stage)) return Promise.resolve(false);

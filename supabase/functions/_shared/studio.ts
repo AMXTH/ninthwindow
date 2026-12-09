@@ -29,6 +29,7 @@ async function github(deps: Deps, path: string, body: unknown, fail: string, okS
       signal: AbortSignal.timeout(10_000),
     });
     if (okStatuses.includes(res.status)) return true;
+    await res.body?.cancel();
     console.warn(fail, `http_${res.status}`);
     return false;
   } catch {
