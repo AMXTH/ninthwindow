@@ -27,6 +27,8 @@ test orders. Plan 3 closes that gap, so an approved order becomes an installed a
   flagged for the owner to rule on before anything is built.
 - At the end, the client gets the **final app, its documents and the code of every version**. The app stays hosted for
   **30 days**, with a guide for moving it to their own free hosting.
+- **Auto-drafted briefs:** as soon as an order is paid, Claude drafts the brief and its hidden build plan. The owner
+  reads it on the phone and taps **Send**, with no copying to and from the Claude app.
 - Optional **Clickable preview** add-on at checkout (+$20): a tappable sketch of the main screens sent with the brief.
 - The owner can **delete a test order** from the business app.
 
@@ -56,7 +58,8 @@ Anti-goals:
 | What a client app may include | **Phone-only** (saved on the phone, no accounts or server). Server apps are a later tier. |
 | Build promise | **48 hours, aim for 24.** |
 | Round turnaround | **24 hours.** The plan's clock pauses while a round is with us. |
-| More than one round in a day | Allowed: rounds queue. The 30-day plan reads **"3 rounds of changes a day"**. |
+| More than one round in a day | Allowed: rounds queue. Plan wording stays short (**"Up to 3 rounds of changes a day"** on the 30-day plan); the emails explain the queue. |
+| Brief writing | **Auto-draft, owner sends.** Never sent unreviewed. |
 | Notes per round | **25 notes, 5 photos** (to revisit if needed). |
 | Brief fee on a cancel and refund | **Kept:** brief fees are non-refundable. |
 | Robot's Claude access | Set up together at setup time (§9). |
@@ -194,13 +197,27 @@ New tables:
 - **Fallback B:** if the robot can't be used, Build shows **Open in Claude Code**. It copies the same bundle and
   instructions, the owner pastes the preview URL back, and everything after is the same.
 
-### 4. The hidden build plan and the Clickable preview
+### 4. Auto-drafted brief, hidden build plan, and the Clickable preview
 
-- The brief the owner sends gets a second part, **Build plan**, that the client never sees: the screens, the data
-  kept on the phone, the reusable pieces, and the tests.
-  - It's written in the Claude app together with the brief, because **Copy for Claude** asks for both.
-  - It's pasted into its own box on the order screen.
-  - Send brief needs both parts.
+- **The brief has two parts:**
+  - the **brief** the client reads;
+  - a **Build plan** the client never sees: the screens, the data kept on the phone, the reusable pieces, and the
+    tests. A build from it is pure execution.
+- **Auto-draft:**
+  - When an order is paid (after the webhook creates it), a function, `brief-draft`, makes one Claude call. It works
+    like `summarize`, with a fixed output shape.
+  - The call gets the summary cards, the links with notes, the reference pictures and the plan. It gets no email,
+    phone or surname.
+  - It writes both parts as a **draft** on the order (`brief_drafts`: text, build plan, created, model, status).
+  - The Floor's Needs you shows "Draft brief ready: #1006 Sam", and the order screen shows the draft in the brief box,
+    ready to read.
+  - The owner can edit either part, tap **Redraft** with a short note ("simpler, 3 screens"), or replace it by pasting,
+    as today.
+  - **Send brief** sends it as before. It is **never sent without the owner's tap.**
+  - If the draft fails, the order shows "Draft failed: write it in the Claude app", **Copy for Claude** works as
+    today, and the brief-due alerts still run.
+  - Brief changes the client asks for (by email, as today) use the same Redraft with the owner's note, and the result
+    still waits for the owner's tap.
 - **Clickable preview (+$20), checkout:**
   - The price is in `settings.prices` next to the plans.
   - The quote (`prices`, `checkout`) adds it when ticked, and the Checkout Session gets a second line item.
@@ -249,10 +266,11 @@ New tables:
     counts as a round.
   - A round sent while another is building waits for the next run.
   - The client's order page lists each round: "Round 2: in the queue · back by Thu 10 Dec, 4:00 pm ET".
-- **Wording** (business plan, order page, notes panel):
-  - 30-day plan: **"Changes any day: up to 3 rounds of changes a day."**
-  - All plans: "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can
-    send another while one is in the queue."
+- **Wording:**
+  - The plan picker and business plan stay short. The 30-day plan reads **"Up to 3 rounds of changes a day"**.
+  - The fuller explanation goes in the emails: the delivery email, and the "We've got your round" email each round
+    sends. It reads: "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You
+    can send another while one is in the queue."
 - **The plan's clock:** it pauses while any round is queued, building or in testing (`paused_at`). `plan_ends_at`
   moves later by the paused time when the queue empties, so the client never loses time waiting for us.
 - **Scope check:**
