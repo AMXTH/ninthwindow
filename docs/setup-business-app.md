@@ -39,7 +39,11 @@ pushover.net/pricing. Check the price on that page when you buy, as it can chang
        npx supabase@3.5.0 secrets set --project-ref <ref> PUSHOVER_APP_TOKEN='<the API Token>' PUSHOVER_USER_KEY='<your User Key>'
 
 4. Check it: run `select public.invoke_hourly();` or place a test order (main guide, step 10). If no alert arrives within a minute,
-   the email to `OWNER_EMAIL` is your fallback; tell your developer.
+   the email to `OWNER_EMAIL` is your fallback; tell your developer. (The Floor's Settings has a **Test** key per
+   alert, but it works only after step 5, your owner sign-in.)
+
+You can do step 3 with no terminal: Supabase dashboard → **Edge Functions → Secrets → Add new secret**, one name and
+value at a time (`PUSHOVER_USER_KEY`, then `PUSHOVER_APP_TOKEN`). Secrets take effect at once; nothing is redeployed.
 
 Never paste these two values into GitHub, a chat or an email.
 
@@ -54,6 +58,19 @@ not reach you) uses the **same** `cron_secret` as the daily job (main guide, ste
 Delete that query from the SQL Editor's list afterwards. The job runs at minute 41 of every hour; until `hourly_url`
 exists it does nothing. Check it with `select public.invoke_hourly();`, then
 `select status_code, content from net._http_response order by created desc limit 1;`: `200`.
+
+First check that `cron_secret` and `daily_url` exist: `select name from vault.secrets;` (names only, never values).
+
+**If the check shows `401` (unauthorized):** the Vault's `cron_secret` and the function secret `DAILY_CRON_SECRET` do
+not match (or the function secret is missing or under 32 characters). The daily job then fails the same way. Make a
+fresh value and put it in both places (this happened on the first setup, 2026-12-09):
+
+1. SQL Editor: `select encode(extensions.gen_random_bytes(36), 'hex');` gives a 72-character value (letters and
+   numbers only). Copy it into your private note.
+2. **Edge Functions → Secrets**: set `DAILY_CRON_SECRET` to it (edit it, or add it if missing).
+3. SQL Editor: `select vault.update_secret((select id from vault.secrets where name = 'cron_secret'), '<the value>');`
+4. Delete the queries from 1 and 3 from the SQL Editor's list. Check again: `select public.invoke_hourly();` and
+   `select public.invoke_daily();` each give `200`.
 
 ## 3. Uptime checker: UptimeRobot, free
 
@@ -70,24 +87,27 @@ You will watch three addresses:
 
 1. Go to uptimerobot.com → **Register for FREE**. Confirm your email and log in.
 2. **Connect Pushover first.** Open **Integrations** (or **Integrations & API**) → **Pushover** → **Add integration**.
-   Paste your Pushover **User Key** from step 1. When you add Pushover, make sure you can choose Emergency priority for
-   "down" alerts. If you can't, stop and tell Claude: we'll switch to the fallback checker.
-   Under priority, choose **Emergency** (the loud alert that repeats until you
-   tap it) for "down". If the list also asks about "up" (back online), choose **Normal**: a quiet "all clear". If you
-   are asked for a retry time and an expiry, use 60 seconds and 1 hour. Save, then press **Send test notification**: your
-   phone must ring.
+   Paste your Pushover **User Key** from step 1. Choose priority **Emergency** (the loud alert that repeats until you
+   tap it; checked on the free plan, 2026-12-09). The priority applies to every box you tick under it, and UptimeRobot
+   allows only **one** Pushover integration per User Key ("integration already exists"), so tick **Down** only (the
+   SSL/domain-expiry box too, if you want those warnings loud). Do not tick Up, or the all-clear also rings until you
+   tap it. If asked for a retry time and an expiry, use 60 seconds and 1 hour. Save, then press **Send test
+   notification**: your phone must ring.
+   - **The all-clear by email:** UptimeRobot already made an email contact for your account address (Integrations or
+     Alert contacts). Set it to notify on **Up** (and SSL/domain expiry if not on Pushover).
 3. **+ New monitor** (button at top left), for each row of the table above:
    - Monitor type: **HTTP(s)**
-   - HTTP method: **GET** (or **HEAD**: the health address answers both)
+   - HTTP method (under advanced settings): keep UptimeRobot's **HEAD**. The health address answers it like GET, and
+     still checks the database
    - Friendly name: the name in the table
    - URL: the address in the table
    - Monitoring interval: **5 minutes** (the free plan's setting)
-   - Alert contacts: tick **Pushover** (untick email if you do not want both)
+   - Alert contacts: tick **Pushover** and your **email** (Pushover rings when it is down, the email says it is back)
    - **Create monitor**
 4. Check each monitor shows a green **Up** after a few minutes. The health address should show `{"ok":true}` if you open
    it in a browser.
 5. Try it once: edit the *server* monitor's URL to `.../functions/v1/health-x`, wait up to 10 minutes
-   for the emergency alert, then change it back and wait for the all-clear.
+   for the emergency alert, then change it back and wait for the all-clear email.
 
 **If UptimeRobot has no Emergency choice** for Pushover on the free plan (the screens change), tell your developer
 before moving on. The fallback is UptimeObserver (uptimeobserver.com), which offers Pushover Emergency alerts with a
