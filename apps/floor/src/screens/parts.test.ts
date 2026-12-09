@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { OwnerError } from '../api.ts';
-import { failWords } from './parts.tsx';
+import { buildEndWords, failWords } from './parts.tsx';
 
 const GENERIC = "Couldn't reach the server. Try again in a moment.";
 
@@ -26,4 +26,15 @@ test('the Floor reads every date and time in Eastern, labelled ET, whatever the 
   // summer time (EDT, UTC-4) is still ET
   expect(stamp('2027-07-01T03:15:00Z')).toBe('Wed 30 Jun, 11:15 pm ET');
   expect(stamp('2026-12-10T14:05:00Z')).toBe('Thu 10 Dec, 9:05 am ET');
+});
+
+test('buildEndWords turns the robot\'s job failures into plain words', () => {
+  expect(buildEndWords('failed', 'failed in job: fetch')).toBe("the robot couldn't get the order");
+  expect(buildEndWords('failed', 'failed in job: build')).toBe("Claude's build didn't finish");
+  expect(buildEndWords('failed', 'failed in job: verify')).toBe('the tests failed');
+  expect(buildEndWords('failed', 'failed in job: ship')).toBe('publishing failed');
+  expect(buildEndWords('failed', 'no_report')).toBe('the robot stopped answering');
+  expect(buildEndWords('stopped', null)).toBe('you stopped it');
+  expect(buildEndWords('failed', 'failed in job: mystery')).toBe('failed in job: mystery');
+  expect(buildEndWords('failed', null)).toBe('no reason was given');
 });

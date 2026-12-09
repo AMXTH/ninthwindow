@@ -32,6 +32,22 @@ Eight small jobs, about an hour and a half in all. Most are done on a phone. Ste
 
 Wherever this guide says `<ref>`, use your Supabase project's reference id (main guide, step 3).
 
+**Key dates.** Some of the keys below expire. For each one that does, add a key date on the Floor as you make it, so the
+Floor reminds you 5 days ahead: Floor → gear (**Settings**) → **Key dates** → **Add a key date**. Give it a **Name**,
+the **Expires on** date, and a **Doc link** (where to remake it). The three this guide may need:
+
+| Name | When | Doc link |
+|---|---|---|
+| `Studio Claude token` | Step 2, option A only | `setup-studio.md §2` |
+| `Studio Cloudflare token` | Step 3, only if you gave the token an expiry | `setup-studio.md §3` |
+| `Studio GitHub token` | Step 5 | `setup-studio.md §5` |
+
+When one is due, make a new token the same way, replace the secret, then tap **Done** on the Floor and give the new
+date.
+
+An uploaded PDF brief goes to the robot as it is, so keep the order number and the client's names and contact details
+out of it.
+
 ---
 
 ## 1. The studio repo, and its first pull request
@@ -57,8 +73,7 @@ Two settings in the studio repo, once. Without the first one, the robot cannot s
 
 ## 2. Claude access for the robot
 
-The robot needs permission to use Claude. Pick **one** of these two. Use only one: if both are saved, the robot gets
-confused.
+The robot needs permission to use Claude. Pick **one** of these two. Save only one: if both secrets exist, delete one.
 
 **A. Your Claude subscription token (`CLAUDE_CODE_OAUTH_TOKEN`).** It is paid for by your Claude plan, but it needs one
 command on a computer with Claude Code installed, it **expires** and must be remade, and the plan's usage limits are
@@ -68,7 +83,7 @@ shared with your own use of Claude.
   automation. If it is not clearly allowed, use option B.
 - On the computer: `claude setup-token`. Sign in when the browser opens. It prints a long token: copy it into your
   private note.
-- Add a key date for it (step 5, item 6 explains how), with the expiry the token has.
+- Add a key date for it (see **Key dates** above), with the expiry the token has.
 - Save it as an Actions secret named `CLAUDE_CODE_OAUTH_TOKEN` (below).
 
 **B. An Anthropic Console API key (`ANTHROPIC_API_KEY`).** Pay per use, no expiry unless you set one, nothing to run on
@@ -105,7 +120,7 @@ that.
 5. Save two Actions secrets in the studio repo (same page as step 2): `CLOUDFLARE_API_TOKEN` (the token) and
    `CLOUDFLARE_ACCOUNT_ID` (the account id).
 
-Add a key date if you gave the token an expiry (step 5, item 6 explains how).
+If you gave the token an expiry, add a key date for it (see **Key dates** above).
 
 ## 4. `STUDIO_KEY`: the password between the robot and the server
 
@@ -113,8 +128,8 @@ The robot asks the Floor's server for an order's brief and reports back when don
 for that. **The same value** goes in two places.
 
 1. Make it in the browser, as you did the cron secret (setup-business-app.md step 2): Supabase **SQL Editor**, run
-   `select encode(extensions.gen_random_bytes(36), 'hex');`. It gives a 72-character value (letters and numbers only). Copy it into your private note. Delete that query from the SQL
-   Editor's list afterwards.
+   `select encode(extensions.gen_random_bytes(36), 'hex');`. It gives a 72-character value (letters and numbers only).
+   Copy it into your private note. Delete that query from the SQL Editor's list afterwards.
 2. **Supabase** → **Edge Functions → Secrets → Add new secret**: name `STUDIO_KEY`, the value. (At least 32
    characters are required.)
 3. **Studio repo** → **Settings → Secrets and variables → Actions → Secrets tab → New repository secret**: name
@@ -133,18 +148,12 @@ When you tap **Build**, the server asks GitHub to run the robot. It needs its ow
 2. Name `ninthwindow-studio-dispatch`. Expiration: **90 days**. Resource owner: AMXTH.
 3. **Repository access: Only select repositories** → `AMXTH/ninthwindow-studio`. Nothing else.
 4. **Repository permissions → Actions: Read and write** (it must be able to start and stop runs). Leave every other
-   permission at "No access". **Generate token**, copy it into your private note.
+   permission at "No access". (**Metadata: Read-only** appears by itself; that is fine.) **Generate token**, copy it
+   into your private note.
 5. Save two **Supabase** function secrets (**Edge Functions → Secrets → Add new secret**):
    - `STUDIO_GITHUB_TOKEN`: the token;
    - `STUDIO_REPO`: `AMXTH/ninthwindow-studio` (not secret, but it lives there).
-6. **Add key dates** on the Floor, so it reminds you 5 days ahead. Floor → gear (**Settings**) → **Key dates** →
-   **Add a key date**:
-   - **Name:** `Studio GitHub token`; **Expires on:** the date GitHub showed; **Doc link:** `setup-studio.md §5`.
-   - If you chose option A in step 2: also `Studio Claude token`, **Doc link:** `setup-studio.md §2`.
-   - If you gave the Cloudflare token an expiry: also `Studio Cloudflare token`, **Doc link:** `setup-studio.md §3`.
-
-   When one is due, make a new token the same way, replace the secret, then tap **Done** on the Floor and give the new
-   date.
+6. **Add a key date** for the GitHub token (see **Key dates** above).
 
 ## 6. Deploy the new server functions and database change
 
@@ -167,13 +176,15 @@ This costs nothing and starts no Claude. It checks that the studio's secrets and
 2. In **build_id** type `999999` (no such build exists) → **Run workflow**.
 3. Wait a minute and open the run.
 
-**Expected:** the run **fails**, on purpose. The first job (`fetch`) fails with a 404 ("not found"), and the last job
-(`report-failure`) **runs**. That shows the robot reached your server with the right `STUDIO_KEY`, and that the failure
-reporting works.
+**Expected:** the run **fails**, on purpose. In the first job (`fetch`), its first step "Report started" gets a **409**
+(there is no such build running), so `fetch` fails; then the last job (`report-failure`) **runs** and gets a **404**
+(no such build). Those two together mean the robot reached your server, the keys match and `FUNCTIONS_URL` is right.
 
-If instead the first job fails with 401, the two `STUDIO_KEY` values differ (step 4). If it fails with a connection
-error or "could not resolve", `FUNCTIONS_URL` is wrong (step 4, no slash at the end, and your `<ref>` right). Fix it and
-run again.
+- A **401** in either job: the two `STUDIO_KEY` values differ (step 4). Set both again.
+- A connection error or "could not resolve": `FUNCTIONS_URL` is wrong (step 4: no slash at the end, and your `<ref>`
+  right).
+
+Fix it and run again.
 
 ## 8. The trial: one test order, start to finish
 
@@ -187,12 +198,12 @@ Stripe is still in test mode, so this costs only the robot's Claude and Cloudfla
        Screen 1 (Home): a big button "Add a glass"; today's count in large type; a "Reset today" button.
        Saved on the phone only. Blue and white. Works offline.
 
-4. Tap **Build**. The box says **Building**. (Otherwise it starts by itself after 6 hours, with a quiet "Build started"
-   alert.)
-5. **Wait.** A first build usually takes 10 to 30 minutes. Within the hour, Pushover rings **Preview ready** (the
-   bugle). Tap the alert to open the order.
-6. Tap **Open preview**. The app opens at its own web address. Check it on the phone: the button counts, it works with
-   the phone in airplane mode after the first load.
+4. Tap **Build**. The box says **Building**. (Otherwise it starts by itself after 6 hours. The phone then gets the tugboat
+   sound at normal priority, titled "Auto-build started: #n plan".) Never use **Re-run** in the Actions tab; tap **Build again** on the Floor.
+5. **Wait.** A first build usually takes 10 to 30 minutes. Expect it within the hour: Pushover rings **Preview ready**
+   (the bugle). Tap the alert to open the order.
+6. Tap **Open preview**. The app opens at its own web address. Check it on the phone: the button counts. (If the sample
+   plan made an installable app, it should also work in airplane mode after the first load; skip this check if not.)
 7. Tap **Send back**, write `Make the count bigger`, tap **Build again**. A second build runs and a second **Preview
    ready** arrives. Open the preview again.
 
@@ -200,7 +211,8 @@ Stripe is still in test mode, so this costs only the robot's Claude and Cloudfla
 Claude the reason. The run's logs are in the studio repo → **Actions** tab. They show build numbers and tags only,
 never client details.
 
-When the trial works, the build robot is ready. After the trial, delete the test order as you did in setup.md step 10.
+When the trial works, the build robot is ready. The test order can stay until you go live; then it is cleared with
+the others (setup.md §11, step 4, "Clear the test orders").
 
 ---
 

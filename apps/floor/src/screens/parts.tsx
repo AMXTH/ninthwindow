@@ -128,3 +128,18 @@ export const BUILD_WORDS: Record<string, string> = {
   no_report: 'the robot stopped answering',
   stopped: 'you stopped it',
 };
+/** The robot's own failure summaries ("failed in job: verify") in plain words. */
+const JOB_WORDS: Record<string, string> = {
+  fetch: "the robot couldn't get the order",
+  build: "Claude's build didn't finish",
+  verify: 'the tests failed',
+  ship: 'publishing failed',
+};
+/** Why the last build ended, in plain words, from its status and summary. Unknown summaries show as they are. */
+export function buildEndWords(status: string, summary: string | null): string {
+  const s = summary ?? '';
+  if (BUILD_WORDS[s]) return BUILD_WORDS[s]!;
+  const job = /^failed in job: (\w+)$/.exec(s.trim());
+  if (job && JOB_WORDS[job[1]!]) return JOB_WORDS[job[1]!]!;
+  return summary ?? (status === 'stopped' ? BUILD_WORDS.stopped! : 'no reason was given');
+}

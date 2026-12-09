@@ -33,6 +33,14 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'stuck_fee_paid': return 'Stuck: the fee is paid but the order never finished';
     case 'stuck_order_email': return 'Stuck: the order email was not sent';
     case 'stuck_hold_orphaned': return 'Stuck: a hold could not be cancelled';
+    case 'build_plan_saved': return 'Build plan saved';
+    case 'build_started': {
+      const by = detail.by === 'auto' ? 'automatically' : detail.by === 'owner' ? 'by you' : null;
+      return by ? `Build started ${by}` : 'Build started';
+    }
+    case 'build_ok': return 'Build finished: the preview is ready';
+    case 'build_failed': return 'Build failed';
+    case 'build_stopped': return 'Build stopped';
     default:
       if (kind.startsWith('sms_')) return 'Text update';
       if (kind.startsWith('stuck_')) return 'Stuck: needs a look';

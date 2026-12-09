@@ -81,7 +81,7 @@ Nothing here is verified against the live services yet. Claude walks the owner t
 - [ ] Step 4: `STUDIO_KEY` (same value in Supabase secrets and studio secrets) and the studio variable `FUNCTIONS_URL`.
 - [ ] Step 5: fine-grained GitHub token (Actions read and write, studio repo only) as Supabase secret `STUDIO_GITHUB_TOKEN`, plus `STUDIO_REPO`. Key dates on the Floor for each expiring token.
 - [ ] Step 6: merge PR #22, then run Deploy Supabase and Deploy client.
-- [ ] Step 7: dry run (studio Actions → build → Run workflow, build_id `999999`): expect the fetch to fail with 404 and report-failure to run.
+- [ ] Step 7: dry run (studio Actions → build → Run workflow, build_id `999999`): expect `fetch` to fail at its first step "Report started" with 409 (no such build running) and `report-failure` to run and get 404. That means the keys and `FUNCTIONS_URL` are wired. 401 = the `STUDIO_KEY` values differ; a connection error = `FUNCTIONS_URL` is wrong.
 - [ ] Step 8: the trial (test order, paste the sample plan, Build, Preview ready, Send back, a second build).
 - Remember to tell the owner to keep client contact details out of briefs and build plans.
 

@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
-import { BUILD_ERROR, BUILD_WORDS, failWords, stamp } from './parts.tsx';
+import { BUILD_ERROR, buildEndWords, failWords, stamp } from './parts.tsx';
 
 const MAX_PLAN = 20_000;
 const MAX_NOTE = 2_000;
@@ -44,7 +44,9 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const hasPlan = (order.buildPlan ?? '').trim() !== '';
   const planBox = o.stage !== 'building';
   const lastEnded = b && (b.status === 'failed' || b.status === 'stopped') && o.stage !== 'building' ? b : null;
-  const endWords = lastEnded && (BUILD_WORDS[lastEnded.summary ?? ''] ?? lastEnded.summary ?? (lastEnded.status === 'stopped' ? BUILD_WORDS.stopped : 'no reason was given'));
+  const endWords = lastEnded && buildEndWords(lastEnded.status, lastEnded.summary);
+  // Build and Build again use the saved plan, so unsaved edits must be saved first.
+  const unsaved = plan.trim() !== (order.buildPlan ?? '').trim();
 
   return (
     <section className="nw-card fl-build" aria-labelledby={`${ids.plan}-h`}>
@@ -70,8 +72,9 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
           {!b && order.approvedAt && order.autoBuildHours !== null && (
             <p className="nw-sm">Auto-starts about {stamp(autoStart(order.approvedAt, order.autoBuildHours))}</p>
           )}
-          <Key tone="dark" disabled={busy || !hasPlan} onPress={() => void call({ action: 'start' })}>Build</Key>
+          <Key tone="dark" disabled={busy || !hasPlan || unsaved} onPress={() => void call({ action: 'start' })}>Build</Key>
           {!hasPlan && <p className="nw-sm">Add a build plan first</p>}
+          {hasPlan && unsaved && <p className="nw-sm">Save the plan first</p>}
         </div>
       )}
 
@@ -87,7 +90,7 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
       {o.stage === 'testing' && (
         <div className="fl-build__state">
           <div className="fl-keys">
-            {b?.previewUrl && <a className="nw-key nw-key--dark" href={b.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
+            {order.previewUrl && <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
             <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>
           </div>
           {sendingBack && (
@@ -95,9 +98,10 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
               <label className="nw-label" htmlFor={ids.note}>What should change?</label>
               <textarea id={ids.note} className="nw-field fl-build__note" value={note} maxLength={MAX_NOTE} onChange={(e) => setNote(e.target.value)} />
               <p className="nw-sm">{note.length.toLocaleString('en-US')} / {MAX_NOTE.toLocaleString('en-US')} characters</p>
-              <Key tone="dark" disabled={busy} onPress={() => void call({ action: 'start', ...(note.trim() ? { note } : {}) }, () => { setSendingBack(false); setNote(''); })}>
+              <Key tone="dark" disabled={busy || unsaved} onPress={() => void call({ action: 'start', ...(note.trim() ? { note } : {}) }, () => { setSendingBack(false); setNote(''); })}>
                 Build again
               </Key>
+              {unsaved && <p className="nw-sm">Save the plan first</p>}
             </div>
           )}
         </div>

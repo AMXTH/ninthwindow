@@ -133,3 +133,18 @@ Deno.test('owner-order: the answer carries the latest build, the plan, the app s
   body = await (await call(s, { orderId: bare.id })).json();
   assertEquals([body.build, body.buildPlan, body.appSlug], [null, null, null]);
 });
+
+Deno.test('owner-order: previewUrl is the last good preview, kept when the latest build failed', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'approved', build_plan: 'Plan' });
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.previewUrl, null);
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://p.example.test/a', commit: 'abc', summary: 'ok' });
+  await s.db.startBuild(o.id, 'build', 'owner', 'again');
+  await s.db.finishBuild(2, { ok: false, previewUrl: null, commit: null, summary: 'failed in job: verify' });
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.build.status, 'failed');
+  assertEquals(body.build.previewUrl, null);
+  assertEquals(body.previewUrl, 'https://p.example.test/a');
+});

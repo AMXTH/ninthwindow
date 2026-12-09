@@ -101,10 +101,12 @@ export type OwnerOrder = {
   timeline: { kind: string; at: string; text: string }[];
   /** The latest build of this order (owner-build starts and stops them), or null when none has run. */
   build: {
-    id: string; status: string; kind: string; startedBy: string | null; previewUrl: string | null;
+    id: number; status: string; kind: string; startedBy: string | null; previewUrl: string | null;
     startedAt: string | null; finishedAt: string | null; summary: string | null;
   } | null;
   buildPlan: string | null;
+  /** The last good preview of the app, kept when a later build fails or is stopped. */
+  previewUrl: string | null;
   appSlug: string | null;
   buildDueAt: string | null;
   approvedAt: string | null;

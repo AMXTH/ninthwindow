@@ -13,7 +13,7 @@ const orderView = (o: Record<string, unknown> = {}, extra: Record<string, unknow
     feeCents: 1500, holdCents: 8400, holdExpiresAt: '2030-12-10T12:00:00Z', createdAt: '2026-12-08T10:00:00Z',
     dueAt: '2026-12-11T10:00:00Z', briefVersion: 0, briefChanges: 0, secondChanceUntil: null, ...o,
   },
-  build: null, buildPlan: null, appSlug: null, buildDueAt: null, approvedAt: null, autoBuildHours: 6,
+  build: null, buildPlan: null, previewUrl: null, appSlug: null, buildDueAt: null, approvedAt: null, autoBuildHours: 6,
   summary: [
     { key: 'what', title: 'What it does', text: 'Tracks which plants need water.', flagged: false, note: '' },
     { key: 'look', title: 'How it looks', text: 'Green and calm.', flagged: true, note: 'Darker at night' },
@@ -220,7 +220,7 @@ test('photos open full size, and Save photos downloads each one', async ({ page 
 
 const APPROVED = { stage: 'approved', briefVersion: 1 };
 const APPROVED_AT = '2026-12-09T15:00:00Z';
-const BUILD = { id: 'b1', status: 'running', kind: 'build', startedBy: 'owner', previewUrl: null, startedAt: '2026-12-09T16:00:00Z', finishedAt: null, summary: null };
+const BUILD = { id: 1, status: 'running', kind: 'build', startedBy: 'owner', previewUrl: null, startedAt: '2026-12-09T16:00:00Z', finishedAt: null, summary: null };
 
 test('Build panel: with no plan, Build is disabled and says why', async ({ page }) => {
   await mockAuth(page);
@@ -243,7 +243,7 @@ test('Build panel: Save plan then Build shows Building and Stop, and Stop goes b
     'owner-build': (b) => {
       const a = (b as { action: string; text?: string }).action;
       if (a === 'plan') { plan = (b as { text: string }).text; return { json: { saved: true } }; }
-      if (a === 'start') { state = 'building'; return { json: { stage: 'building', buildId: 'b1' } }; }
+      if (a === 'start') { state = 'building'; return { json: { stage: 'building', buildId: 1 } }; }
       state = 'idle'; return { json: { stage: 'approved', cancelled: true } };
     },
   });
@@ -266,8 +266,8 @@ test('Build panel: a testing order opens the preview in a new tab, and Send back
   await mockAuth(page);
   const fns = await mockFunctions(page, {
     'owner-order': () => ({ json: orderView({ stage: 'testing', briefVersion: 1 }, {
-      buildPlan: 'Plan', build: { ...BUILD, status: 'succeeded', previewUrl: 'https://preview.example.test/plants', finishedAt: '2026-12-09T17:00:00Z' } }) }),
-    'owner-build': () => ({ json: { stage: 'building', buildId: 'b2' } }),
+      buildPlan: 'Plan', previewUrl: 'https://preview.example.test/plants', build: { ...BUILD, status: 'succeeded', previewUrl: 'https://preview.example.test/plants', finishedAt: '2026-12-09T17:00:00Z' } }) }),
+    'owner-build': () => ({ json: { stage: 'building', buildId: 1 } }),
   });
   await open(page);
   const link = page.getByRole('link', { name: 'Open preview' });
@@ -294,11 +294,55 @@ test('Build panel: a dispatch_failed answer shows its words, and a failed last b
   await expect(page.getByRole('alert').filter({ hasText: 'The build robot' })).toHaveText("The build robot didn't start. Check the studio token in Settings → Key dates, then try again.");
 });
 
+test('Build panel: after a failed Send back the last good preview is still offered', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ stage: 'testing', briefVersion: 1 }, {
+    buildPlan: 'Plan', previewUrl: 'https://preview.example.test/plants',
+    build: { ...BUILD, status: 'failed', summary: 'failed in job: verify', finishedAt: '2026-12-09T17:00:00Z' } }) }) });
+  await open(page);
+  await expect(page.getByRole('link', { name: 'Open preview' })).toHaveAttribute('href', 'https://preview.example.test/plants');
+  await expect(page.getByText('Last build failed: the tests failed')).toBeVisible();
+});
+
+test('Build panel: unsaved plan edits disable Build and Build again until the plan is saved', async ({ page }) => {
+  await mockAuth(page);
+  let plan = 'Plan one';
+  let stage = 'approved';
+  await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage, briefVersion: 1 }, { approvedAt: APPROVED_AT, buildPlan: plan, previewUrl: stage === 'testing' ? 'https://p.example.test' : null }) }),
+    'owner-build': (b) => {
+      if ((b as { action: string }).action === 'plan') { plan = (b as unknown as { text: string }).text; return { json: { saved: true } }; }
+      return { json: { stage: 'building', buildId: 1 } };
+    },
+  });
+  await open(page);
+  const build = page.getByRole('button', { name: 'Build', exact: true });
+  await expect(build).toBeEnabled();
+  await page.getByRole('textbox', { name: 'Build plan' }).fill('Plan two');
+  await expect(build).toBeDisabled();
+  await expect(page.getByText('Save the plan first')).toBeVisible();
+  await page.getByRole('button', { name: 'Save plan' }).click();
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(build).toBeEnabled();
+  await expect(page.getByText('Save the plan first')).toHaveCount(0);
+});
+
+test('Build panel: at testing, Build again also waits for an unsaved plan', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ stage: 'testing', briefVersion: 1 }, { buildPlan: 'Plan one', previewUrl: 'https://p.example.test' }) }) });
+  await open(page);
+  await page.getByRole('button', { name: 'Send back' }).click();
+  await page.getByRole('textbox', { name: 'Build plan' }).fill('Plan two');
+  await expect(page.getByRole('button', { name: 'Build again' })).toBeDisabled();
+  await expect(page.getByText('Save the plan first')).toBeVisible();
+});
+
 test('Build panel: nothing scrolls sideways at 360×640', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await mockAuth(page);
   await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ stage: 'testing', briefVersion: 1 }, {
     buildPlan: 'A very long plan line '.repeat(30),
+    previewUrl: 'https://preview.example.test/a/very/long/path/that/keeps/going/and/going/and/going',
     build: { ...BUILD, status: 'succeeded', previewUrl: 'https://preview.example.test/a/very/long/path/that/keeps/going/and/going/and/going', finishedAt: '2026-12-09T17:00:00Z' } }) }) });
   await open(page);
   await page.getByRole('button', { name: 'Send back' }).click();

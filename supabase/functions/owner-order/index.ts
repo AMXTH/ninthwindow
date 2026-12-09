@@ -33,7 +33,7 @@ const dueAt = (o: OrderRow, briefHours: number) =>
  *                              timeline in plain words (unknown event kinds are hidden).
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
- *                              Also the latest build (or null), buildPlan, appSlug, buildDueAt, approvedAt and autoBuildHours.
+ *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
  * 400 bad_request, 404 not_found. Logs nothing about the order.
  */
 export function makeHandler(deps: Deps) {
@@ -100,6 +100,7 @@ export function makeHandler(deps: Deps) {
         startedAt: build.started_at, finishedAt: build.finished_at, summary: build.summary,
       },
       buildPlan: o.build_plan ?? null,
+      previewUrl: o.preview_url ?? null, // the last good preview (kept when a later build fails or is stopped)
       appSlug: o.app_slug ?? null,
       buildDueAt: o.build_due_at ?? null,
       approvedAt: o.approved_at ?? null,
