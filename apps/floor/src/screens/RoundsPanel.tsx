@@ -6,6 +6,7 @@ import type { OwnerOrder, Round, RoundNote } from '../api.ts';
 import { dueWords, roundBadge, stamp, useBuildCall } from './parts.tsx';
 
 const MAX_REASON = 500;
+const MAX_NOTE = 2_000;
 const OPEN = new Set(['queued', 'building', 'testing']);
 
 const TAG_WORDS: Record<string, string> = {
@@ -97,6 +98,9 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
   const [closing, setClosing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [sendingBack, setSendingBack] = useState(false);
+  const [sendNote, setSendNote] = useState('');
+  const sendId = useId();
   const rounds = order.rounds ?? [];
   const queued = rounds.filter((r) => r.status === 'queued');
   const building = rounds.some((r) => r.status === 'building');
@@ -126,7 +130,7 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
       {rounds.map((r) => <RoundCard key={r.id} round={r} busy={busy} rule={rule} />)}
 
       <div className="fl-keys">
-        {queued.length > 0 && !building && !testing && (
+        {queued.length > 0 && !building && (
           <Key act="click" tone="dark" disabled={busy} onPress={() => void call({ action: 'start' })}>Build the changes</Key>
         )}
         {(building || handoverRunning) && <Key disabled={busy} onPress={() => void call({ action: 'stop' })}>Stop</Key>}
@@ -134,7 +138,18 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
           <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>
         )}
         {testing && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
+        {testing && <Key act="click" disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
       </div>
+      {testing && sendingBack && (
+        <div className="fl-build__plan">
+          <label className="nw-label" htmlFor={sendId}>What should change?</label>
+          <textarea id={sendId} className="nw-field fl-build__note" value={sendNote} maxLength={MAX_NOTE} onChange={(e) => setSendNote(e.target.value)} />
+          <p className="nw-sm">{sendNote.length.toLocaleString('en-US')} / {MAX_NOTE.toLocaleString('en-US')} characters</p>
+          <Key act="click" tone="dark" disabled={busy} onPress={() => void call({ action: 'start', ...(sendNote.trim() ? { note: sendNote } : {}) }, () => { setSendingBack(false); setSendNote(''); })}>
+            Build again
+          </Key>
+        </div>
+      )}
 
       {handoverBuilding && (
         <div className="fl-build__state">

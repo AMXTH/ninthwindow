@@ -82,15 +82,20 @@ test('a delivered order: rounds, the flagged line, Strike with a reason, Build, 
 
 test('a round to check shows Deliver the changes; an unruled round is refused in words', async ({ page }) => {
   await mockAuth(page);
-  await mockFunctions(page, {
+  const fns = await mockFunctions(page, {
     'owner-order': () => ({ json: view({}, { rounds: [{ ...view().rounds[1], status: 'testing' }] }) }),
-    'owner-build': () => ({ status: 409, json: { error: 'unruled' } }),
+    'owner-build': (b) => ((b as { action?: string } | null)?.action === 'start' ? { json: {} } : { status: 409, json: { error: 'unruled' } }),
   });
   await open(page, `#order-${ID}`, '#12 · Maria');
   await expect(page.getByTestId('round-2')).toContainText('Round 2 · check it');
   const keys = await keyNames(page);
   expect(keys).toContain('Deliver the changes');
   expect(keys).not.toContain('Build the changes');
+  expect(keys).toContain('Send back');
+  await page.getByRole('button', { name: 'Send back' }).click();
+  await page.getByLabel('What should change?').fill('The title is still red');
+  await page.getByRole('button', { name: 'Build again' }).click();
+  await expect.poll(() => fns.filter((c) => c.path === 'owner-build').map((c) => c.body)).toContainEqual({ orderId: ID, action: 'start', note: 'The title is still red' });
   await page.getByRole('button', { name: 'Deliver the changes' }).click();
   await expect(page.getByRole('alert')).toContainText('Strike or let through');
 });

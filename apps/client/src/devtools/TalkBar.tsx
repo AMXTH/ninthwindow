@@ -32,8 +32,10 @@ export function TalkBar({ functionsUrl, onRaw, onNotes, setMsg }: {
   const latest = useRef({ functionsUrl, onRaw, setMsg });
   latest.current = { functionsUrl, onRaw, setMsg };
   const rec = useRef<Recognizer | null>(null);
+  const alive = useRef(true);
 
   async function finish(state: RecState) {
+    if (!alive.current) return; // closed: no tidy call, no state change (the words are already kept by saveWords)
     setListening(false);
     const said = words.current.trim();
     const { onRaw, setMsg, functionsUrl } = latest.current;
@@ -52,6 +54,7 @@ export function TalkBar({ functionsUrl, onRaw, onNotes, setMsg }: {
     setBusy(true);
     setHint('');
     const r = await tidyTalk(functionsUrl, token, said, itemsRef.current);
+    if (!alive.current) return;
     setBusy(false);
     if (r.ok) {
       setItems((cur) => [...cur, ...r.items.filter((i) => !cur.some((c) => c.text.trim().toLowerCase() === i.text.toLowerCase()))]);
@@ -70,7 +73,10 @@ export function TalkBar({ functionsUrl, onRaw, onNotes, setMsg }: {
   });
   // The recogniser is made on first render so `supported` is known; it is never remade.
   const supported = recognizer().supported;
-  useEffect(() => () => { try { rec.current?.stop(); } catch { /* ignore */ } }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; try { rec.current?.stop(); } catch { /* ignore */ } };
+  }, []);
   if (!supported) return null;
 
   const start = () => { words.current = ''; setLive(''); setHint(''); recognizer().start(); };

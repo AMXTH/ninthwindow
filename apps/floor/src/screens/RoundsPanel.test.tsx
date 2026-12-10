@@ -36,6 +36,35 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe('RoundsPanel', () => {
+  it('Send back at testing opens a note box and starts a rebuild with the note', async () => {
+    await render(orderView({}, { rounds: [round(1, 'testing')], previewUrl: 'https://p.test/x' }));
+    await press('Send back');
+    const box = host.querySelector('textarea')!;
+    expect(box.maxLength).toBe(2000);
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => { set.call(box, 'The title is still red'); box.dispatchEvent(new Event('input', { bubbles: true })); });
+    await press('Build again');
+    expect(bodies()).toEqual([{ orderId: 'o1', action: 'start', note: 'The title is still red' }]);
+    expect(host.querySelector('textarea')).toBeNull();
+  });
+
+  it('Send back with no note starts without one, and a failure is shown in words', async () => {
+    await render(orderView({}, { rounds: [round(1, 'testing')] }));
+    await press('Send back');
+    await press('Build again');
+    expect(bodies()).toEqual([{ orderId: 'o1', action: 'start' }]);
+    fetchMock.mockReset().mockRejectedValue(new (await import('../api.ts')).OwnerError(409, 'busy'));
+    await press('Send back');
+    await press('Build again');
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it('Build the changes shows while a round is testing and more are queued', async () => {
+    await render(orderView({}, { rounds: [round(1, 'testing'), round(2, 'queued')] }));
+    await press('Build the changes');
+    expect(bodies()).toEqual([{ orderId: 'o1', action: 'start' }]);
+  });
+
   it('shows each round with its badge, tag, amber flag word and the raw words collapsed', async () => {
     await render(orderView({}, { rounds: [round(2, 'testing', { notes: [plain, flagged()], rawWords: 'make it blue and add a shop' })] }));
     const r = host.querySelector('[data-testid="round-2"]')!;
@@ -89,6 +118,7 @@ describe('RoundsPanel', () => {
     await render(orderView({}, { rounds: [round(1, 'testing')], previewUrl: 'https://p.test/x' }));
     expect(button('Deliver the changes')).toBeDefined();
     expect(button('Open preview')).toBeDefined();
+    expect(button('Send back')).toBeDefined();
     expect(button('Build the changes')).toBeUndefined();
 
     // closing: no Close job key
