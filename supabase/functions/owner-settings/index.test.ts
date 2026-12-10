@@ -88,3 +88,12 @@ Deno.test('owner-settings: unknown fields, wrong types and bad bodies are 400', 
   for (const body of [{ other: 1 }, { smsEnabled: 'yes' }, { smsEnabled: 1 }]) assertEquals((await post(s, body)).status, 400, JSON.stringify(body));
   assertEquals((await makeHandler(s.deps)(new Request('https://x/fn', { method: 'POST', headers: { authorization: 'Bearer t' }, body: '[1]' }))).status, 400);
 });
+
+Deno.test('owner-settings: idleMinutes is one of 1, 5, 10, 15, 30', async () => {
+  const s = setupOwner();
+  assertEquals(s.db.ownerSettings.idleMinutes, 5);
+  for (const n of [1, 5, 10, 15, 30]) assertEquals((await post(s, { idleMinutes: n })).status, 200, String(n));
+  assertEquals((await (await post(s, { idleMinutes: 10 })).json()).idleMinutes, 10);
+  for (const n of [7, 0, 60, 5.5, '10', null]) assertEquals((await post(s, { idleMinutes: n })).status, 400, String(n));
+  assertEquals(s.db.ownerSettings.idleMinutes, 10);
+});

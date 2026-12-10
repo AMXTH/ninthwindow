@@ -121,4 +121,4 @@ export type BriefAnswer = { outcome: 'sent' | 'updated'; version: number; change
 
 export type KeyDate = { key: string; label: string; expires: string; doc: string };
 /** owner-settings */
-export type OwnerSettings = { smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number };
+export type OwnerSettings = { smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number; idleMinutes?: number };

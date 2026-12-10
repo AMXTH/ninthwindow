@@ -270,3 +270,35 @@ test('a key date that fails to save says so on its row', async ({ page }) => {
   await expect(row.getByRole('alert')).toHaveText("Couldn't reach the server. Try again in a moment.");
   await expect(row.getByLabel('New expiry date')).toHaveValue('2027-12-10');
 });
+
+test('Idle: 5 minutes without a touch asks "Still there?"; I\'m here keeps the session; 30 more seconds signs out', async ({ page }) => {
+  await page.clock.install();
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-settings': () => ({ json: { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 72, idleMinutes: 5 } }) });
+  await signIn(page, '#settings');
+  await expect(page.getByRole('combobox', { name: 'Sign out when idle' })).toHaveValue('5');
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  const sheet = page.getByRole('dialog', { name: 'Still there?' });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("You'll be signed out in 30 seconds.");
+  await sheet.getByRole('button', { name: "I'm here" }).click();
+  await expect(sheet).toHaveCount(0);
+  await page.clock.fastForward(4 * 60_000);
+  await expect(sheet).toHaveCount(0);
+
+  await page.clock.fastForward(60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await page.clock.fastForward(31_000);
+  await expect(page.getByRole('button', { name: 'Sign in with your fingerprint' })).toBeVisible();
+  await expect(page.getByText('Signed out after 5 minutes without activity.')).toBeVisible();
+});
+
+test('Settings: the idle choice saves', async ({ page }) => {
+  await mockAuth(page);
+  let settings = { smsEnabled: false, keyDates: [] as unknown[], alertSounds: {}, briefHours: 72, idleMinutes: 5 };
+  const fns = await mockFunctions(page, { 'owner-settings': (b) => { if (b) settings = { ...settings, ...(b as object) }; return { json: settings }; } });
+  await signIn(page, '#settings');
+  await page.getByRole('combobox', { name: 'Sign out when idle' }).selectOption('15');
+  await expect.poll(() => fns.filter((c) => c.path === 'owner-settings' && c.body).at(-1)?.body).toEqual({ idleMinutes: 15 });
+});

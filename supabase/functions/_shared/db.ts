@@ -361,6 +361,8 @@ export interface OwnerSettings {
   keyDates: KeyDate[];
   alertSounds: Partial<Record<AlertKind, string>>;
   briefHours: number;
+  /** Minutes without activity before the Floor signs the owner out: 1, 5, 10, 15 or 30 (0022). */
+  idleMinutes: number;
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
@@ -713,9 +715,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours').eq('id', 1).single()) as
-        { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number };
-      return { smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours };
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,idle_minutes').eq('id', 1).single()) as
+        { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; idle_minutes: number };
+      return { smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, idleMinutes: r.idle_minutes };
     },
     async updateOwnerSettings(p) {
       const row: Record<string, unknown> = {};
@@ -723,6 +725,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.keyDates !== undefined) row.key_dates = p.keyDates;
       if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
       if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
+      if (p.idleMinutes !== undefined) row.idle_minutes = p.idleMinutes;
       if (Object.keys(row).length === 0) return;
       must(await sb.from('settings').update(row).eq('id', 1));
     },
@@ -822,6 +825,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     ],
     alertSounds: {},
     briefHours: 72,
+    idleMinutes: 5,
   };
   let alertSeq = 0;
   const briefs: (BriefRow & { order_id: string })[] = [];

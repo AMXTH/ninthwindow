@@ -7,6 +7,7 @@ const MAX_KEY_DATES = 10;
 const MAX_KEY = 40;
 const MAX_LABEL = 60;
 const MAX_DOC = 120;
+const IDLE_CHOICES = [1, 5, 10, 15, 30];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -34,11 +35,12 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
 }
 
 /**
- * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours }.
+ * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, idleMinutes }.
  * POST a partial of those (owner only) changes the fields given and answers with all of them:
  *   keyDates     at most 10 of { key, label (1-60), expires (a real YYYY-MM-DD date), doc (at most 120) }
  *   alertSounds  { <alert kind>: <Pushover built-in sound> }, replacing the whole map
  *   briefHours   a whole number, 24 to 168
+ *   idleMinutes  1, 5, 10, 15 or 30: minutes before the Floor signs the owner out when idle
  *   smsEnabled   boolean; switching it on needs the TWILIO_* secrets (else 409 sms_not_configured)
  * 400 bad_request (an unknown field counts) writes nothing.
  */
@@ -50,7 +52,7 @@ export function makeHandler(deps: Deps) {
 
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req);
-    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours'].includes(k))) return bad();
+    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'idleMinutes'].includes(k))) return bad();
     const patch: Partial<OwnerSettings> = {};
     if (b.smsEnabled !== undefined) {
       if (typeof b.smsEnabled !== 'boolean') return bad();
@@ -69,6 +71,10 @@ export function makeHandler(deps: Deps) {
     if (b.briefHours !== undefined) {
       if (typeof b.briefHours !== 'number' || !Number.isInteger(b.briefHours) || b.briefHours < 24 || b.briefHours > 168) return bad();
       patch.briefHours = b.briefHours;
+    }
+    if (b.idleMinutes !== undefined) {
+      if (typeof b.idleMinutes !== 'number' || !IDLE_CHOICES.includes(b.idleMinutes)) return bad();
+      patch.idleMinutes = b.idleMinutes;
     }
     if (patch.smsEnabled === true && !['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM'].every((k) => deps.env(k))) {
       return json({ error: 'sms_not_configured' }, 409, origin);

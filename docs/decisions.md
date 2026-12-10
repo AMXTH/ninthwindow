@@ -334,3 +334,9 @@ Spec: `docs/superpowers/specs/2026-12-09-plan-3-build-and-delivery-design.md`. P
 - **Parked for 3a-2:** `start_build` lets a non-`build` kind move any stage to building (needs per-kind stage rules); `finish_build` has no `stage = 'building'` guard (revisit with Cancel and refund); a saved plan cannot be cleared; a re-run's tag check compares the whole tree, not just `apps/<slug>/` (it fails closed); the studio build job's sparse checkout is not a hard boundary against other apps (the repo is private).
 - **Known departure from spec §3 and §8: the studio build job is not sandboxed.** It runs on a GitHub-hosted runner with open network egress, and `Bash(npm run *)` lets Claude run any command by editing `package.json` scripts, so the tool list is not a sandbox. A prompt-injected brief could send the Claude token or the job's inputs out. Accepted for 3a-1 because that job holds only the Claude token and a read-only repo token (no `STUDIO_KEY`, no Cloudflare key, no other client's app). Follow-up for 3a-2: block egress (for example `harden-runner` in block mode with a registry allowlist), or replace `npm run *` with named scripts.
 - **Floor Build buttons wait for a saved plan.** Build and Build again are disabled with "Save the plan first" while the plan box differs from the saved plan. Open preview uses `previewUrl` on the order (the last good preview), so a failed or stopped Send back keeps it.
+
+## Plan 3a-2: the order path
+
+Spec: `docs/superpowers/specs/2026-12-09-plan-3a-2-order-path-design.md`.
+
+- **R5. Idle minutes are an owner setting on the server** (`settings.idle_minutes`, one of 1, 5, 10, 15, 30; default 5), so every device follows it. The Floor loads it after sign-in, warns with "Still there?" for the last 30 seconds, and a phone hidden longer than the setting signs out when it comes back.

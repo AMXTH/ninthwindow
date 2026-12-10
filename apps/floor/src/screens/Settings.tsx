@@ -3,6 +3,7 @@ import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, OwnerError, type KeyDate, type OwnerSettings } from '../api.ts';
 import { signOut } from '../auth.ts';
+import { IDLE_CHOICES, DEFAULT_IDLE_MINUTES, useIdleMinutes } from '../idle.ts';
 import { ALERT_KINDS, ALERT_LABEL, DEFAULT_SOUND, PUSHOVER_SOUNDS, type AlertKind } from '../alerts.ts';
 import { failWords, Loading, shortDate, useOwner } from './parts.tsx';
 
@@ -22,7 +23,9 @@ export function Settings() {
   /** POSTs a partial; the answer is all of the settings. */
   const save = async (patch: Partial<OwnerSettings>): Promise<Note> => {
     try {
-      setS(await ownerFetch<OwnerSettings>('owner-settings', { body: JSON.stringify(patch) }));
+      const next = await ownerFetch<OwnerSettings>('owner-settings', { body: JSON.stringify(patch) });
+      setS(next);
+      if (patch.idleMinutes !== undefined) useIdleMinutes.getState().set(next.idleMinutes ?? patch.idleMinutes);
       return { text: SAVED };
     } catch (e) {
       if (e instanceof OwnerError && e.code === 'sms_not_configured') {
@@ -44,6 +47,7 @@ export function Settings() {
           <Alerts settings={s} save={save} />
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
+          <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
           <Texts on={s.smsEnabled} save={save} />
         </>
       )}
@@ -184,6 +188,22 @@ function BriefHours({ hours, save }: { hours: number; save: Save }) {
         <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ briefHours: n }))}>Save</Key>
       </div>
       {!valid && value !== '' && <p className="nw-error">A whole number from 24 to 168.</p>}
+      <Said note={note} />
+    </Card>
+  );
+}
+
+function IdleSignOut({ minutes, save }: { minutes: number; save: Save }) {
+  const [note, setNote] = useState<Note>(null);
+  const id = useId();
+  return (
+    <Card className="fl-set">
+      <label htmlFor={id}><h2>Sign out when idle</h2></label>
+      <p className="nw-sm">After this long without a touch, the Floor asks "Still there?" and signs you out 30 seconds later.</p>
+      <select id={id} className="nw-field fl-select" value={minutes}
+        onChange={async (e) => { setNote(null); setNote(await save({ idleMinutes: Number(e.target.value) })); }}>
+        {IDLE_CHOICES.map((m) => <option key={m} value={m}>{m} {m === 1 ? 'minute' : 'minutes'}</option>)}
+      </select>
       <Said note={note} />
     </Card>
   );
