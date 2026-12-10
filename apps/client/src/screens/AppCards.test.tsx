@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { AppCards, etTime } from './AppCards.tsx';
+import { AppCards, localTime } from './AppCards.tsx';
 import { api, ApiError, type OrderView } from '../api.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,11 +33,12 @@ const show = (v: Partial<OrderView> = {}, opts: { howOpen?: boolean; refresh?: (
 const btn = (t: string | RegExp) => [...host.querySelectorAll('button')].find((b) => (typeof t === 'string' ? b.textContent?.trim() === t : t.test(b.textContent ?? '')))!;
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click(); }); };
 
-describe('etTime', () => {
-  it('reads "Thu 10 Dec, 4:00 pm ET" whatever the device zone', () => {
-    expect(etTime('2026-12-10T21:00:00Z')).toBe('Thu 10 Dec, 4:00 pm ET');
-    expect(etTime('2026-07-10T20:05:00Z')).toBe('Fri 10 Jul, 4:05 pm ET');
-    expect(etTime('2026-12-10T05:00:00Z')).toBe('Thu 10 Dec, 12:00 am ET');
+describe('localTime', () => {
+  it('reads "Thu 10 Dec, 4:00 pm" in the given zone, no "ET"', () => {
+    expect(localTime('2026-12-10T21:00:00Z', 'America/New_York')).toBe('Thu 10 Dec, 4:00 pm');
+    expect(localTime('2026-12-10T21:00:00Z', 'America/Los_Angeles')).toBe('Thu 10 Dec, 1:00 pm');
+    expect(localTime('2026-07-10T20:05:00Z', 'UTC')).toBe('Fri 10 Jul, 8:05 pm');
+    expect(localTime('2026-12-10T05:00:00Z', 'UTC')).toBe('Thu 10 Dec, 5:00 am');
   });
 });
 
@@ -50,15 +51,31 @@ describe('AppCards, delivered', () => {
     expect(text).toContain('iPhone');
     expect(btn('Connect my app')).toBeTruthy();
     expect(text).toContain('12 of 14 rounds left');
-    expect(text).toContain('Your plan ends Sun 20 Dec, 4:00 pm ET');
+    expect(text).toContain(`Your plan ends ${localTime('2026-12-20T21:00:00.000Z')}`);
+    expect(text).not.toContain(' ET');
     expect(text).toContain('Round 1: back with you');
-    expect(text).toContain('Round 2: in the queue · back by Thu 10 Dec, 4:00 pm ET');
+    expect(text).toContain(`Round 2: in the queue · back by ${localTime('2026-12-10T21:00:00.000Z')}`);
     expect(text).toContain('How it works');
     expect(btn("I'm happy: finish my app")).toBeTruthy();
   });
   it('a 30-day plan counts rounds per day', () => {
     show({ perDay: true, roundsLeft: 2, roundsMax: 3 });
-    expect(host.textContent).toContain('2 of 3 rounds left today');
+    expect(host.textContent).toContain('2 of 3 rounds left for the day');
+  });
+  it('the talk-through line opens How it works', async () => {
+    show();
+    expect(host.textContent).toContain('New: you can just talk your changes through. Tap the mic in your app.');
+    expect(host.querySelector('details')!.open).toBe(false);
+    await click(btn('How it works'));
+    expect(host.querySelector('details')!.open).toBe(true);
+  });
+  it('Install: a tab closed before the code arrives shows the code instead', async () => {
+    const tab = { opener: 1, close: vi.fn(), location: { replace: vi.fn(() => { throw new Error('closed'); }) } };
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+    vi.spyOn(api, 'connectApp').mockResolvedValue({ code: 'K7M2QX', expiresAt: '2026-12-10T10:10:00.000Z' });
+    show();
+    await click(btn('Install'));
+    expect(host.querySelector('[data-testid="pair-code"]')?.textContent).toBe('K7M2QX');
   });
   it('paused: says the plan waits', () => {
     show({ paused: true });

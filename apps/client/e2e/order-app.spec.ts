@@ -37,7 +37,7 @@ test('delivered: install, connect, rounds, how it works and finish, at both phon
   const mock = await open(page, VIEW);
   await expect(page.locator('main h1')).toHaveText('Your app is ready');
   await expect(page.getByText('12 of 14 rounds left')).toBeVisible();
-  await expect(page.getByText('Round 2: in the queue · back by Thu 10 Dec, 4:00 pm ET')).toBeVisible(); // ET, not the phone's Pacific
+  await expect(page.getByText('Round 2: in the queue · back by Thu 10 Dec, 1:00 pm')).toBeVisible(); // the phone's own (Pacific) time
   await expect(page.getByTestId('brief-gist')).toHaveText(VIEW.briefGist);
   mock.on('order-app', () => ({ json: { code: 'K7M2QX', expiresAt: '2026-12-10T10:10:00.000Z' } }));
   await page.getByRole('button', { name: 'Connect my app' }).click();

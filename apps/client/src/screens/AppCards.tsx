@@ -3,20 +3,13 @@ import { api, ApiError, type OrderRound, type OrderView, type PairCode } from '.
 import { Card } from '../ui/Card.tsx';
 import { Key } from '../ui/Key.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
+import { shortDate } from './Order.tsx';
 
-const ET = 'America/New_York';
-
-/** 'Thu 10 Dec' in New York, from Intl's parts. */
-export const etDate = (iso: string) => {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { weekday: 'short', day: 'numeric', month: 'short', timeZone: ET })
+/** 'Thu 10 Dec, 4:00 pm' in the phone's own time zone (or `timeZone`, for tests): the client's page uses local time. */
+export const localTime = (iso: string, timeZone?: string) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone })
     .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return `${p.weekday} ${p.day} ${p.month}`;
-};
-/** 'Thu 10 Dec, 4:00 pm ET': the time in New York, with "ET" in the text, whatever zone the phone is in. */
-export const etTime = (iso: string) => {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: ET })
-    .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return `${etDate(iso)}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ET`;
+  return `${shortDate(iso, timeZone)}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()}`;
 };
 
 const ROUND_WORDS: Record<OrderRound['status'], string> = {
@@ -40,7 +33,7 @@ function problem(e: unknown): string {
  * steps, Connect my app (the code, large), the rounds left and the plan's end, each round, How it works (the three
  * tutorial cards; open when the page was opened from the "How it works" link), and I'm happy: finish my app (a confirm
  * sheet first; the call is made only from its confirm key). Closing: no rounds, no Connect. Complete: the download
- * and how long we host it. Times are New York time with "ET". Keys here sit in a scrolling page, so they act on click.
+ * and how long we host it. Times are in the phone's own time zone. Keys here sit in a scrolling page, so they act on click.
  */
 export function AppCards({ view, token, howOpen, onChanged }: {
   view: OrderView; token: string; howOpen?: boolean; onChanged: () => void;
@@ -60,6 +53,14 @@ export function AppCards({ view, token, howOpen, onChanged }: {
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     how.current.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
   }, [howOpen]);
+
+  /** The talk-through line's link: open How it works and scroll to it. */
+  const showHow = () => {
+    if (!how.current) return;
+    how.current.open = true;
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    how.current.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+  };
 
   const delivered = view.stage === 'delivered';
   const complete = view.stage === 'complete';
@@ -89,8 +90,11 @@ export function AppCards({ view, token, howOpen, onChanged }: {
     if (tab) tab.opener = null;
     try {
       const p = await api.connectApp(token);
-      if (tab) tab.location.replace(`${view.appUrl}#pair=${p.code}`);
-      else if (live.current) setPair(p); // no tab opened: show the code to type in instead
+      // The cross-origin replace works only because the tab is still about:blank. If the client closed it meanwhile,
+      // replace throws: show the code to type in instead, as when no tab opened.
+      let opened = false;
+      if (tab) { try { tab.location.replace(`${view.appUrl}#pair=${p.code}`); opened = true; } catch { /* closed tab */ } }
+      if (!opened && live.current) setPair(p);
     } catch (e) {
       tab?.close();
       if (live.current) setError(problem(e));
@@ -119,7 +123,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
 
   const left = view.roundsLeft;
   const roundsLine = left == null ? null
-    : `${left} of ${view.roundsMax ?? left} rounds left${view.perDay ? ' today' : ''}`;
+    : `${left} of ${view.roundsMax ?? left} rounds left${view.perDay ? ' for the day' : ''}`;
 
   const roundList = rounds.length > 0 && (
     <Card className="nw-ac">
@@ -128,7 +132,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
         {rounds.map((r) => (
           <li key={r.number}>
             Round {r.number}: {ROUND_WORDS[r.status] ?? r.status}
-            {OPEN.has(r.status) && r.dueAt ? ` · back by ${etTime(r.dueAt)}` : ''}
+            {OPEN.has(r.status) && r.dueAt ? ` · back by ${localTime(r.dueAt)}` : ''}
           </li>
         ))}
       </ul>
@@ -147,9 +151,9 @@ export function AppCards({ view, token, howOpen, onChanged }: {
               Download your app
             </a>
           ) : (
-            <p className="nw-sm">{hostedOver ? 'The download link is not available any more. Email us and we will help.' : 'The download link is not available just now. Try again in a minute.'}</p>
+            <p className="nw-sm">{hostedOver ? 'The download link is not available any more. Reply to any email from us and we will help.' : 'The download link is not available just now. Try again in a minute.'}</p>
           )}
-          {view.hostedUntil && <p className="nw-sm">Hosted by us until {etDate(view.hostedUntil)}</p>}
+          {view.hostedUntil && <p className="nw-sm">Hosted by us until {shortDate(view.hostedUntil)}</p>}
         </Card>
         {roundList}
       </>
@@ -171,6 +175,8 @@ export function AppCards({ view, token, howOpen, onChanged }: {
             <Key tone="dark" className="nw-pill nw-pill--wide nw-ac__key" act="click" disabled={busy !== null || !view.appUrl} onPress={() => void install()}>
               {busy === 'install' ? 'Opening…' : 'Install'}
             </Key>
+            <p className="nw-body nw-ac__new">New: you can just talk your changes through. Tap the mic in your app.{' '}
+              <Key className="nw-ac__link" act="click" onPress={showHow}>How it works</Key></p>
             <ol className="nw-order__steps nw-ac__steps">
               <li><b>Android:</b> open the app in Chrome. Tap the menu (three dots), then Install app.</li>
               <li><b>iPhone:</b> open the app in Safari. Tap Share, then Add to Home Screen.</li>
@@ -196,7 +202,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
             {roundsLine && <p className="nw-body">{roundsLine}</p>}
             {view.paused
               ? <p className="nw-sm">Paused while we work on your changes</p>
-              : view.planEndsAt && <p className="nw-sm">Your plan ends {etTime(view.planEndsAt)}</p>}
+              : view.planEndsAt && <p className="nw-sm">Your plan ends {localTime(view.planEndsAt)}</p>}
           </Card>
         </>
       )}
@@ -205,14 +211,14 @@ export function AppCards({ view, token, howOpen, onChanged }: {
         <details className="nw-ac nw-card nw-ac__how" ref={how} open={howOpen || undefined}>
           <summary>How it works</summary>
           <div className="nw-ac__cards">
-            <div className="nw-order__ask"><p className="nw-order__ask-title">1 · Talk it through</p>
+            <div className="nw-order__ask"><p className="nw-order__ask-title"><span className="nw-ac__num" aria-hidden="true">1</span>Talk it through</p>
               <p className="nw-body">Tap the mic and say everything you'd like changed, in your own words. Take your time.</p>
               {isAndroid() && <p className="nw-sm">Your phone's browser turns speech into words using Google's speech service. No recording is kept.</p>}
             </div>
-            <div className="nw-order__ask"><p className="nw-order__ask-title">2 · Check the list</p>
+            <div className="nw-order__ask"><p className="nw-order__ask-title"><span className="nw-ac__num" aria-hidden="true">2</span>Check the list</p>
               <p className="nw-body">This is exactly what we'll read. Fix any line, remove it, or add one.</p>
             </div>
-            <div className="nw-order__ask"><p className="nw-order__ask-title">3 · Send when ready</p>
+            <div className="nw-order__ask"><p className="nw-order__ask-title"><span className="nw-ac__num" aria-hidden="true">3</span>Send when ready</p>
               <p className="nw-body">Each send is one round. Collect everything first, then send once.</p>
             </div>
           </div>

@@ -537,3 +537,6 @@ a.nw-order__read { text-decoration: none; }
 .nw-md h5 { font-size: 14px; }
 .nw-md ul, .nw-md ol { padding-left: 20px; display: grid; gap: 4px; }
 .nw-md hr { border: 0; border-top: 1px solid var(--line, #e3e6ea); width: 100%; }
+.nw-ac__new { margin: 8px 0; }
+.nw-ac__link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 4px; background: none; border: 0; box-shadow: none; color: var(--ink); font: inherit; font-weight: 600; text-decoration: underline; }
+.nw-ac__num { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-right: 8px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 14px; }
