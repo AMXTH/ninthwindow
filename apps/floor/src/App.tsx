@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './floor.css';
 import { Card } from '@nw/ui/Card.tsx';
 import { Pill } from '@nw/ui/Pill.tsx';
@@ -63,16 +63,29 @@ export function App() {
  */
 function useIdleSignOut(on: boolean) {
   const minutes = useIdleMinutes((s) => s.minutes);
-  const [warn, setWarn] = useState(false);
+  const [warn, setWarnState] = useState(false);
+  const warning = useRef(false);
+  const setWarn = (w: boolean) => { warning.current = w; setWarnState(w); };
   const [timer, setTimer] = useState<ReturnType<typeof createIdleTimer> | null>(null);
 
+  // settings.idle_minutes: on sign-in (one retry), and again whenever the page becomes visible, so a change made on
+  // another device is picked up.
   useEffect(() => {
     if (!on) return;
     let live = true;
-    ownerFetch<OwnerSettings>('owner-settings', { method: 'GET' })
-      .then((s) => { if (live) useIdleMinutes.getState().set(s.idleMinutes ?? DEFAULT_IDLE_MINUTES); })
-      .catch(() => {}); // keep the default; a 401 has already signed out
-    return () => { live = false; };
+    const load = async () => {
+      for (let attempt = 0; attempt < 2 && live; attempt++) {
+        try {
+          const s = await ownerFetch<OwnerSettings>('owner-settings', { method: 'GET' });
+          if (live) useIdleMinutes.getState().set(s.idleMinutes ?? DEFAULT_IDLE_MINUTES);
+          return;
+        } catch { /* try once more, then keep what we have; a 401 has already signed out */ }
+      }
+    };
+    void load();
+    const onVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { live = false; document.removeEventListener('visibilitychange', onVisible); };
   }, [on]);
 
   useEffect(() => {
@@ -86,7 +99,8 @@ function useIdleSignOut(on: boolean) {
       },
     });
     setTimer(t);
-    const activity = () => { t.activity(); setWarn(false); };
+    // While "Still there?" shows, only the sheet's own click (`here`) dismisses it, so the tap's click cannot land underneath.
+    const activity = () => { if (warning.current) return; t.activity(); };
     let hiddenAt: number | null = null;
     const visibility = () => {
       if (document.visibilityState === 'hidden') hiddenAt = Date.now();

@@ -13,7 +13,7 @@ export const useIdleMinutes = create<{ minutes: number; set: (m: number) => void
 export type IdleTimer = {
   /** Any touch, key or scroll: starts the clock again (and cancels a warning). */
   activity(): void;
-  /** The phone came back to the screen; `hiddenSince` is when it was hidden (ms). Signs out at once if it was too long. */
+  /** The phone came back to the screen; `hiddenSince` is when it was hidden (ms). Signs out at once if it was too long, else the clock starts again from now. */
   resume(hiddenSince: number): void;
   stop(): void;
 };
@@ -45,7 +45,11 @@ export function createIdleTimer({ minutes, warnSeconds, now, onWarn, onSignOut }
   start();
   return {
     activity() { if (!done) start(); },
-    resume(hiddenSince) { if (!done && now() - hiddenSince > minutes * 60_000) signOut(); },
+    resume(hiddenSince) {
+      if (done) return;
+      if (now() - hiddenSince > minutes * 60_000) signOut();
+      else start(); // mobile browsers freeze timers while hidden: count from now
+    },
     stop() { done = true; clear(); },
   };
 }

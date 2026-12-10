@@ -65,6 +65,17 @@ describe('createIdleTimer', () => {
     expect(onSignOut).not.toHaveBeenCalled();
   });
 
+  it('resume within the idle minutes re-arms the clock from now', () => {
+    const { timer, onWarn, onSignOut } = make(5);
+    vi.setSystemTime(4 * MIN);
+    timer.resume(0);
+    vi.advanceTimersByTime(5 * MIN - 1);
+    expect(onWarn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onWarn).toHaveBeenCalledOnce();
+    expect(onSignOut).not.toHaveBeenCalled();
+  });
+
   it('stop cancels everything', () => {
     const { timer, onWarn, onSignOut } = make(1);
     timer.stop();

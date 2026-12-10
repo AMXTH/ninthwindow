@@ -302,3 +302,35 @@ test('Settings: the idle choice saves', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Sign out when idle' }).selectOption('15');
   await expect.poll(() => fns.filter((c) => c.path === 'owner-settings' && c.body).at(-1)?.body).toEqual({ idleMinutes: 15 });
 });
+
+test('Idle: tapping "I\'m here" or the backdrop dismisses "Still there?" without touching what is underneath', async ({ page }) => {
+  await page.clock.install();
+  await mockAuth(page);
+  await mockFunctions(page, {
+    'owner-floor': () => ({ json: floorView() }),
+    'owner-settings': () => ({ json: { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 72, idleMinutes: 5 } }),
+  });
+  await signIn(page);
+  const sheet = page.getByRole('dialog', { name: 'Still there?' });
+  // "All orders" sits at the backdrop's top-left area, under the sheet's dimmed backdrop.
+  const link = page.getByRole('link', { name: 'All orders' });
+  await expect(link).toBeVisible();
+  const box = (await link.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: "I'm here" }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(new URL(page.url()).hash).not.toBe('#orders');
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await page.mouse.move(at.x, at.y); // the backdrop is over the link
+  await page.mouse.down();
+  await expect(sheet).toBeVisible(); // the press alone must not unmount it, or the tap's click lands on the link
+  await page.mouse.up();
+  await expect(sheet).toHaveCount(0);
+  expect(new URL(page.url()).hash).not.toBe('#orders');
+  await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+});

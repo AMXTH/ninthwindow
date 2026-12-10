@@ -7,6 +7,7 @@ const MAX_KEY_DATES = 10;
 const MAX_KEY = 40;
 const MAX_LABEL = 60;
 const MAX_DOC = 120;
+// Must match the check constraint in migration 0022 and IDLE_CHOICES in apps/floor/src/idle.ts.
 const IDLE_CHOICES = [1, 5, 10, 15, 30];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
