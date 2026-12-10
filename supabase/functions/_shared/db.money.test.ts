@@ -24,7 +24,7 @@ Deno.test('markTestOrder: once, with an event', async () => {
 
 Deno.test('claimCancelRefund: wrong_stage, busy (any open build), not_paid, claimed and a retry', async () => {
   const { db, o } = await setup();
-  const no = (outcome: CancelOutcome) => ({ outcome, holdIntent: null, feeIntent: null });
+  const no = (outcome: CancelOutcome) => ({ outcome, holdIntent: null, feeIntent: null, attempt: 0 });
   assertEquals(await db.claimCancelRefund(crypto.randomUUID()), no('wrong_stage'));
   o.stage = 'brief';
   assertEquals(await db.claimCancelRefund(o.id), no('wrong_stage'));
@@ -40,12 +40,23 @@ Deno.test('claimCancelRefund: wrong_stage, busy (any open build), not_paid, clai
   assertEquals(await db.claimCancelRefund(o.id), no('not_paid'));
   assertEquals(o.payment_state, 'held');
   o.payment_state = 'captured';
-  assertEquals(await db.claimCancelRefund(o.id), { outcome: 'claimed', holdIntent: 'pi_hold_1', feeIntent: 'pi_fee_1' });
+  assertEquals(await db.claimCancelRefund(o.id), { outcome: 'claimed', holdIntent: 'pi_hold_1', feeIntent: 'pi_fee_1', attempt: 1 });
   assertEquals([o.stage, o.payment_state], ['approved', 'refunding']);
-  assertEquals((await db.claimCancelRefund(o.id)).outcome, 'claimed');
+  assertEquals(await db.claimCancelRefund(o.id), { outcome: 'claimed', holdIntent: 'pi_hold_1', feeIntent: 'pi_fee_1', attempt: 2 }, 'a retry: the next attempt');
   assert(db.orderEvents.some((e) => e.kind === 'refund_started' && e.detail.from === 'captured'));
   assert(db.orderEvents.some((e) => e.kind === 'refund_retry'));
   assert(b.buildId);
+});
+
+Deno.test('dismissAlertByKey: only the open alert with that key, with an owner_alerts_dismissed event', async () => {
+  const { db, o } = await setup();
+  await db.addOwnerAlert({ orderId: o.id, kind: 'refund_needed', dedupeKey: `refund_needed:${o.id}`, priority: 2, title: 't' });
+  await db.addOwnerAlert({ orderId: o.id, kind: 'refund_needed', dedupeKey: 'event:5', priority: 2, title: 't' });
+  assertEquals(await db.dismissAlertByKey(`refund_needed:${o.id}`), true);
+  assertEquals(db.ownerAlerts.map((a) => [a.dedupe_key, !!a.dismissed_at]), [[`refund_needed:${o.id}`, true], ['event:5', false]]);
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'owner_alerts_dismissed').map((e) => e.detail), [{ count: 1, alert: 1 }]);
+  assertEquals(await db.dismissAlertByKey(`refund_needed:${o.id}`), false, 'already dismissed');
+  assertEquals(await db.dismissAlertByKey('nope'), false);
 });
 
 Deno.test('completeCancelRefund: declined + refunded, fee_too, clean-up queued, a late build stopped and dropped', async () => {
@@ -161,7 +172,8 @@ Deno.test('createDb: money and clean-up rpc names, arguments and row mapping', a
   const calls: { path: string; body: unknown }[] = [];
   const replies: Record<string, unknown> = {
     mark_test_order: true,
-    claim_cancel_refund: [{ outcome: 'claimed', hold_intent: 'pi_h', fee_intent: 'pi_f' }],
+    claim_cancel_refund: [{ outcome: 'claimed', hold_intent: 'pi_h', fee_intent: 'pi_f', attempt: 3 }],
+    dismiss_alert_by_key: true,
     complete_cancel_refund: true,
     delete_test_order: [{ outcome: 'deleted', slug: 'nw-aaaaaaaaaa' }],
     cleanups_due: [{ id: 3, slug: 'nw-aaaaaaaaaa', reason: 'deleted', status: 'pending', attempts: 0, created_at: '2026-12-10T10:00:00+00:00' }],
@@ -176,7 +188,8 @@ Deno.test('createDb: money and clean-up rpc names, arguments and row mapping', a
   }) as unknown as typeof fetch;
   const db = createDb('https://proj.supabase.co', 'service-key', f);
   assertEquals(await db.markTestOrder('o1'), true);
-  assertEquals(await db.claimCancelRefund('o1'), { outcome: 'claimed', holdIntent: 'pi_h', feeIntent: 'pi_f' });
+  assertEquals(await db.claimCancelRefund('o1'), { outcome: 'claimed', holdIntent: 'pi_h', feeIntent: 'pi_f', attempt: 3 });
+  assertEquals(await db.dismissAlertByKey('refund_needed:o1'), true);
   assertEquals(await db.completeCancelRefund('o1', true), true);
   assertEquals(await db.deleteTestOrder('o1'), { outcome: 'deleted', slug: 'nw-aaaaaaaaaa' });
   assertEquals(await db.cleanupsDue(), [{ id: 3, slug: 'nw-aaaaaaaaaa', reason: 'deleted', status: 'pending', attempts: 0, created_at: '2026-12-10T10:00:00+00:00' }]);
@@ -185,6 +198,7 @@ Deno.test('createDb: money and clean-up rpc names, arguments and row mapping', a
   const body = (name: string) => calls.find((c) => c.path === `/rest/v1/rpc/${name}`)?.body;
   assertEquals(body('mark_test_order'), { p_order: 'o1' });
   assertEquals(body('claim_cancel_refund'), { p_order: 'o1' });
+  assertEquals(body('dismiss_alert_by_key'), { p_key: 'refund_needed:o1' });
   assertEquals(body('complete_cancel_refund'), { p_order: 'o1', p_fee_too: true });
   assertEquals(body('delete_test_order'), { p_order: 'o1' });
   assertEquals(body('cleanups_due'), {});

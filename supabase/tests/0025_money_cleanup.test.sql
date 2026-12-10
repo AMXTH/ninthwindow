@@ -1,6 +1,6 @@
 -- 0025: test orders, Cancel and refund, Delete test order, the studio clean-ups queue
 begin;
-select plan(85);
+select plan(91);
 
 -- a: approved, paid, no slug; b: testing before delivery, paid, a slug, a Stripe test order; c: delivered; d: approved
 -- with a running build; e: building (its build open); f: approved, the hold not captured; g: brief; h: approved, paid
@@ -61,7 +61,7 @@ select is((select count(*)::int from order_events where order_id = '00000000-000
 select is(mark_test_order('00000000-0000-0000-0000-0000000025ff'), false, 'mark_test_order on an unknown order: false');
 
 -- claim_cancel_refund: refusals
-select is((select (outcome, hold_intent, fee_intent)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025ff')), '(wrong_stage,,)', 'unknown order: wrong_stage');
+select is((select (outcome, hold_intent, fee_intent, attempt)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025ff')), '(wrong_stage,,,)', 'unknown order: wrong_stage, no attempt');
 select is((select outcome from claim_cancel_refund('00000000-0000-0000-0000-0000000025a3')), 'wrong_stage', 'delivered: wrong_stage');
 select is((select outcome from claim_cancel_refund('00000000-0000-0000-0000-0000000025a7')), 'wrong_stage', 'brief: wrong_stage');
 update orders set stage = 'testing' where id = '00000000-0000-0000-0000-0000000025a3';
@@ -75,12 +75,13 @@ select is((select string_agg(payment_state || '/' || stage, ',' order by id) fro
   'captured/testing,captured/approved,captured/building,held/approved,captured/testing', 'refusals change nothing');
 
 -- claim and complete: approved, the fee refunded too
-select is((select (outcome, hold_intent, fee_intent)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025a1')),
-  '(claimed,pi_h25a,pi_f25a)', 'approved and paid: claimed, with both intents');
+select is((select (outcome, hold_intent, fee_intent, attempt)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025a1')),
+  '(claimed,pi_h25a,pi_f25a,1)', 'approved and paid: claimed, with both intents, attempt 1');
 select is((select (stage, payment_state)::text from orders where id = '00000000-0000-0000-0000-0000000025a1'), '(approved,refunding)', 'payment refunding, stage kept');
 select ok(exists (select 1 from order_events where order_id = '00000000-0000-0000-0000-0000000025a1' and kind = 'refund_started'
   and detail->>'from' = 'captured'), 'refund_started event');
-select is((select outcome from claim_cancel_refund('00000000-0000-0000-0000-0000000025a1')), 'claimed', 'a retry while refunding: claimed again');
+select is((select (outcome, attempt)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025a1')), '(claimed,2)', 'a retry while refunding: claimed again, attempt 2');
+select is((select (outcome, attempt)::text from claim_cancel_refund('00000000-0000-0000-0000-0000000025a1')), '(claimed,3)', 'another retry: attempt 3');
 select ok(exists (select 1 from order_events where order_id = '00000000-0000-0000-0000-0000000025a1' and kind = 'refund_retry'), 'refund_retry event');
 select is(complete_cancel_refund('00000000-0000-0000-0000-0000000025a4', false), false, 'complete without a claim: false');
 select is(complete_cancel_refund('00000000-0000-0000-0000-0000000025a1', true), true, 'complete: true');
@@ -124,6 +125,20 @@ select is((select (b.status, o.stage, o.payment_state)::text from builds b join 
 select is(finish_build((select build_id from hb), true, 'https://p.pages.dev', 'abc', 'done'), 'already', 'the late report: already');
 select is((select (stage, preview_url)::text from orders where id = '00000000-0000-0000-0000-0000000025a8'), '(declined,)', 'still declined, no preview');
 select is((select (reason, status)::text from studio_cleanups where slug = 'nw-hhhhhhhhhh'), '(refunded,pending)', 'its slug queued for clean-up');
+
+-- dismiss_alert_by_key: only the alert with that key (Cancel and refund's own refund_needed), never the order's others
+insert into owner_alerts(order_id, kind, dedupe_key, priority, title) values
+  ('00000000-0000-0000-0000-0000000025b4', 'refund_needed', 'refund_needed:00000000-0000-0000-0000-0000000025b4', 2, 'Refund needed'),
+  ('00000000-0000-0000-0000-0000000025b4', 'refund_needed', 'event:25001', 2, 'Refund needed'),
+  (null, 'refund_needed', 'event:25002', 2, 'Refund needed');
+select is(dismiss_alert_by_key('refund_needed:00000000-0000-0000-0000-0000000025b4'), true, 'dismiss_alert_by_key: dismissed');
+select is((select string_agg(dedupe_key || '=' || (dismissed_at is not null)::text, ',' order by id) from owner_alerts
+  where dedupe_key in ('refund_needed:00000000-0000-0000-0000-0000000025b4', 'event:25001', 'event:25002')),
+  'refund_needed:00000000-0000-0000-0000-0000000025b4=true,event:25001=false,event:25002=false', 'only that key: the duplicate-payment alerts stay open');
+select ok(exists (select 1 from order_events where order_id = '00000000-0000-0000-0000-0000000025b4' and kind = 'owner_alerts_dismissed'
+  and detail->>'count' = '1'), 'owner_alerts_dismissed event');
+select is(dismiss_alert_by_key('refund_needed:00000000-0000-0000-0000-0000000025b4'), false, 'already dismissed: false');
+select is(dismiss_alert_by_key('event:25002'), true, 'an alert with no order: dismissed, no event needed');
 
 -- delete_test_order
 update settings set paid_orders_count = 5 where id = 1;
@@ -185,13 +200,13 @@ select is((select (status, attempts)::text from studio_cleanups where slug = 'nw
 select ok(not exists (select 1 from pg_proc p, unnest(array['anon', 'authenticated']) r
   where p.pronamespace = 'public'::regnamespace
     and p.proname in ('mark_test_order', 'claim_cancel_refund', 'complete_cancel_refund', 'delete_test_order', 'queue_cleanup',
-      'cleanups_due', 'claim_cleanup', 'finish_cleanup')
+      'cleanups_due', 'claim_cleanup', 'finish_cleanup', 'dismiss_alert_by_key')
     and has_function_privilege(r, p.oid, 'execute'))
   and (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname in ('mark_test_order', 'claim_cancel_refund', 'complete_cancel_refund', 'delete_test_order', 'queue_cleanup',
-      'cleanups_due', 'claim_cleanup', 'finish_cleanup')
-    and has_function_privilege('service_role', p.oid, 'execute')) = 8,
-  'anon and authenticated cannot run the clean-up and refund functions; service_role can run all 8');
+      'cleanups_due', 'claim_cleanup', 'finish_cleanup', 'dismiss_alert_by_key')
+    and has_function_privilege('service_role', p.oid, 'execute')) = 9,
+  'anon and authenticated cannot run the clean-up and refund functions; service_role can run all 9');
 set local role anon;
 select throws_ok($$select * from public.delete_test_order('00000000-0000-0000-0000-0000000025b4')$$, '42501', null, 'anon cannot delete an order');
 reset role;

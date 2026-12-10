@@ -3,7 +3,7 @@ import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { timelineText } from '../_shared/timeline.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
-import { createStripe, StripeError } from '../_shared/stripe.ts';
+import { createStripe, type Stripe, StripeError } from '../_shared/stripe.ts';
 import { dispatchCleanup } from '../_shared/studio.ts';
 import { alertForOrder } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -69,14 +69,46 @@ async function emailRefunded(deps: Deps, o: OrderRow, refundedCents: number, fee
   }
 }
 
+/** Refund statuses that count as refunded: pending and requires_action may still settle (a later refund.failed is not
+ * tracked yet; decisions.md). */
+const COUNTED = new Set(['pending', 'succeeded', 'requires_action']);
+
+/** What the intent's refunds already cover, in cents (every refund on it, made by an earlier try or by hand). */
+async function refundedSoFar(stripe: Stripe, intent: string): Promise<number> {
+  return (await stripe.listRefunds(intent))
+    .filter((r) => COUNTED.has(r.status) && Number.isSafeInteger(r.amount))
+    .reduce((n, r) => n + (r.amount as number), 0);
+}
+
 /**
- * Cancel and refund (Plan 3 design §7), after the typed confirm: claim_cancel_refund (409 busy, wrong_stage, not_paid),
- * then Stripe refunds the hold intent (total - fee) and, with feeToo, the fee intent (the fee): the total. Each refund
- * has the Idempotency-Key refund:<order id>:<intent id>, so a retry can never refund twice; charge_already_refunded
- * counts as refunded. A Stripe failure leaves the order refunding (frozen: no build can start), raises refund_needed
- * (one per order) and answers 502 refund_failed: the owner taps again, which claims again (refund_retry) and retries.
- * Then complete_cancel_refund (declined + refunded; the slug queued for clean-up), the order_refunded email, the
- * refund_needed alert settled, and the clean-up dispatched.
+ * Brings the intent's refunds up to `target` cents: looks first, and refunds only `target - refunded so far` (nothing
+ * when that is covered). Without a target it refunds what is left of the intent. charge_already_refunded counts as
+ * done; amount_too_large (a refund made meanwhile) looks again before failing. Throws on any other failure.
+ */
+async function refundUpTo(stripe: Stripe, intent: string, target: number | undefined, key: string): Promise<void> {
+  const done = await refundedSoFar(stripe, intent);
+  if (target !== undefined && done >= target) return;
+  let status: string;
+  try {
+    status = (await stripe.refund(intent, target !== undefined ? target - done : undefined, key)).status;
+  } catch (e) {
+    if (e instanceof StripeError && e.code === 'amount_too_large' && target !== undefined && (await refundedSoFar(stripe, intent)) >= target) return;
+    throw e;
+  }
+  if (status === 'failed' || status === 'canceled') throw new Error(`refund_${status}`);
+}
+
+/**
+ * Cancel and refund (Plan 3 design §7), after the typed confirm: claim_cancel_refund (409 busy, wrong_stage, not_paid;
+ * it numbers the try), then for the hold intent (total - fee) and, with feeToo, the fee intent (the fee): the intent's
+ * refunds are listed first and only what is still missing is refunded (refundUpTo), with the Idempotency-Key
+ * refund:<order id>:<intent id>:<attempt>, fresh per try. A refund made by an earlier try, or by hand in the dashboard,
+ * is therefore never made twice, and a Stripe error cached for one try's key does not block the next try.
+ * A Stripe failure leaves the order refunding (frozen: no build can start), raises refund_needed:<order> (one per order)
+ * and answers 502 refund_failed: the owner taps again, which claims again (refund_retry) and retries. So does a database
+ * failure after Stripe refunded (the retry's lookup finds the refunds and makes none). Then complete_cancel_refund
+ * (declined + refunded; the slug queued for clean-up), the order_refunded email, the refund_needed:<order> alert (only
+ * that one: a duplicate payment's refund_needed stays open) dismissed, and the clean-up dispatched.
  */
 async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: string | null): Promise<Response> {
   if (!o.hold_intent || (feeToo && !o.fee_intent)) return json({ error: 'no_intent' }, 409, origin);
@@ -89,27 +121,37 @@ async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: st
   const feeCents = o.fee_cents ?? undefined;
   const refunds: [string, number | undefined][] = [[hold, holdCents], ...(feeToo && fee ? [[fee, feeCents] as [string, number | undefined]] : [])];
   const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
+  const needed = async (status: number, error: string) => {
+    await alertForOrder(deps, o.id, 'refund_needed');
+    return json({ error }, status, origin);
+  };
   try {
     for (const [intent, amount] of refunds) {
-      const r = await stripe.refund(intent, amount && amount > 0 ? amount : undefined, `refund:${o.id}:${intent}`);
-      if (r.status === 'failed' || r.status === 'canceled') throw new Error(`refund_${r.status}`);
+      await refundUpTo(stripe, intent, amount && amount > 0 ? amount : undefined, `refund:${o.id}:${intent}:${claim.attempt}`);
     }
   } catch (e) {
     console.warn('refund_failed', e instanceof StripeError ? e.message : e instanceof Error && /^refund_\w+$/.test(e.message) ? e.message : 'error');
-    await alertForOrder(deps, o.id, 'refund_needed');
-    return json({ error: 'refund_failed' }, 502, origin);
+    return needed(502, 'refund_failed');
   }
-  if (!(await deps.db.completeCancelRefund(o.id, feeToo))) {
+  let completed: boolean;
+  let now: OrderRow | null = null;
+  try {
+    completed = await deps.db.completeCancelRefund(o.id, feeToo);
+    if (!completed) now = await deps.db.getOrder(o.id);
+  } catch {
+    // Stripe refunded but the order was not moved on: it stays refunding; the retry's lookup finds the refunds
+    console.warn('refund_complete_failed', 'db_error');
+    return needed(502, 'refund_failed');
+  }
+  if (!completed) {
     // a second tap completed it meanwhile, or (never expected: the order is frozen) it moved on: the owner looks
-    const now = await deps.db.getOrder(o.id);
     if (now?.payment_state === 'refunded') return json({ error: 'wrong_stage' }, 409, origin);
     console.warn('refund_complete_refused', now?.stage ?? 'gone');
-    await alertForOrder(deps, o.id, 'refund_needed');
-    return json({ error: 'wrong_stage' }, 409, origin);
+    return needed(409, 'wrong_stage');
   }
   const refundedCents = refunds.reduce((n, [, c]) => n + (c ?? 0), 0);
   await emailRefunded(deps, o, refundedCents, feeToo);
-  await deps.db.dismissAlerts(o.id, ['refund_needed']).catch(() => console.warn('alert_dismiss_failed', 'refund_needed'));
+  await deps.db.dismissAlertByKey(`refund_needed:${o.id}`).catch(() => console.warn('alert_dismiss_failed', 'refund_needed'));
   const cleanup = await cleanUp(deps, o.app_slug ?? null);
   return json({ stage: 'declined', paymentState: 'refunded', refundedCents, feeToo, cleanup }, 200, origin);
 }
@@ -156,8 +198,8 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *   { orderId, action: 'cancel_refund', confirm, feeToo }   Cancel and refund (approved, or testing before the first
  *                              delivery): confirm is the order number (else 400 confirm); feeToo (boolean) refunds the
  *                              brief fee too. 200 { stage, paymentState, refundedCents, feeToo, cleanup }; 409 busy,
- *                              wrong_stage, not_paid, no_intent; 502 refund_failed (the order stays refunding and
- *                              refund_needed rings; tap again to retry). See cancelRefund.
+ *                              wrong_stage, not_paid, no_intent; 502 refund_failed (Stripe, or the database after Stripe
+ *                              refunded: the order stays refunding and refund_needed rings; tap again to retry). See cancelRefund.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
  *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).

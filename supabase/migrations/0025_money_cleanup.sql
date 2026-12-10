@@ -49,28 +49,30 @@ begin
 end $$;
 
 -- Cancel and refund, step 1, BEFORE Stripe refunds (the owner only; for an app that can't be built). One row
--- (outcome, hold_intent, fee_intent):
+-- (outcome, hold_intent, fee_intent, attempt):
 --   'busy'        any build is open on the order (Stop it first; checked first, so a building order answers busy);
 --   'wrong_stage' unknown order, or not approved/testing, or already delivered once (delivered_at);
 --   'not_paid'    payment_state is not captured (nothing to refund);
 --   'claimed'     captured -> refunding, with a refund_started event; or already refunding (an earlier try did not
 --                 finish), with a refund_retry event. The intents are for the Stripe refunds (the fee only when the
---                 owner ticks "refund the brief fee too").
+--                 owner ticks "refund the brief fee too"). attempt is this try's number (the order's refund_started and
+--                 refund_retry events, this one included: 1, 2, ...), for a fresh Stripe idempotency key per try; null
+--                 on a refusal.
 -- A Stripe failure leaves the order 'refunding' and the edge function raises refund_needed; the owner retries (claim
 -- answers 'claimed' again, with refund_retry). While refunding, start_build answers 'busy' for every kind.
-create function public.claim_cancel_refund(p_order uuid) returns table(outcome text, hold_intent text, fee_intent text)
+create function public.claim_cancel_refund(p_order uuid) returns table(outcome text, hold_intent text, fee_intent text, attempt int)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 declare
   o orders%rowtype;
 begin
   select * into o from orders where id = p_order for update;
-  if not found then return query select 'wrong_stage'::text, null::text, null::text; return; end if;
+  if not found then return query select 'wrong_stage'::text, null::text, null::text, null::int; return; end if;
   if exists (select 1 from builds b where b.order_id = p_order and b.status in ('starting', 'running')) then
-    return query select 'busy'::text, null::text, null::text; return;
+    return query select 'busy'::text, null::text, null::text, null::int; return;
   end if;
   if o.stage not in ('approved', 'testing') or o.delivered_at is not null then
-    return query select 'wrong_stage'::text, null::text, null::text; return;
+    return query select 'wrong_stage'::text, null::text, null::text, null::int; return;
   end if;
   if o.payment_state = 'captured' then
     update orders set payment_state = 'refunding' where id = p_order;
@@ -79,9 +81,10 @@ begin
   elsif o.payment_state = 'refunding' then
     insert into order_events(order_id, kind, detail) values (p_order, 'refund_retry', '{}'::jsonb);
   else
-    return query select 'not_paid'::text, null::text, null::text; return;
+    return query select 'not_paid'::text, null::text, null::text, null::int; return;
   end if;
-  return query select 'claimed'::text, o.hold_intent, o.fee_intent;
+  return query select 'claimed'::text, o.hold_intent, o.fee_intent,
+    (select count(*)::int from order_events e where e.order_id = p_order and e.kind in ('refund_started', 'refund_retry'));
 end $$;
 
 -- Cancel and refund, step 2, once Stripe refunded: stage 'declined', payment_state 'refunded', a cancel_refund event
@@ -113,6 +116,24 @@ begin
   insert into order_events(order_id, kind, detail)
   values (p_order, 'cancel_refund', jsonb_build_object('fee_too', coalesce(p_fee_too, false)));
   if o.app_slug is not null then perform queue_cleanup(o.app_slug, 'refunded'); end if;
+  return true;
+end $$;
+
+-- Dismisses the open alert with this dedupe key (e.g. refund_needed:<order>, the one Cancel and refund raises, leaving
+-- the order's other refund_needed alerts, such as event:<n> for a duplicate payment, open), with an
+-- owner_alerts_dismissed event when it has an order. False when no open alert has the key.
+create function public.dismiss_alert_by_key(p_key text) returns boolean
+language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+  v_id bigint;
+  v_order uuid;
+begin
+  update owner_alerts set dismissed_at = now() where dedupe_key = p_key and dismissed_at is null
+  returning id, order_id into v_id, v_order;
+  if not found then return false; end if;
+  if v_order is not null then
+    insert into order_events(order_id, kind, detail) values (v_order, 'owner_alerts_dismissed', jsonb_build_object('count', 1, 'alert', v_id));
+  end if;
   return true;
 end $$;
 
@@ -184,7 +205,7 @@ end $$;
 
 revoke all on function public.queue_cleanup(text, text), public.mark_test_order(uuid), public.claim_cancel_refund(uuid),
   public.complete_cancel_refund(uuid, boolean), public.delete_test_order(uuid), public.cleanups_due(),
-  public.claim_cleanup(bigint), public.finish_cleanup(bigint, boolean) from public, anon, authenticated;
+  public.claim_cleanup(bigint), public.finish_cleanup(bigint, boolean), public.dismiss_alert_by_key(text) from public, anon, authenticated;
 grant execute on function public.queue_cleanup(text, text), public.mark_test_order(uuid), public.claim_cancel_refund(uuid),
   public.complete_cancel_refund(uuid, boolean), public.delete_test_order(uuid), public.cleanups_due(),
-  public.claim_cleanup(bigint), public.finish_cleanup(bigint, boolean) to service_role;
+  public.claim_cleanup(bigint), public.finish_cleanup(bigint, boolean), public.dismiss_alert_by_key(text) to service_role;

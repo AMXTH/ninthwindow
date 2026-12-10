@@ -97,6 +97,12 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
      * full (`charge_already_refunded`, e.g. by hand in the dashboard, or by an earlier try) answers status
      * 'already_refunded' instead of throwing. Any other failure throws StripeError.
      */
+    /**
+     * The intent's refunds (GET /v1/refunds?payment_intent=…), newest first, up to 100 (an intent never has that many:
+     * Cancel and refund makes one per try at most, plus any made by hand in the dashboard).
+     */
+    listRefunds: async (paymentIntent: string): Promise<Refund[]> =>
+      (await call<{ data?: Refund[] }>('GET', `/refunds?payment_intent=${encodeURIComponent(checkId(paymentIntent))}&limit=100`)).data ?? [],
     refund: async (paymentIntent: string, amount?: number, idempotencyKey?: string): Promise<Refund> => {
       if (amount !== undefined && !(Number.isSafeInteger(amount) && amount > 0)) throw new Error('stripe_bad_amount');
       try {

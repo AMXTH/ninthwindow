@@ -80,3 +80,17 @@ Deno.test('refund: POST /refunds with the intent, the amount when given and the 
   for (const amount of [0, -5, 1.5, Number.NaN]) await assertRejects(() => s.refund('pi_hold_1', amount));
   assertEquals(seen.length, before, 'bad ids and amounts never reach Stripe');
 });
+
+Deno.test('listRefunds: GET /refunds for the intent (up to 100), the data list; a bad id never reaches Stripe', async () => {
+  const seen: { url: string; init: RequestInit }[] = [];
+  const f = ((url: string, init: RequestInit) => {
+    seen.push({ url, init });
+    return Promise.resolve(Response.json({ object: 'list', data: [{ id: 're_1', status: 'succeeded', amount: 4000 }], has_more: false }));
+  }) as unknown as typeof fetch;
+  const s = createStripe('sk_test_123', f);
+  assertEquals(await s.listRefunds('pi_hold_1'), [{ id: 're_1', status: 'succeeded', amount: 4000 }]);
+  assertEquals([seen[0].url, seen[0].init.method], ['https://api.stripe.com/v1/refunds?payment_intent=pi_hold_1&limit=100', 'GET']);
+  assertEquals(seen[0].init.body, undefined);
+  await assertRejects(() => s.listRefunds('pi_1&payment_intent=pi_2'));
+  assertEquals(seen.length, 1);
+});

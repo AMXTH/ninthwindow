@@ -364,6 +364,8 @@ export interface Db {
   dismissAlerts(orderId: string, kinds: AlertKind[]): Promise<number>;
   /** False when the alert is unknown or already dismissed. */
   dismissAlert(id: number): Promise<boolean>;
+  /** SQL dismiss_alert_by_key (0025): dismisses the open alert with this dedupe key only. False when none is open. */
+  dismissAlertByKey(dedupeKey: string): Promise<boolean>;
   /** SQL briefs_due_soon (0014): paid orders at stage 'submitted' whose brief is due within `hours` (or is late). */
   briefsDueSoon(hours: number): Promise<DueBrief[]>;
   /** SQL holds_ending_soon (0014, `final` from 0020): held orders (stage submitted/brief) whose hold ends within 24 h. */
@@ -445,8 +447,9 @@ export interface Db {
   /** SQL mark_test_order (0025): the webhook saw livemode false. True when marked now; false when already, or unknown. */
   markTestOrder(orderId: string): Promise<boolean>;
   /** SQL claim_cancel_refund (0025), before Stripe refunds: approved or testing, never delivered, no open build (busy),
-   * captured -> refunding (or a retry while refunding). The intents are for the refunds. */
-  claimCancelRefund(orderId: string): Promise<{ outcome: CancelOutcome; holdIntent: string | null; feeIntent: string | null }>;
+   * captured -> refunding (or a retry while refunding). The intents are for the refunds; attempt is this try's number
+   * (refund_started + refund_retry events, 1, 2, ...; 0 on a refusal), for a fresh idempotency key per try. */
+  claimCancelRefund(orderId: string): Promise<{ outcome: CancelOutcome; holdIntent: string | null; feeIntent: string | null; attempt: number }>;
   /** SQL complete_cancel_refund (0025): refunding -> declined + refunded, the slug queued for clean-up, an open build
    * stopped. False unless refunding. */
   completeCancelRefund(orderId: string, feeToo: boolean): Promise<boolean>;
@@ -887,6 +890,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async dismissAlert(id) {
       return must(await sb.rpc('dismiss_alert', { p_id: id })) as boolean;
     },
+    async dismissAlertByKey(dedupeKey) {
+      return must(await sb.rpc('dismiss_alert_by_key', { p_key: dedupeKey })) === true;
+    },
     async briefsDueSoon(hours) {
       return (must(await sb.rpc('briefs_due_soon', { p_hours: hours })) as DueBrief[] | null) ?? [];
     },
@@ -1086,8 +1092,11 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async claimCancelRefund(orderId) {
       const rows = (must(await sb.rpc('claim_cancel_refund', { p_order: orderId })) as
-        { outcome: CancelOutcome; hold_intent: string | null; fee_intent: string | null }[] | null) ?? [];
-      return { outcome: rows[0]?.outcome ?? 'wrong_stage', holdIntent: rows[0]?.hold_intent ?? null, feeIntent: rows[0]?.fee_intent ?? null };
+        { outcome: CancelOutcome; hold_intent: string | null; fee_intent: string | null; attempt: number | null }[] | null) ?? [];
+      return {
+        outcome: rows[0]?.outcome ?? 'wrong_stage', holdIntent: rows[0]?.hold_intent ?? null, feeIntent: rows[0]?.fee_intent ?? null,
+        attempt: rows[0]?.attempt ?? 0,
+      };
     },
     async completeCancelRefund(orderId, feeToo) {
       return must(await sb.rpc('complete_cancel_refund', { p_order: orderId, p_fee_too: feeToo })) === true;
@@ -1819,6 +1828,13 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (r.order_id) ev(r.order_id, 'owner_alerts_dismissed', { count: 1, alert: id });
       return Promise.resolve(true);
     },
+    dismissAlertByKey(dedupeKey) {
+      const r = ownerAlerts.find((x) => x.dedupe_key === dedupeKey && !x.dismissed_at);
+      if (!r) return Promise.resolve(false);
+      r.dismissed_at = now().toISOString();
+      if (r.order_id) ev(r.order_id, 'owner_alerts_dismissed', { count: 1, alert: r.id });
+      return Promise.resolve(true);
+    },
     briefsDueSoon(hours) {
       const t = now().getTime();
       return Promise.resolve(orders
@@ -2194,7 +2210,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(true);
     },
     claimCancelRefund(orderId) {
-      const no = (outcome: CancelOutcome) => Promise.resolve({ outcome, holdIntent: null, feeIntent: null });
+      const no = (outcome: CancelOutcome) => Promise.resolve({ outcome, holdIntent: null, feeIntent: null, attempt: 0 });
       const o = orders.find((x) => x.id === orderId);
       if (!o) return no('wrong_stage');
       if (isOpen(orderId)) return no('busy');
@@ -2207,7 +2223,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else {
         return no('not_paid');
       }
-      return Promise.resolve({ outcome: 'claimed' as const, holdIntent: o.hold_intent, feeIntent: o.fee_intent });
+      const attempt = orderEvents.filter((e) => e.order_id === orderId && (e.kind === 'refund_started' || e.kind === 'refund_retry')).length;
+      return Promise.resolve({ outcome: 'claimed' as const, holdIntent: o.hold_intent, feeIntent: o.fee_intent, attempt });
     },
     completeCancelRefund(orderId, feeToo) {
       const o = orders.find((x) => x.id === orderId);
