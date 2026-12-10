@@ -80,6 +80,8 @@ export interface OrderRow {
   handover_sent_at?: string | null; // ISO
   handover_zip_path?: string | null;
   hosted_until?: string | null; // ISO
+  /** A Stripe test-mode order (0025): the webhook records `not livemode`; older orders stay false. */
+  test?: boolean;
 }
 
 export type BuildStatus = 'starting' | 'running' | 'ok' | 'failed' | 'stopped';
@@ -129,6 +131,14 @@ export interface NotesKeyRow {
   id: number; order_id: string; key_hash: string; created_at: string; last_used_at: string | null; revoked_at: string | null; last_check: unknown;
 }
 export interface PairCodeRow { code_hash: string; order_id: string; expires_at: string; used_at: string | null }
+/** SQL claim_cancel_refund (0025). */
+export type CancelOutcome = 'claimed' | 'wrong_stage' | 'busy' | 'not_paid';
+export type CleanupReason = 'deleted' | 'refunded' | 'expired';
+export type CleanupStatus = 'pending' | 'running' | 'done' | 'failed';
+/** A Cloudflare project the studio `cleanup` job removes (0025), by slug; no order link (the order may be gone). */
+export interface CleanupRow {
+  id: number; slug: string; reason: CleanupReason; status: CleanupStatus; attempts: number; created_at: string; tried_at: string | null;
+}
 /** An order the hourly job acts on (handover candidates, reminders, auto-sends). */
 export interface OrderDue { orderId: string; number: number; plan: string | null }
 /** The handover zip's path in the private `handovers` bucket, as finish_build (0023) records it. */
@@ -414,6 +424,23 @@ export interface Db {
   revokeNotesKeys(orderId: string): Promise<number>;
   /** The round's notes, in the order sent. */
   listNotes(roundId: number): Promise<NoteRow[]>;
+  /** SQL mark_test_order (0025): the webhook saw livemode false. True when marked now; false when already, or unknown. */
+  markTestOrder(orderId: string): Promise<boolean>;
+  /** SQL claim_cancel_refund (0025), before Stripe refunds: approved or testing, never delivered, no open build (busy),
+   * captured -> refunding (or a retry while refunding). The intents are for the refunds. */
+  claimCancelRefund(orderId: string): Promise<{ outcome: CancelOutcome; holdIntent: string | null; feeIntent: string | null }>;
+  /** SQL complete_cancel_refund (0025): refunding -> declined + refunded, the slug queued for clean-up, an open build
+   * stopped. False unless refunding. */
+  completeCancelRefund(orderId: string, feeToo: boolean): Promise<boolean>;
+  /** SQL delete_test_order (0025): test orders only; lowers paid_orders_count when it counted (never below 0), queues
+   * its slug for clean-up and deletes the order with everything that cascades. Storage objects are the caller's. */
+  deleteTestOrder(orderId: string): Promise<{ outcome: 'deleted' | 'not_test' | 'not_found'; slug: string | null }>;
+  /** SQL cleanups_due (0025): pending, or failed under 5 tries and last tried over an hour ago. */
+  cleanupsDue(): Promise<Omit<CleanupRow, 'tried_at'>[]>;
+  /** SQL claim_cleanup (0025): pending, or failed under 5 tries -> running (one more try). */
+  claimCleanup(id: number): Promise<boolean>;
+  /** SQL finish_cleanup (0025): running -> done or failed. */
+  finishCleanup(id: number, ok: boolean): Promise<boolean>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
   getAutoBuildHours(): Promise<number | null>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -461,7 +488,7 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
   + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes,'
   + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
-  + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until';
+  + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test';
 
 const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
@@ -930,6 +957,31 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async listNotes(roundId) {
       return (must(await sb.from('notes').select(NOTE_COLS).eq('round_id', roundId).order('position')) as NoteRow[] | null) ?? [];
     },
+    async markTestOrder(orderId) {
+      return must(await sb.rpc('mark_test_order', { p_order: orderId })) === true;
+    },
+    async claimCancelRefund(orderId) {
+      const rows = (must(await sb.rpc('claim_cancel_refund', { p_order: orderId })) as
+        { outcome: CancelOutcome; hold_intent: string | null; fee_intent: string | null }[] | null) ?? [];
+      return { outcome: rows[0]?.outcome ?? 'wrong_stage', holdIntent: rows[0]?.hold_intent ?? null, feeIntent: rows[0]?.fee_intent ?? null };
+    },
+    async completeCancelRefund(orderId, feeToo) {
+      return must(await sb.rpc('complete_cancel_refund', { p_order: orderId, p_fee_too: feeToo })) === true;
+    },
+    async deleteTestOrder(orderId) {
+      const rows = (must(await sb.rpc('delete_test_order', { p_order: orderId })) as
+        { outcome: 'deleted' | 'not_test' | 'not_found'; slug: string | null }[] | null) ?? [];
+      return { outcome: rows[0]?.outcome ?? 'not_found', slug: rows[0]?.slug ?? null };
+    },
+    async cleanupsDue() {
+      return (must(await sb.rpc('cleanups_due')) as Omit<CleanupRow, 'tried_at'>[] | null) ?? [];
+    },
+    async claimCleanup(id) {
+      return must(await sb.rpc('claim_cleanup', { p_id: id })) === true;
+    },
+    async finishCleanup(id, ok) {
+      return must(await sb.rpc('finish_cleanup', { p_id: id, p_ok: ok })) === true;
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -966,6 +1018,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   notesKeys: NotesKeyRow[];
   pairCodes: PairCodeRow[];
   notes: NoteRow[];
+  cleanups: CleanupRow[];
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -982,6 +1035,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const notesKeys: NotesKeyRow[] = [];
   const pairCodes: PairCodeRow[] = [];
   const notes: NoteRow[] = [];
+  const cleanups: CleanupRow[] = [];
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: OwnerSettings = {
@@ -1113,15 +1167,31 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       : null;
     return { left, perDay, open: reason === null, reason };
   };
+  /** SQL queue_cleanup (0025): a pending or running row is left; a done or failed one is queued again. */
+  const queueCleanup = (slug: string, reason: CleanupReason) => {
+    const c = cleanups.find((x) => x.slug === slug);
+    const t = now().toISOString();
+    if (!c) {
+      cleanups.push({ id: cleanups.reduce((m, x) => Math.max(m, x.id), 0) + 1, slug, reason, status: 'pending', attempts: 0, created_at: t, tried_at: null });
+    } else if (c.status === 'done' || c.status === 'failed') {
+      Object.assign(c, { reason, status: 'pending', attempts: 0, tried_at: null, created_at: t });
+    }
+  };
   const activeKey = (keyHash: string) => notesKeys.find((k) => k.key_hash === keyHash && !k.revoked_at);
   const NOTE_TAGS = ['style', 'layout', 'wording', 'feature', 'bug', 'praise', 'complaint', 'other'];
   const isStr = (v: unknown) => typeof v === 'string';
+  /** SQL length(): code points, not UTF-16 units. */
+  const cpLen = (v: string) => [...v].length;
+  /** SQL btrim(x, E' \t\r\n') (0024): only space, tab, CR and LF. */
+  const trimWs = (v: string) => v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  /** Blank (after trimWs) -> null, else the trimmed text. */
+  const trimmedOrNull = (v: string | null | undefined) => (v == null || trimWs(v) === '' ? null : trimWs(v));
   const nullOr = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || v === null || ok(v);
   /** submit_round's per-line check (0024): 'bad' for any line that fails it. */
   const badItem = (orderId: string, e: unknown) => {
     if (typeof e !== 'object' || e === null || Array.isArray(e)) return true;
     const i = e as Record<string, unknown>;
-    return !isStr(i.text) || (i.text as string).length < 1 || (i.text as string).length > 2000
+    return !isStr(i.text) || cpLen(i.text as string) < 1 || cpLen(i.text as string) > 2000
       || !['change', 'question'].includes(i.kind as string)
       || !nullOr(i.tag, (t) => NOTE_TAGS.includes(t as string))
       || !nullOr(i.flagged, (f) => typeof f === 'boolean')
@@ -1143,7 +1213,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1756,6 +1826,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     handoverRemindDue: () => Promise.resolve(dueList((o) => handoverDue(o, settings.handover_auto_hours - 1), (o) => o.handover_ready_at ?? '')),
     listRounds: (orderId) => Promise.resolve(roundsOf(orderId)),
     saveLastCheck(keyHash, items) {
+      if (!Array.isArray(items) || items.length > 25) return Promise.reject(new Error('db_error')); // 22023 bad_check_items
       const k = activeKey(keyHash);
       if (k) k.last_check = structuredClone(items);
       return Promise.resolve(!!k);
@@ -1776,7 +1847,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const c = pairCodes.find((x) => x.code_hash === codeHash);
       if (!c) return no('bad_code');
       if (c.used_at) return no('used');
-      if (new Date(c.expires_at) <= now()) return no('expired');
+      const o = orders.find((x) => x.id === c.order_id);
+      if (new Date(c.expires_at) <= now() || !o || o.stage !== 'delivered' || o.closing_at || o.handover_ready_at) return no('expired');
       const t = now().toISOString();
       c.used_at = t;
       const active = notesKeys.filter((k) => k.order_id === c.order_id && !k.revoked_at)
@@ -1806,7 +1878,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const left = roundsLeftOf(o.id);
       if (!left.open) return no(left.reason === 'none_left' ? 'none_left' : 'closed');
       const list = items as unknown;
-      if (!Array.isArray(list) || list.length === 0) return no('bad');
+      if (!Array.isArray(list) || list.length === 0 || (raw != null && cpLen(raw) > 24000)) return no('bad');
       const photoOf = (e: unknown) => (e as Record<string, unknown> | null)?.photo_path;
       const photos = list.filter((e) => isStr(photoOf(e)) && photoOf(e) !== '').length;
       if (list.length > 25 || photos > 5) return no('too_many');
@@ -1815,12 +1887,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const round: RoundRow = {
         id: rounds.reduce((m, r) => Math.max(m, r.id), 0) + 1, order_id: o.id, number: roundsOf(o.id).reduce((m, r) => Math.max(m, r.number), 0) + 1,
         status: 'queued', sent_at: t.toISOString(), due_at: new Date(t.getTime() + 24 * HOUR).toISOString(), delivered_at: null, counted: true,
-        raw_words: (raw ?? '').trim() === '' ? null : raw,
+        raw_words: trimWs(raw ?? '') === '' ? null : raw,
       };
       rounds.push(round);
       (list as NoteItem[]).forEach((i, n) => notes.push({
         id: notes.length + 1, round_id: round.id, order_id: o.id, position: n + 1, text: i.text, kind: i.kind, tag: i.tag ?? null,
-        flagged: i.flagged === true, flag_reason: (i.flag_reason ?? '').trim() === '' ? null : i.flag_reason!.trim(), ruling: null, ruling_reason: null,
+        flagged: i.flagged === true, flag_reason: trimmedOrNull(i.flag_reason), ruling: null, ruling_reason: null,
         photo_path: i.photo_path || null,
       }));
       planClock(o);
@@ -1831,7 +1903,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const n = notes.find((x) => x.id === noteId);
       if (!n) return Promise.resolve('not_found');
       n.ruling = ruling;
-      n.ruling_reason = (reason ?? '').trim() === '' ? null : reason!.trim();
+      n.ruling_reason = trimmedOrNull(reason);
       ev(n.order_id, 'note_ruled', { note: noteId, round: n.round_id, ruling });
       const r = rounds.find((x) => x.id === n.round_id);
       if (r && r.status === 'queued' && notes.filter((x) => x.round_id === r.id).every((x) => x.ruling === 'struck')) {
@@ -1850,6 +1922,88 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(active.length);
     },
     listNotes: (roundId) => Promise.resolve(notes.filter((x) => x.round_id === roundId).sort((a, b) => a.position - b.position)),
+    markTestOrder(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.test) return Promise.resolve(false);
+      o.test = true;
+      ev(orderId, 'test_order', {});
+      return Promise.resolve(true);
+    },
+    claimCancelRefund(orderId) {
+      const no = (outcome: CancelOutcome) => Promise.resolve({ outcome, holdIntent: null, feeIntent: null });
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return no('wrong_stage');
+      if (isOpen(orderId)) return no('busy');
+      if (!['approved', 'testing'].includes(o.stage) || o.delivered_at) return no('wrong_stage');
+      if (o.payment_state === 'captured') {
+        o.payment_state = 'refunding';
+        ev(orderId, 'refund_started', { from: 'captured', to: 'refunding' });
+      } else if (o.payment_state === 'refunding') {
+        ev(orderId, 'refund_retry', {});
+      } else {
+        return no('not_paid');
+      }
+      return Promise.resolve({ outcome: 'claimed' as const, holdIntent: o.hold_intent, feeIntent: o.fee_intent });
+    },
+    completeCancelRefund(orderId, feeToo) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.payment_state !== 'refunding') return Promise.resolve(false);
+      for (const b of builds) {
+        if (b.order_id !== orderId || (b.status !== 'starting' && b.status !== 'running')) continue;
+        b.status = 'stopped';
+        b.finished_at = now().toISOString();
+        ev(orderId, 'build_stopped', { build: b.id, reason: 'cancel_refund' });
+      }
+      o.stage = 'declined';
+      o.payment_state = 'refunded';
+      ev(orderId, 'cancel_refund', { fee_too: feeToo });
+      if (o.app_slug) queueCleanup(o.app_slug, 'refunded');
+      return Promise.resolve(true);
+    },
+    deleteTestOrder(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve({ outcome: 'not_found' as const, slug: null });
+      if (!o.test) return Promise.resolve({ outcome: 'not_test' as const, slug: null });
+      const counted = o.payment_state !== null;
+      if (counted) settings.paid_orders_count = Math.max(settings.paid_orders_count - 1, 0);
+      if (o.app_slug) queueCleanup(o.app_slug, 'deleted');
+      // the ON DELETE CASCADE rows
+      const drop = <T extends { order_id: string | null }>(list: T[]) => {
+        for (let i = list.length - 1; i >= 0; i--) if (list[i]!.order_id === orderId) list.splice(i, 1);
+      };
+      drop(orderEvents);
+      drop(ownerAlerts);
+      drop(briefs);
+      drop(builds);
+      drop(rounds);
+      drop(notes);
+      drop(notesKeys);
+      drop(pairCodes);
+      orders.splice(orders.indexOf(o), 1);
+      ev(null, 'test_order_deleted', { number: o.number, slug: o.app_slug ?? null, counted });
+      return Promise.resolve({ outcome: 'deleted' as const, slug: o.app_slug ?? null });
+    },
+    cleanupsDue() {
+      const hourAgo = now().getTime() - HOUR;
+      return Promise.resolve(cleanups
+        .filter((c) => c.status === 'pending' || (c.status === 'failed' && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
+        .sort((a, b) => a.id - b.id)
+        .map(({ tried_at: _t, ...c }) => ({ ...c })));
+    },
+    claimCleanup(id) {
+      const c = cleanups.find((x) => x.id === id);
+      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5))) return Promise.resolve(false);
+      c.status = 'running';
+      c.attempts++;
+      c.tried_at = now().toISOString();
+      return Promise.resolve(true);
+    },
+    finishCleanup(id, ok) {
+      const c = cleanups.find((x) => x.id === id);
+      if (!c || c.status !== 'running') return Promise.resolve(false);
+      c.status = ok ? 'done' : 'failed';
+      return Promise.resolve(true);
+    },
     ping: () => Promise.resolve(),
   };
 }

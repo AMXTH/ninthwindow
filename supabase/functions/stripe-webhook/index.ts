@@ -186,7 +186,7 @@ async function moveUploads(db: Db, o: OrderRow): Promise<void> {
   await db.addOrderEvent(o.id, 'uploads_moved', { moved: next.length, dropped });
 }
 
-async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise<void> {
+async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode: unknown): Promise<void> {
   const secret = deps.env('ORDER_TOKEN_SECRET');
   if (!secret || secret.length < 32) throw new Error('no_token_secret'); // fail closed before anything is written
   const paid = readSession(s);
@@ -208,6 +208,9 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj): Promise
     console.warn('checkout_not_ordered', outcome);
     return;
   }
+  // A Stripe test-mode order (spec §7: Delete test order is offered only for these). Only an explicit livemode false
+  // marks it; a missing flag stays live. Runs on a retry too ('existing'), so a crash before this line is made good.
+  if (livemode === false) await deps.db.markTestOrder(orderId);
   const load = async () => {
     const o = await deps.db.getOrder(orderId);
     if (!o) throw new Error('order_missing');
@@ -344,7 +347,7 @@ export function makeHandler(deps: Deps) {
     const ok = await verifyStripeSignature(raw, req.headers.get('stripe-signature'), deps.env('STRIPE_WEBHOOK_SECRET') ?? '',
       Math.floor(deps.now().getTime() / 1000));
     if (!ok) return json({ error: 'bad_signature' }, 400);
-    let ev: { id?: unknown; type?: unknown; data?: { object?: unknown } };
+    let ev: { id?: unknown; type?: unknown; livemode?: unknown; data?: { object?: unknown } };
     try {
       ev = JSON.parse(raw);
     } catch {
@@ -355,7 +358,7 @@ export function makeHandler(deps: Deps) {
     if (await deps.db.stripeEventDone(id)) return json({ received: true, duplicate: true });
 
     try {
-      if (type === 'checkout.session.completed') await onCheckoutCompleted(deps, id, obj);
+      if (type === 'checkout.session.completed') await onCheckoutCompleted(deps, id, obj, ev.livemode);
       else if (type === 'payment_intent.canceled') await onPaymentIntentCanceled(deps, obj);
       else if (type === 'payment_intent.amount_capturable_updated') await onAmountCapturableUpdated(deps, obj);
       else if (type === 'payment_intent.succeeded') await onPaymentIntentSucceeded(deps, obj);

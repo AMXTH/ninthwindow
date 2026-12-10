@@ -115,24 +115,29 @@ begin
 end $$;
 
 -- Trades a code (hash) for a device's notes key (hash). ('ok', order) | ('bad_code' | 'used' | 'expired', null).
--- Marks the code used; with 3 keys already active, the oldest is revoked so at most 3 stay active.
+-- Marks the code used; with 3 keys already active, the oldest is revoked so at most 3 stay active. The order is checked
+-- again under its lock: unless it is still delivered and not closing (no closing_at, no handover ready), the code is
+-- 'expired' and no key is made (a code minted just before Close job cannot connect a device after it).
 create function public.redeem_pair_code(p_code_hash text, p_key_hash text) returns table(outcome text, order_id uuid)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 declare
   v_order uuid;
+  v_o orders%rowtype;
   v_used timestamptz;
   v_expires timestamptz;
   v_revoked int;
 begin
   select pc.order_id into v_order from pair_codes pc where pc.code_hash = p_code_hash;
   if v_order is null then return query select 'bad_code'::text, null::uuid; return; end if;
-  perform 1 from orders o where o.id = v_order for update;
+  select o.* into v_o from orders o where o.id = v_order for update;
   select pc.used_at, pc.expires_at into v_used, v_expires from pair_codes pc
   where pc.code_hash = p_code_hash and pc.order_id = v_order for update;
   if not found then return query select 'bad_code'::text, null::uuid; return; end if;
   if v_used is not null then return query select 'used'::text, null::uuid; return; end if;
-  if v_expires <= now() then return query select 'expired'::text, null::uuid; return; end if;
+  if v_expires <= now() or v_o.stage <> 'delivered' or v_o.closing_at is not null or v_o.handover_ready_at is not null then
+    return query select 'expired'::text, null::uuid; return;
+  end if;
 
   update pair_codes pc set used_at = now() where pc.code_hash = p_code_hash;
   update notes_keys k set revoked_at = now()
@@ -161,10 +166,14 @@ begin
     from orders o cross join lateral rounds_left(o.id) as l(l_left, l_per_day, l_open, l_reason) where o.id = v_order;
 end $$;
 
--- Saves the panel's latest check answer on an active key. False for a revoked or unknown key.
+-- Saves the panel's latest check answer on an active key. False for a revoked or unknown key. A check answer is a list
+-- of at most 25 lines (a round's limit): anything else raises invalid_parameter_value (22023) and nothing is saved.
 create function public.save_last_check(p_key_hash text, p_items jsonb) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
+  if jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) > 25 then
+    raise exception 'bad_check_items' using errcode = '22023';
+  end if;
   update notes_keys set last_check = p_items where key_hash = p_key_hash and revoked_at is null;
   return found;
 end $$;
@@ -172,10 +181,11 @@ end $$;
 -- One send from the notes panel is one round. Items: [{text, kind, tag, flagged, flag_reason, photo_path?}].
 -- ('sent', round, number) | ('closed' | 'none_left' | 'too_many' | 'bad', null, null):
 --   bad: unknown or revoked key; not a list; no lines; a line without text, over 2,000 characters, with an unknown
---        kind or tag, a non-boolean flagged, or a photo outside '<order id>/'.
+--        kind or tag, a non-boolean flagged, or a photo outside '<order id>/'; raw words over 24,000 characters.
 --   closed: rounds_left is not open for any reason but none_left (closing, handover ready, plan ended, not delivered).
 --   too_many: over 25 lines or over 5 photos.
 -- The round is queued, counted and due 24 hours after it was sent; plan_clock pauses the plan's clock.
+-- Blank checks trim only space, tab, CR and LF (btrim(x, E' \t\r\n')), as the TypeScript fake does.
 create function public.submit_round(p_key_hash text, p_items jsonb, p_raw text)
 returns table(outcome text, round_id bigint, number int)
 language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -208,7 +218,7 @@ begin
     return query select 'bad'::text, null::bigint, null::int; return;
   end if;
   v_n := jsonb_array_length(p_items);
-  if v_n = 0 then return query select 'bad'::text, null::bigint, null::int; return; end if;
+  if v_n = 0 or length(p_raw) > 24000 then return query select 'bad'::text, null::bigint, null::int; return; end if;
   select count(*) filter (where jsonb_typeof(e->'photo_path') = 'string' and e->>'photo_path' <> ''),
          count(*) filter (where e->'flagged' = 'true'::jsonb)
   into v_photos, v_flagged from jsonb_array_elements(p_items) e;
@@ -231,11 +241,11 @@ begin
   select coalesce(max(r.number), 0) + 1 into v_num from rounds r where r.order_id = v_order;
   insert into rounds(order_id, number, status, sent_at, due_at, counted, raw_words)
   values (v_order, v_num, 'queued', now(), now() + interval '24 hours', true,
-          case when btrim(coalesce(p_raw, '')) = '' then null else p_raw end)
+          case when btrim(coalesce(p_raw, ''), E' \t\r\n') = '' then null else p_raw end)
   returning id into v_id;
   insert into notes(round_id, order_id, position, text, kind, tag, flagged, flag_reason, photo_path)
   select v_id, v_order, e.ord::int, e.v->>'text', e.v->>'kind', e.v->>'tag', coalesce(e.v->'flagged' = 'true'::jsonb, false),
-         nullif(btrim(coalesce(e.v->>'flag_reason', '')), ''), nullif(e.v->>'photo_path', '')
+         nullif(btrim(coalesce(e.v->>'flag_reason', ''), E' \t\r\n'), ''), nullif(e.v->>'photo_path', '')
   from jsonb_array_elements(p_items) with ordinality as e(v, ord);
   perform plan_clock(v_order);
   insert into order_events(order_id, kind, detail)
@@ -244,7 +254,8 @@ begin
   return query select 'sent'::text, v_id, v_num;
 end $$;
 
--- The owner's ruling on a note: 'struck' or 'let_through' (null clears it), with an optional reason (blank -> null).
+-- The owner's ruling on a note: 'struck' or 'let_through' (null clears it), with an optional reason (blank -> null;
+-- trimmed of space, tab, CR and LF).
 -- 'ok' | 'not_found'. When every note of a queued round is struck, the round is returned and not counted (the client
 -- gets it back, spec §8), and plan_clock runs.
 create function public.rule_note(p_note bigint, p_ruling text, p_reason text) returns text
@@ -258,7 +269,7 @@ begin
   select n.order_id into v_order from notes n where n.id = p_note;
   if v_order is null then return 'not_found'; end if;
   perform 1 from orders where id = v_order for update;
-  update notes set ruling = p_ruling, ruling_reason = nullif(btrim(coalesce(p_reason, '')), '')
+  update notes set ruling = p_ruling, ruling_reason = nullif(btrim(coalesce(p_reason, ''), E' \t\r\n'), '')
   where id = p_note returning round_id into v_round;
   if v_round is null then return 'not_found'; end if;
   insert into order_events(order_id, kind, detail)
