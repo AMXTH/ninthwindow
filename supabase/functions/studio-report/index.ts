@@ -1,6 +1,6 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
 import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type OrderRow } from '../_shared/db.ts';
-import { requireStudio, previewUrlOk } from '../_shared/studio.ts';
+import { requireStudio, previewUrlOk, FAILED_TITLE } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -12,18 +12,13 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const MAX_SUMMARY = 200;
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
-/** What failed, by build kind, for the build_failed title. */
-const FAILED: Record<BuildRow['kind'], string> = {
-  build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
-};
-
 /** The owner's alert for a finish_build result: [kind, title head], or null (the client hears instead, or nothing). */
 function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string] | null {
   switch (result) {
     case 'testing': return ['build_ready', 'Preview ready'];
     case 'round_testing': return ['build_ready', 'Round preview ready'];
     case 'handover_ready': return ['handover_ready', 'Handover ready'];
-    case 'reverted': return ['build_failed', FAILED[build.kind]];
+    case 'reverted': return ['build_failed', FAILED_TITLE[build.kind]];
     default: return null;
   }
 }

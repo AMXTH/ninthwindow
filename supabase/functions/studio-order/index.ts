@@ -40,7 +40,7 @@ function versions(builds: BuildRow[], beforeId: number) {
  * What the robot needs for one build (while it is starting or running), by its kind:
  *   build    { buildId, kind, slug, plan, firstBuild, brief: { markdown, pdfUrl }, buildPlan, sendBackNote, refs, links }
  *   round    the same, plus { roundNumbers, notes: [{ round, text, kind }], notePhotos: [{ name, url }] }: the rounds the
- *            build covers; every note that is not struck, a flagged one only once let through; never raw words, tags,
+ *            build covers; every note that is not struck, a flagged one only once let through; `applied` is true when an earlier ok round build already shipped that note's round (a Send back); never raw words, tags,
  *            flag reasons or rulings. Note photos (of those notes only, under '<order id>/') are 5-minute signed URLs.
  *   deliver  { buildId, kind, slug, tag, panel }: tag `<slug>-b<id>` of the version to redeploy (first: the last ok
  *            first build; rounds: the rounds' last ok round build; final: the last delivered version); panel is true
@@ -130,9 +130,12 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
 async function roundAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
   const ids = new Set(build.round_ids.map(Number));
   const rounds = (await deps.db.listRounds(o.id)).filter((r) => ids.has(r.id)).sort((a, b) => a.number - b.number);
+  // A round already in `testing` that is built again (a Send back) has its changes in the app already: an earlier ok round build included it.
+  const earlier = (await deps.db.listBuilds(o.id)).filter((b) => b.kind === 'round' && b.status === 'ok' && b.id < build.id);
+  const applied = (roundId: number) => earlier.some((b) => b.round_ids.map(Number).includes(roundId));
   const perRound = await Promise.all(rounds.map(async (r) => ({ r, notes: (await deps.db.listNotes(r.id)).filter(noteGoes) })));
   const notes = perRound.flatMap(({ r, notes }) => notes.sort((a, b) => a.position - b.position)
-    .map((n) => ({ round: r.number, text: n.text, kind: n.kind === 'question' ? 'question' : 'change' })));
+    .map((n) => ({ round: r.number, text: n.text, kind: n.kind === 'question' ? 'question' : 'change', applied: applied(r.id) })));
   const paths = perRound.flatMap(({ notes }) => notes.map((n) => n.photo_path))
     .filter((p): p is string => typeof p === 'string' && p.startsWith(`${o.id}/`) && !p.includes('..'));
   const notePhotos = (await Promise.all(paths.map(async (path) => {

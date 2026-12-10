@@ -234,3 +234,29 @@ Deno.test('studio-report: a clean-up report finishes it once; later reports are 
   ]) assertEquals((await h(req(body))).status, 400);
   assert(s.db.ownerAlerts.length === 0);
 });
+
+Deno.test('studio-report: a clean-up report with the wrong key is 401 and the clean-up stays running', async () => {
+  const { s, h } = await setup();
+  s.db.cleanups.push({ id: 1, slug: 'nw-aaaaaaaaaa', reason: 'deleted', status: 'running', attempts: 1, created_at: 'x', tried_at: 'x' });
+  assertEquals((await h(req({ cleanupId: 1, event: 'cleanup', ok: true }, 'nope'))).status, 401);
+  assertEquals(s.db.cleanups[0].status, 'running');
+});
+
+Deno.test('studio-report: an open deliver build whose order was declined meanwhile is already: no alert, no email, no text', async () => {
+  const { s, o, sent, h } = await deliveredPath();
+  s.db.ownerAlerts.length = 0;
+  o.stage = 'declined';
+  const res = await h(finished(2, 'https://nw-abcdefghij.pages.dev'));
+  assertEquals([res.status, await res.json()], [200, { already: true }]);
+  assertEquals([s.db.ownerAlerts.length, sent.length], [0, 0]);
+});
+
+Deno.test('studio-report: a delivered report sent twice sends one email and one text', async () => {
+  const { s, sent, h } = await deliveredPath();
+  s.db.ownerAlerts.length = 0;
+  assertEquals((await (await h(finished(2, 'https://nw-abcdefghij.pages.dev'))).json()), { ok: true });
+  const again = await h(finished(2, 'https://nw-abcdefghij.pages.dev'));
+  assertEquals([again.status, await again.json()], [200, { already: true }]);
+  assertEquals(sent.length, 2);
+  assertEquals(sent.filter((m) => 'sms' in m).length, 1);
+});

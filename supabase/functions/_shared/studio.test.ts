@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { createFakeDb } from './db.ts';
 import type { Deps } from './db.ts';
-import { cancelRun, dispatchBuild, dispatchCleanup, previewUrlOk, requireStudio, SLUG, startAndDispatch, WORKFLOW_FOR } from './studio.ts';
+import { cancelRun, dispatchBuild, dispatchCleanup, previewUrlOk, requireStudio, SLUG, startAndDispatch, WORKFLOW_FOR, FAILED_TITLE } from './studio.ts';
 import { captureLogs, seedOrder } from './orderTestKit.ts';
 
 const TOKEN = 'ghp_secret_token_value_123456';
@@ -146,7 +146,13 @@ Deno.test('startAndDispatch: a refused deliver dispatch fails the build row only
   });
   assertStringIncludes(r, 'studio_dispatch_failed http_500');
   assertEquals([o.stage, db.builds[0].status, db.builds[0].summary], ['testing', 'failed', 'dispatch_failed']);
-  assertEquals(db.ownerAlerts.map((a) => [a.kind, a.dedupe_key]), [['build_failed', 'build_failed:1']]);
+  assertEquals(db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Deliver failed: #1001 two_weeks']]);
+});
+
+Deno.test('FAILED_TITLE names each kind of failure', () => {
+  assertEquals(FAILED_TITLE, {
+    build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
+  });
 });
 
 Deno.test('startAndDispatch passes a refusal through without dispatching', async () => {

@@ -8,6 +8,10 @@ export type StudioKind = 'build' | 'round' | 'deliver' | 'handover';
 export const WORKFLOW_FOR: Record<StudioKind, 'build.yml' | 'ops.yml'> = {
   build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml',
 };
+/** What failed, by build kind: the head of the owner's build_failed alert title (dispatch failures and the robot's reports). */
+export const FAILED_TITLE: Record<StudioKind | 'sketch', string> = {
+  build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
+};
 export const SLUG = /^nw-[a-z]{10}$/;
 
 /**
@@ -90,6 +94,7 @@ export async function startAndDispatch(
   const o = await deps.db.getOrder(orderId);
   await raiseAlert(deps, {
     orderId, kind: 'build_failed', dedupeKey: alertKey, order: o ? { number: o.number, plan: o.plan } : null,
+    ...(o ? { title: `${FAILED_TITLE[kind]}: #${o.number} ${o.plan ?? ''}`.trimEnd() } : {}),
   }).catch(() => console.warn('alert_failed', 'build_failed'));
   return { outcome: 'dispatch_failed', buildId, alertKey };
 }

@@ -143,10 +143,10 @@ Deno.test('studio-order: a round gives its accepted notes only: no struck note, 
     refs: [], links: [{ url: 'https://example.com/look', note: 'like this' }],
     roundNumbers: [1, 2],
     notes: [
-      { round: 1, text: 'Make the button blue', kind: 'change' },
-      { round: 1, text: 'Can it sync to my laptop?', kind: 'question' },
-      { round: 1, text: 'Add a tiny game', kind: 'change' },
-      { round: 2, text: 'Bigger title', kind: 'change' },
+      { round: 1, text: 'Make the button blue', kind: 'change', applied: false },
+      { round: 1, text: 'Can it sync to my laptop?', kind: 'question', applied: false },
+      { round: 1, text: 'Add a tiny game', kind: 'change', applied: false },
+      { round: 2, text: 'Bigger title', kind: 'change', applied: false },
     ],
     notePhotos: [{ name: 'game sketch.jpg', url: `https://signed.test/note-photos/${o.id}/game sketch.jpg?expiresIn=300` }],
   });
@@ -264,4 +264,26 @@ Deno.test('studio-order: a clean-up gives its slug while running; otherwise 409 
   assertEquals(await ask(s, { cleanupId: 2 }), [409, { error: 'not_running' }]);
   assertEquals((await ask(s, { cleanupId: 9 }))[0], 404);
   for (const body of [{ cleanupId: 0 }, { cleanupId: '1' }, { cleanupId: 1, buildId: 1 }, {}]) assertEquals((await ask(s, body))[0], 400);
+});
+
+Deno.test('studio-order: a clean-up request with the wrong key is 401', async () => {
+  const s = setup();
+  s.db.cleanups.push({ id: 1, slug: 'nw-aaaaaaaaaa', reason: 'deleted', status: 'running', attempts: 1, created_at: 'x', tried_at: 'x' });
+  assertEquals((await makeHandler(s.deps)(req({ cleanupId: 1 }, 'nope'))).status, 401);
+});
+
+Deno.test('studio-order: a round already built (a Send back) marks its notes applied; a new round\'s are not', async () => {
+  const s = setup();
+  const o = await delivered(s);
+  addNote(s.db, addRound(s.db, o.id, 1), 'Blue');
+  await s.db.startBuild(o.id, 'round', 'owner', null); // b3 covers round 1
+  await s.db.finishBuild(3, OK());
+  addNote(s.db, addRound(s.db, o.id, 2), 'Green'); // round 1 is testing; round 2 is new
+  await s.db.startBuild(o.id, 'round', 'owner', 'bluer'); // b4: round 1 again, plus round 2
+  const [status, body] = await ask(s, { buildId: 4 });
+  assertEquals(status, 200);
+  assertEquals((body as { notes: unknown }).notes, [
+    { round: 1, text: 'Blue', kind: 'change', applied: true },
+    { round: 2, text: 'Green', kind: 'change', applied: false },
+  ]);
 });
