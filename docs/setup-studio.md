@@ -216,6 +216,106 @@ the others (setup.md §11, step 4, "Clear the test orders").
 
 ---
 
+## Plan 3a-2: the order path
+
+Plan 3a-2 adds rounds of changes, the handover and Cancel and refund. Two things are new for you to check. Do them
+after both pull requests are merged and deployed (the studio pull request merges first).
+
+### Check that the Cloudflare token can delete Pages projects
+
+Delete test order, Cancel and refund and the end of hosting all remove a client's preview from Cloudflare. The
+token from step 3 needs permission to do that.
+
+1. On your phone, open `https://dash.cloudflare.com` and sign in. Tap the picture (top right), then **My Profile**,
+   then **API Tokens**.
+2. Find `ninthwindow-studio` and tap **Edit** (or the three dots, then **Edit**).
+3. Under **Permissions**, look for one line: **Account**, **Cloudflare Pages**, **Edit**. That permission covers
+   deleting a project.
+4. If the line is there, you are done. If it is not, add it: tap **Add more**, choose **Account**, then **Cloudflare
+   Pages**, then **Edit**. Tap **Continue to summary**, then **Save**. The token value stays the same, so nothing
+   else changes.
+
+Check it worked: the token shows **Cloudflare Pages: Edit**. The real proof is Trial 2, step 15: the test order's
+preview address stops working after Delete test order.
+
+### The studio build now blocks outbound network
+
+The robot's build job used to be able to reach any website. Now it uses a guard (harden-runner) that allows only a
+short list of hosts: Claude, the package registry, GitHub and the few others a build needs. This stops a hostile brief
+from sending anything out.
+
+The list could only be tested for real by a real build. So the first real build (your Trial 2) is the check.
+
+- If the build works, nothing to do.
+- If the build fails and the run's log says a host was blocked, **tell Claude the host name**. Claude adds it to the
+  list. Do not add anything yourself.
+
+---
+
+## Trial 2: the whole order path on your phone
+
+Stripe is in test mode, so this costs only the robot's use of Claude and Cloudflare. You need two phones or one phone
+and a laptop: your own phone (as the owner) and the same phone, or another, as the client. Android Chrome is the one
+that must be tested for the talk-through. Use your own email as the client's email. Keep the Floor and the client's
+order page in separate tabs or apps.
+
+**Part A: a full order, start to finish (test order 1)**
+
+1. **Order.** On `https://ninthwindow.app/` place an order with a Stripe test card (setup.md step 10), on the
+   2 weeks plan. You should see the Thank you page and get the order email.
+2. **Brief.** In the Floor, open the order and tap **Send brief**. The order moves to **Brief**. As the client, open
+   the order page from the email and approve the brief. The Floor now shows **Approved**.
+3. **Build.** In **Build plan**, paste the small sample plan from step 8 above and tap **Save plan**, then **Build**.
+   The box says **Building**. Wait for the **Preview ready** alert (10 to 30 minutes). This is the first real build
+   with the new network guard. If it fails with a blocked host, tell Claude the host name (see above).
+4. **Check the preview.** Tap **Open preview** and try the app. The order is now at **Testing**.
+5. **Deliver.** Back on the order, tap **Deliver**. You should see **Delivered** in teal. The client gets the
+   "Your app is ready" email with a link to their order page.
+6. **Install.** As the client, open the order page. You should see the app card with an address and an **Install**
+   button. Open the app on the phone and add it to the Home Screen. Check it opens by itself and works with the
+   phone in airplane mode.
+7. **Connect.** On the order page, tap **Connect my app**. You should see a code of six characters. Open the
+   installed app, tap the small notes tab, and enter the code. The tab should say it is connected and show
+   "1 of 14" rounds (or the number your plan allows).
+8. **Talk it through.** On Android Chrome, in the notes tab, tap the **mic** and say three changes in your own words,
+   in one breath, for example: "make the button bigger and the count blue, and add a second screen for history".
+   Tap the mic again to stop. You should see your words appear, then the tutorial cards the first time.
+9. **Check the split and flags.** Tap **Check the list**. You should see your words split into separate lines, one
+   change each, with a note such as "This had 3 changes, so it counts as 3." Look for a line marked "May be outside a
+   revision" (say something large, like "add a login with accounts", to see one). Fix a line, remove one, add one.
+10. **Send.** Tap **Send**. You should see "Round 1 sent" and the count go to "2 of 14" left. On the Floor, the owner's
+    phone rings **Round received** and the order shows a round.
+11. **Rule on flags, then build the round.** On the Floor, open the round. For any flagged line, tap **Let through** or
+    **Strike** (a reason is optional). Tap **Build**. When the **Preview ready** alert comes, open the preview and check
+    the changes.
+12. **Deliver the round.** Tap **Deliver**. The client gets the "Round delivered" email. Open the installed app; it
+    should show the changes after it updates (close and open it once).
+13. **I'm happy.** As the client, on the order page, tap **I'm happy: finish my app** and confirm. You should see
+    "Getting your app ready to hand over". The Floor shows the order closing.
+14. **Handover ready.** Wait for the **Handover ready** alert. The Floor shows **Send to client** with the handover
+    details. (If you wait, it sends by itself after 6 hours, with a reminder an hour before.) Tap **Send to client**.
+    The order moves to **Complete**. The client gets the handover email.
+15. **Download.** As the client, open the order page and tap **Download your app**. You should get a zip file with
+    `HANDOVER.md` inside. Open `HANDOVER.md` and check it reads clearly.
+
+**Part B: Cancel and refund (test order 2)**
+
+16. Place a second test order, send the brief and approve it (steps 1 and 2). At **Approved**, open the order in the
+    Floor and tap **Cancel and refund**. It asks you to type the order number. Type it and confirm. You should see
+    the order become **Declined** and the client get a refund email. In the Stripe dashboard (test mode) the
+    payment shows as refunded.
+
+**Part C: Delete test order (test order 3)**
+
+17. Place a third test order and leave it **New**. On the Floor, open it and tap **Delete test order** (it appears
+    only on test orders). Confirm. The order disappears from the Floor. If you had built an app for it, its preview
+    address stops working a minute later (this is the check that the Cloudflare token can delete projects).
+
+**If anything fails:** the Floor shows what failed. Tell Claude what you saw and on which step number. Claude fixes it
+on a new branch and asks you to merge it.
+
+---
+
 ## The studio's secrets, in one place
 
 | Where | Name | What it is |
