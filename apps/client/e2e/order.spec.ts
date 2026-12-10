@@ -307,13 +307,19 @@ test('declined: the brief is kept, a quiet belt, no approve', async ({ page }) =
 });
 
 test('approved and later: we are building your app', async ({ page }) => {
-  for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4'], ['delivered', 'Delivered, step 5']]) {
+  for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4']]) {
     await openOrder(page, () => ({ ...VIEW, stage, paymentState: 'captured' }));
     await page.reload(); // the same link: a hash change alone would not load it again
     await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
     await expect(belt(page)).toHaveAttribute('aria-label', `Order progress: ${light} of 5`);
     await expect(approveKey(page)).toHaveCount(0);
   }
+});
+
+test('delivered: the belt is at Delivered, and the page no longer says we are building (order-app.spec covers the cards)', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'delivered', paymentState: 'captured' }));
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Delivered, step 5 of 5');
+  await expect(page.getByText("We're building your app.", { exact: true })).toHaveCount(0);
 });
 
 test('hold_failed: Confirm your card runs hold-confirm, Stripe.js confirmCardPayment, then polls straight away', async ({ page }) => {

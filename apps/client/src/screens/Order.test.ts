@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shortDate } from './Order.tsx';
+import { headline, shortDate } from './Order.tsx';
 
 describe('shortDate: the page\'s short dates, built from Intl parts (not by splitting a formatted string)', () => {
   it('reads "Thu 10 Dec" in the given time zone', () => {
@@ -11,5 +11,14 @@ describe('shortDate: the page\'s short dates, built from Intl parts (not by spli
     const d = new Date('2026-12-10T12:00:00Z');
     const local = d.toLocaleDateString('en-US', { weekday: 'short' });
     expect(shortDate(d.toISOString()).startsWith(local + ' ')).toBe(true);
+  });
+});
+
+describe('headline', () => {
+  const v = (stage: string) => ({ stage, closedBriefOnly: false }) as Parameters<typeof headline>[0];
+  it('names each stage past Approved', () => {
+    expect(headline(v('building'))).toBe('Your app is in the works');
+    expect(headline(v('delivered'))).toBe('Your app is ready');
+    expect(headline(v('complete'))).toBe('Your app is finished');
   });
 });

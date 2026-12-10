@@ -77,3 +77,20 @@ describe('api', () => {
     expect(document.querySelectorAll('script[src*="turnstile"]').length).toBe(before);
   });
 });
+
+describe('api: the order app actions', () => {
+  it('connectApp and finishApp post order-app with the action, and no Turnstile', async () => {
+    const f = vi.fn(async () => json({ code: 'ABC234', expiresAt: '2026-12-10T10:10:00.000Z' }));
+    vi.stubGlobal('fetch', f);
+    expect((await api.connectApp('tok')).code).toBe('ABC234');
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://fn.test/functions/v1/order-app');
+    expect(JSON.parse(String(init.body))).toEqual({ orderToken: 'tok', action: 'connect' });
+    await api.finishApp('tok');
+    expect(JSON.parse(String((f.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ orderToken: 'tok', action: 'finish' });
+  });
+  it('a wrong_stage answer is an ApiError 409', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: 'wrong_stage' }, 409)));
+    await expect(api.connectApp('tok')).rejects.toMatchObject({ status: 409, code: 'wrong_stage' });
+  });
+});
