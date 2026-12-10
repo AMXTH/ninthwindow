@@ -9,7 +9,7 @@ import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { BriefComposer } from './BriefComposer.tsx';
 import { BuildPanel } from './BuildPanel.tsx';
-import { dollars, failWords, Loading, shortDate, stamp, STAGE_WORDS, useOwner } from './parts.tsx';
+import { dollars, failWords, Loading, shortDate, stamp, StagePill, useOwner } from './parts.tsx';
 
 /** The payment in one line: "$15 paid · $84 held · approve by Thu 10 Dec", or the problem in plain words. */
 export function paymentLine(o: OwnerOrder['order'], now = Date.now()): string {
@@ -149,7 +149,7 @@ export function Order({ id }: { id: string }) {
       <Belt stage={o.stage} />
       <header>
         <h1 className="fl-title">#{o.number} · {o.firstName || 'Client'}</h1>
-        <p className="nw-sm">{plan} · {STAGE_WORDS[o.stage] ?? o.stage}{o.createdAt ? ` · ordered ${shortDate(o.createdAt)}` : ''}</p>
+        <p className="nw-sm fl-stageline">{plan} · <StagePill stage={o.stage} />{o.createdAt ? ` · ordered ${shortDate(o.createdAt)}` : ''}</p>
       </header>
       <Card className="fl-pay" data-testid="payment"><p>{paymentLine(o)}</p></Card>
       <Loading error={load.error} loading={false} />

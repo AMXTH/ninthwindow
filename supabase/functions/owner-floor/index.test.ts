@@ -28,15 +28,17 @@ Deno.test('owner-floor: briefs owed, next due, and the line counts', async () =>
   await seedOrder(s.db, { number: 14, stage: 'brief' });
   await seedOrder(s.db, { number: 15, stage: 'approved', payment_state: 'captured' });
   await seedOrder(s.db, { number: 16, stage: 'declined', payment_state: 'released' });
+  await seedOrder(s.db, { number: 17, stage: 'testing', payment_state: 'captured' });
   const body = await (await get(s)).json();
   assertEquals(body.briefsOwed, 2);
   assertEquals(body.nextDue, { orderId: first.id, number: 10, firstName: 'Early', dueAt: '2026-12-07T10:00:00.000Z' });
-  assertEquals(body.line, { submitted: 3, brief: 2, approved: 1, declined: 1 });
+  assertEquals(body.line, { submitted: 3, brief: 2, approved: 1, building: 0, testing: 1, delivered: 0, complete: 0, declined: 1 });
+  assertEquals(Object.keys(body.line).length, 8);
 });
 
 Deno.test('owner-floor: nothing owed gives nextDue null and zero counts', async () => {
   const body = await (await get(setupOwner())).json();
-  assertEquals([body.briefsOwed, body.nextDue, body.line, body.needsYou], [0, null, { submitted: 0, brief: 0, approved: 0, declined: 0 }, []]);
+  assertEquals([body.briefsOwed, body.nextDue, body.line, body.needsYou], [0, null, { submitted: 0, brief: 0, approved: 0, building: 0, testing: 0, delivered: 0, complete: 0, declined: 0 }, []]);
 });
 
 Deno.test('owner-floor: needsYou is the undismissed alerts, priority desc then newest, with the order number', async () => {

@@ -73,7 +73,7 @@ export type PaymentState =
 export type FloorView = {
   briefsOwed: number;
   nextDue: { orderId: string; number: number; firstName: string; dueAt: string } | null;
-  line: { submitted: number; brief: number; approved: number; declined: number };
+  line: Record<Stage, number>;
   needsYou: { id: number; kind: string; orderId: string | null; number: number | null; title: string; createdAt: string; priority: number }[];
   /** Key dates within 5 days of expiring, or past. They are not alerts: they leave when the date is edited or removed. */
   keys: { key: string; label: string; expires: string; doc: string; daysLeft: number }[];

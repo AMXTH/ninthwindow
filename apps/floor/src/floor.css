@@ -33,11 +33,17 @@
 
 /* ---------- on the line ---------- */
 .fl-line { border-radius: 28px; padding: 16px 20px 14px; display: grid; gap: 8px; }
-.fl-line__counts { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; text-align: center; }
-.fl-line__counts div { display: flex; flex-direction: column-reverse; gap: 2px; }
-.fl-line__counts dd { margin: 0; font: 800 30px/1.1 var(--display); }
-.fl-line__counts dt { font-size: 14px; color: var(--mute); }
-.fl-line__fine { text-align: right; }
+.fl-line__counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.fl-line__counts a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 60px;
+  color: inherit; text-decoration: none; border-radius: 16px; padding: 4px 0;
+}
+.fl-line__counts b { font: 800 26px/1.1 var(--display); }
+
+/* ---------- stage pill: the dot and the word, always together ---------- */
+.fl-stage { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap; }
+.fl-stage__dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.fl-stageline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 /* ---------- needs you, and the order list ---------- */
 .fl-needs, .fl-orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }

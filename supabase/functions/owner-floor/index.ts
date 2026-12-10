@@ -9,6 +9,8 @@ const DAY = 86_400_000;
 /** Keys are shown from this many days before they expire. */
 const KEY_WARN_DAYS = 5;
 
+const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
+
 /** Whole days from today (Eastern, the owner's day) to a YYYY-MM-DD date: negative once past. */
 const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(etToday(now) + 'T00:00:00Z')) / DAY);
 
@@ -16,7 +18,7 @@ const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T0
  * GET (owner only) -> the floor's first screen:
  *   briefsOwed  paid orders at stage 'submitted' (the same ones the brief-due alert counts)
  *   nextDue     the one of them whose brief is due first (created_at + the owner's brief hours), or null
- *   line        how many orders sit at submitted / brief / approved / declined
+ *   line        how many orders sit at each of the eight stages (0 when none)
  *   needsYou    open (undismissed) alerts, except the push-only kinds (PUSH_ONLY): highest priority first, then newest. number is null for an alert with no order
  *   keys        key dates within 5 days of expiring, or past (daysLeft is negative once past), soonest first
  * Reads only. Logs nothing.
@@ -55,7 +57,7 @@ export function makeHandler(deps: Deps) {
     return json({
       briefsOwed: owed.length,
       nextDue: first ? { orderId: first.o.id, number: first.o.number, firstName: first.o.first_name ?? '', dueAt: new Date(first.due).toISOString() } : null,
-      line: { submitted: counts.submitted ?? 0, brief: counts.brief ?? 0, approved: counts.approved ?? 0, declined: counts.declined ?? 0 },
+      line: Object.fromEntries(STAGES.map((st) => [st, counts[st] ?? 0])),
       needsYou,
       keys,
     }, 200, origin);

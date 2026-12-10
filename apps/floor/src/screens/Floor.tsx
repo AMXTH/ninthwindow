@@ -2,7 +2,11 @@ import { useId, useState } from 'react';
 import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, type FloorView, type OrderRow, type OwnerSettings } from '../api.ts';
-import { Chevron, failWords, GearIcon, hoursUntil, Loading, longDay, titleWords, useOwner } from './parts.tsx';
+import { Chevron, failWords, GearIcon, hoursUntil, Loading, longDay, StagePill, titleWords, useOwner } from './parts.tsx';
+import { STAGES, STAGE_WORDS } from './stages.ts';
+
+/** On the line always lists these, even at 0; the other stages only when an order sits there. */
+const ALWAYS_SHOWN = ['submitted', 'brief', 'approved'];
 
 /** Segments in the briefs-owed meter, and how close a due brief turns its segment amber. */
 const SEGMENTS = 8;
@@ -102,12 +106,16 @@ export function Floor() {
 
           <Card className="fl-line">
             <h2>On the line</h2>
-            <dl className="fl-line__counts">
-              <div><dt>New</dt><dd>{v.line.submitted}</dd></div>
-              <div><dt>Brief</dt><dd>{v.line.brief}</dd></div>
-              <div><dt>Approved</dt><dd>{v.line.approved}</dd></div>
-            </dl>
-            <p className="nw-sm fl-line__fine">Declined {v.line.declined}</p>
+            <ul className="fl-line__counts" aria-label="Orders by stage">
+              {STAGES.filter((st) => v.line[st] > 0 || ALWAYS_SHOWN.includes(st)).map((st) => (
+                <li key={st}>
+                  <a href={`#orders-${st}`} aria-label={`${STAGE_WORDS[st]}: ${v.line[st]}`}>
+                    <b>{v.line[st]}</b>
+                    <StagePill stage={st} />
+                  </a>
+                </li>
+              ))}
+            </ul>
           </Card>
 
           <div className="fl-head"><h2>Needs you</h2><a href="#orders" className="fl-link">All orders</a></div>

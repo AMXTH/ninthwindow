@@ -8,7 +8,7 @@ const inH = (h: number) => new Date(Date.now() + h * 3_600_000 - 60_000).toISOSt
 const floorView = () => ({
   briefsOwed: 3,
   nextDue: { orderId: ORDER_A, number: 12, firstName: 'Maria', dueAt: inH(19) },
-  line: { submitted: 3, brief: 2, approved: 1, declined: 4 },
+  line: { submitted: 3, brief: 2, approved: 1, building: 0, testing: 2, delivered: 0, complete: 0, declined: 4 },
   needsYou: [
     { id: 7, kind: 'refund_needed', orderId: ORDER_B, number: 9, title: 'Refund needed · #9 · starter', createdAt: new Date().toISOString(), priority: 2 },
     { id: 8, kind: 'new_order', orderId: ORDER_A, number: 12, title: 'New order #12 · two_weeks', createdAt: new Date().toISOString(), priority: 0 },
@@ -42,11 +42,16 @@ test('the Floor shows briefs owed, the line and what needs the owner; Done dismi
   await expect(page.getByRole('img', { name: '3 briefs owed, 1 due within 12 hours' })).toBeVisible();
   await expect(page.getByText('Next due: Maria · #12 in 19 h')).toBeVisible();
   const line = page.locator('.fl-line');
-  await expect(line.getByText('New')).toBeVisible();
-  await expect(line).toContainText('New3');
-  await expect(line).toContainText('Brief2');
-  await expect(line).toContainText('Approved1');
-  await expect(line.getByText('Declined 4')).toBeVisible();
+  // every stage with orders (and New, Brief, Approved always) is a link to its filtered list
+  const stageLinks = line.getByRole('link');
+  await expect(stageLinks).toHaveCount(5);
+  for (const [stage, word, n] of [['submitted', 'New', 3], ['brief', 'Brief', 2], ['approved', 'Approved', 1], ['testing', 'Testing', 2], ['declined', 'Declined', 4]] as const) {
+    const link = line.locator(`a[href="#orders-${stage}"]`);
+    await expect(link).toHaveAttribute('href', `#orders-${stage}`);
+    await expect(link).toContainText(word);
+    await expect(link).toContainText(String(n));
+  }
+  await expect(line.locator('a[href="#orders-building"]')).toHaveCount(0);
 
   const needs = page.getByRole('list', { name: 'Needs you' });
   await expect(needs.getByRole('listitem')).toHaveCount(3);
@@ -96,7 +101,9 @@ test('the Orders list filters by stage', async ({ page }) => {
   const list = page.getByRole('list', { name: 'Orders' });
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(list.getByRole('listitem').nth(0)).toContainText('#12 · Maria');
-  await expect(list.getByRole('listitem').nth(0)).toContainText('2 weeks · New · held');
+  await expect(list.getByRole('listitem').nth(0)).toContainText('2 weeks');
+  await expect(list.getByRole('listitem').nth(0).locator('.fl-stage')).toHaveText('New');
+  await expect(list.getByRole('listitem').nth(0)).toContainText('held');
   await expect(list.getByRole('listitem').nth(0)).toContainText('Brief due in 19 h');
   await expect(list.getByRole('listitem').nth(1)).toContainText('Hold ends');
   expect(fns.filter((c) => c.path === 'owner-order').at(-1)?.body).toEqual({ list: true });

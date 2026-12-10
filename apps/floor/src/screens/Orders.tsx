@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import type { OrderRow } from '../api.ts';
-import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, shortDate, STAGE_WORDS, useOwner } from './parts.tsx';
+import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, shortDate, StagePill, useOwner } from './parts.tsx';
 
 const FILTERS = [
   { label: 'All', stage: undefined },
@@ -46,9 +46,10 @@ export function Orders() {
                 <span className="nw-grow fl-need__text">
                   <b>#{o.number} · {o.firstName || 'Client'}</b>
                   <span className="nw-sm">
-                    {PLAN_NAME[o.plan as PlanId] ?? o.plan} · {STAGE_WORDS[o.stage] ?? o.stage}
+                    {PLAN_NAME[o.plan as PlanId] ?? o.plan}
                     {o.paymentState ? ` · ${PAYMENT_WORDS[o.paymentState] ?? o.paymentState}` : ''}
                   </span>
+                  <StagePill stage={o.stage} />
                   {due && <span className="fl-due">{due}</span>}
                 </span>
                 <Chevron />

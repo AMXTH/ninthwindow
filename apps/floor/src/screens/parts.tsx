@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { ownerFetch, OwnerError } from '../api.ts';
 import type { Route } from '../router.ts';
+import { STAGE_STYLE, STAGE_WORDS } from './stages.ts';
+
+export { STAGE_WORDS };
 
 /** '$15', '$84.50' (amounts always come from the order). */
 export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
@@ -104,11 +107,7 @@ export function BottomBar({ route }: { route: Route }) {
 /** An alert title with its plan id as the plan's name ("New order #12 · two_weeks" -> "New order #12 · 2 weeks"). */
 export const titleWords = (title: string) => title.replace(/\b(starter|two_weeks|thirty_days)\b/, (p) => PLAN_NAME[p as PlanId]);
 
-/** Stage and payment state in plain words. */
-export const STAGE_WORDS: Record<string, string> = {
-  submitted: 'New', brief: 'Brief', approved: 'Approved', building: 'Building', testing: 'Testing', delivered: 'Delivered',
-  complete: 'Complete', declined: 'Declined',
-};
+/** Payment state in plain words. */
 export const PAYMENT_WORDS: Record<string, string> = {
   fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
   captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
@@ -142,4 +141,15 @@ export function buildEndWords(status: string, summary: string | null): string {
   const job = /^failed in job: (\w+)$/.exec(s.trim());
   if (job && JOB_WORDS[job[1]!]) return JOB_WORDS[job[1]!]!;
   return summary ?? (status === 'stopped' ? BUILD_WORDS.stopped! : 'no reason was given');
+}
+
+/** A stage as a coloured pill: dot and word, always together. */
+export function StagePill({ stage }: { stage: string }) {
+  const st = (STAGE_STYLE as Record<string, { dot: string; pill: string; ink: string } | undefined>)[stage];
+  return (
+    <span className="fl-stage" style={st ? { background: st.pill, color: st.ink } : undefined}>
+      <span className="fl-stage__dot" style={st ? { background: st.dot } : undefined} aria-hidden="true" />
+      {STAGE_WORDS[stage] ?? stage}
+    </span>
+  );
 }
