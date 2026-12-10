@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { createFakeDb } from './db.ts';
+import { createFakeDb, type RoundRow } from './db.ts';
 import { seedOrder } from './orderTestKit.ts';
 
 async function setup(over = {}) {
@@ -77,4 +77,137 @@ Deno.test('failStaleBuilds, autoBuildCandidates, setBuildPlan', async () => {
   assertEquals([b.status, b.summary, o.stage], ['failed', 'no_report', 'approved']);
   o.stage = 'shipped';
   assertEquals(await db.setBuildPlan(o.id, 'x'), false);
+});
+
+// 0023: the order path past Approved (fake mirrors the SQL; the pgTAP test is the source of truth)
+const H = 3_600_000;
+function addRound(db: ReturnType<typeof createFakeDb>, orderId: string, number: number, status: RoundRow['status'] = 'queued') {
+  const r: RoundRow = {
+    id: db.rounds.length + 1, order_id: orderId, number, status, sent_at: '2026-12-09T09:00:00.000Z', due_at: '2026-12-10T09:00:00.000Z',
+    delivered_at: null, counted: true, raw_words: null,
+  };
+  db.rounds.push(r);
+  return r;
+}
+const OK = { ok: true, previewUrl: 'https://nw-abcdefghij.pages.dev', commit: 'c', summary: 's' };
+const FAIL = { ok: false, previewUrl: null, commit: null, summary: 'boom' };
+
+Deno.test('deliver first: delivered, app_url and the plan rules for each plan', async () => {
+  for (const [plan, hours, max, perDay] of [['starter', 72, 3, null], ['two_weeks', 336, 14, null], ['thirty_days', 720, null, 3]] as const) {
+    const { db, o } = await setup({ plan, stage: 'testing', app_slug: 'nw-abcdefghij' });
+    const d = await db.startBuild(o.id, 'deliver', 'owner', null);
+    assertEquals((await db.getBuild(d.buildId!))!.purpose, 'first');
+    assertEquals(o.stage, 'testing');
+    assertEquals(await db.finishBuild(d.buildId!, OK), 'delivered');
+    assertEquals([o.stage, o.app_url, o.delivered_at], ['delivered', 'https://nw-abcdefghij.pages.dev', '2026-12-09T10:00:00.000Z']);
+    assertEquals([o.rounds_max, o.rounds_per_day, o.plan_ends_at], [max, perDay, new Date(Date.parse('2026-12-09T10:00:00Z') + hours * H).toISOString()]);
+    assertEquals((await db.startBuild(o.id, 'deliver', 'owner', null)).outcome, 'nothing_to_deliver');
+    assertEquals((await db.startBuild(o.id, 'build', 'owner', null)).outcome, 'wrong_stage');
+    assertEquals((await db.startBuild(o.id, 'sketch', 'owner', null)).outcome, 'wrong_stage');
+  }
+});
+
+Deno.test('rounds: a round sent during a build waits; the clock stays paused until all are delivered (Review Focus 3)', async () => {
+  let t = new Date('2026-12-09T10:00:00Z');
+  const db = createFakeDb(() => t);
+  const o = await seedOrder(db, { stage: 'delivered', app_slug: 'nw-abcdefghij', plan_ends_at: '2026-12-11T10:00:00.000Z', paused_at: '2026-12-09T00:00:00.000Z' });
+  assertEquals((await db.startBuild(o.id, 'round', 'owner', null)).outcome, 'no_rounds');
+  const r1 = addRound(db, o.id, 1), r2 = addRound(db, o.id, 2);
+  const b1 = await db.startBuild(o.id, 'round', 'auto', null);
+  assertEquals([r1.status, r2.status, o.stage], ['building', 'building', 'delivered']);
+  assertEquals((await db.getBuild(b1.buildId!))!.round_ids, [r1.id, r2.id]);
+  const r3 = addRound(db, o.id, 3);
+  assertEquals((await db.startBuild(o.id, 'deliver', 'owner', null)).outcome, 'busy');
+  assertEquals(await db.finishBuild(b1.buildId!, OK), 'round_testing');
+  assertEquals([r1.status, r2.status, r3.status], ['testing', 'testing', 'queued']);
+  const d1 = await db.startBuild(o.id, 'deliver', 'owner', null);
+  assertEquals((await db.getBuild(d1.buildId!))!.purpose, 'rounds');
+  assertEquals(await db.finishBuild(d1.buildId!, OK), 'round_delivered');
+  assertEquals([r1.status, r2.status, r3.status, o.paused_at], ['delivered', 'delivered', 'queued', '2026-12-09T00:00:00.000Z']);
+  assertEquals((await db.startBuild(o.id, 'handover', 'owner', null)).outcome, 'rounds_open');
+  const b2 = await db.startBuild(o.id, 'round', 'auto', null);
+  assertEquals((await db.getBuild(b2.buildId!))!.round_ids, [r3.id]);
+  assertEquals(await db.finishBuild(b2.buildId!, FAIL), 'reverted');
+  assertEquals([r3.status, o.stage], ['queued', 'delivered']);
+  const b3 = await db.startBuild(o.id, 'round', 'auto', null);
+  assertEquals(await db.stopBuild(o.id), { outcome: 'stopped', runId: null });
+  assertEquals((await db.getBuild(b3.buildId!))!.status, 'stopped');
+  assertEquals(r3.status, 'queued');
+  await db.finishBuild((await db.startBuild(o.id, 'round', 'auto', null)).buildId!, OK);
+  t = new Date('2026-12-09T12:00:00Z');
+  await db.finishBuild((await db.startBuild(o.id, 'deliver', 'owner', null)).buildId!, OK);
+  // paused 12 hours (00:00 -> 12:00): the plan ends 12 hours later and the clock runs again
+  assertEquals([o.paused_at, o.plan_ends_at], [null, '2026-12-11T22:00:00.000Z']);
+  assertEquals((await db.listRounds(o.id)).map((r) => r.number), [1, 2, 3]);
+});
+
+Deno.test('a round in testing can be sent back', async () => {
+  const { db, o } = await setup({ stage: 'delivered', app_slug: 'nw-abcdefghij' });
+  const r1 = addRound(db, o.id, 1, 'testing');
+  const b = await db.startBuild(o.id, 'round', 'owner', 'bigger');
+  assertEquals([r1.status, (await db.getBuild(b.buildId!))!.note], ['building', 'bigger']);
+});
+
+Deno.test('closeJob, handover candidates, ready, reminders, auto-send, final deliver', async () => {
+  let t = new Date('2026-12-09T10:00:00Z');
+  const db = createFakeDb(() => t);
+  const o = await seedOrder(db, { stage: 'delivered', app_slug: 'nw-abcdefghij', plan_ends_at: '2026-12-12T10:00:00.000Z' });
+  assertEquals(await db.closeJob(crypto.randomUUID(), 'owner'), 'wrong_stage');
+  assertEquals(await db.handoverCandidates(), []);
+  const r1 = addRound(db, o.id, 1);
+  assertEquals(await db.closeJob(o.id, 'client'), 'closing');
+  assertEquals(await db.closeJob(o.id, 'owner'), 'already');
+  assert(db.orderEvents.some((e) => e.kind === 'job_closing' && e.detail.by === 'client'));
+  assertEquals(await db.handoverCandidates(), []); // a round is still queued
+  assertEquals((await db.startBuild(o.id, 'round', 'auto', null)).outcome, 'started'); // rounds sent before closing still build
+  r1.status = 'delivered';
+  db.builds.at(-1)!.status = 'ok';
+  assertEquals(await db.handoverCandidates(), [{ orderId: o.id, number: o.number, plan: o.plan }]);
+  const h = await db.startBuild(o.id, 'handover', 'auto', null);
+  assertEquals(await db.handoverCandidates(), []);
+  assertEquals(await db.finishBuild(h.buildId!, { ...OK, previewUrl: 'https://handover.nw-abcdefghij.pages.dev' }), 'handover_ready');
+  assertEquals([o.stage, o.handover_ready_at, o.handover_zip_path], ['delivered', t.toISOString(), `nw-abcdefghij/handover-b${h.buildId}.zip`]);
+  assertEquals((await db.startBuild(o.id, 'round', 'owner', null)).outcome, 'wrong_stage');
+  assertEquals(await db.handoverRemindDue(), []);
+  t = new Date('2026-12-09T15:00:00Z');
+  assertEquals((await db.handoverRemindDue()).length, 1);
+  assertEquals(await db.handoverSendDue(), []);
+  t = new Date('2026-12-09T16:00:00Z');
+  assertEquals((await db.handoverSendDue()).map((x) => x.orderId), [o.id]);
+  const f = await db.startBuild(o.id, 'deliver', 'auto', null);
+  assertEquals((await db.getBuild(f.buildId!))!.purpose, 'final');
+  assertEquals(await db.handoverSendDue(), []);
+  assertEquals(await db.finishBuild(f.buildId!, OK), 'complete');
+  assertEquals([o.stage, o.handover_sent_at, o.hosted_until], ['complete', t.toISOString(), '2027-01-08T16:00:00.000Z']);
+});
+
+Deno.test('a failed handover keeps closing and is left to the owner; plan end makes a candidate', async () => {
+  let t = new Date('2026-12-09T10:00:00Z');
+  const db = createFakeDb(() => t);
+  const o = await seedOrder(db, { stage: 'delivered', app_slug: 'nw-abcdefghij', plan_ends_at: '2026-12-09T12:00:00.000Z' });
+  assertEquals(await db.handoverCandidates(), []);
+  t = new Date('2026-12-09T12:00:00Z');
+  assertEquals((await db.handoverCandidates()).length, 1);
+  const h = await db.startBuild(o.id, 'handover', 'auto', null);
+  assertEquals(o.closing_at, t.toISOString());
+  assertEquals(await db.finishBuild(h.buildId!, FAIL), 'reverted');
+  assertEquals([o.stage, o.handover_ready_at ?? null], ['delivered', null]);
+  assertEquals(await db.handoverCandidates(), []);
+});
+
+Deno.test('stage guard: a report after the order was cancelled changes nothing (Review Focus 4)', async () => {
+  const { db, o } = await setup();
+  const b = await db.startBuild(o.id, 'build', 'owner', null);
+  o.stage = 'declined';
+  assertEquals(await db.finishBuild(b.buildId!, OK), 'already');
+  const row = (await db.getBuild(b.buildId!))!;
+  assertEquals([row.status, row.summary, o.stage, o.preview_url ?? null], ['failed', 'stage_changed', 'declined', null]);
+  assert(!db.orderEvents.some((e) => e.kind === 'build_ok' || e.kind === 'build_failed'));
+});
+
+Deno.test('setBuildPlan: blank or null clears the plan', async () => {
+  const { db, o } = await setup();
+  assertEquals(await db.setBuildPlan(o.id, '  '), true);
+  assertEquals(o.build_plan, null);
+  assertEquals(await db.setBuildPlan(o.id, null), true);
 });

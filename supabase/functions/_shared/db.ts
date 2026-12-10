@@ -68,15 +68,50 @@ export interface OrderRow {
   preview_url?: string | null;
   app_url?: string | null;
   build_due_at?: string | null; // ISO
+  /** The order path (0023): first delivery, the plan's end (moved later by paused time) and round limits, the clock's
+   * pause, closing and the checked handover, and the end of hosting. */
+  delivered_at?: string | null; // ISO
+  plan_ends_at?: string | null; // ISO
+  rounds_max?: number | null;
+  rounds_per_day?: number | null;
+  paused_at?: string | null; // ISO
+  closing_at?: string | null; // ISO
+  handover_ready_at?: string | null; // ISO
+  handover_sent_at?: string | null; // ISO
+  handover_zip_path?: string | null;
+  hosted_until?: string | null; // ISO
 }
 
 export type BuildStatus = 'starting' | 'running' | 'ok' | 'failed' | 'stopped';
+export type BuildKind = 'sketch' | 'build' | 'round' | 'handover' | 'deliver';
+/** What a deliver build is for (0023): the first delivery, rounds in testing, or the final (handover) version. */
+export type DeliverPurpose = 'first' | 'rounds' | 'handover' | 'final';
 export interface BuildRow {
-  id: number; order_id: string; kind: 'sketch' | 'build' | 'round' | 'handover'; from_stage: string; started_by: 'owner' | 'auto';
+  id: number; order_id: string; kind: BuildKind; from_stage: string; started_by: 'owner' | 'auto';
   status: BuildStatus; run_id: number | null; note: string | null; preview_url: string | null; commit_sha: string | null;
   summary: string | null; started_at: string; finished_at: string | null;
+  /** The rounds a round or deliver build covers (0023), oldest first. */
+  round_ids: number[];
+  purpose: DeliverPurpose | null;
 }
-export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy';
+export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver';
+export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already';
+export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
+/** One round of changes a client sent (0023). raw_words is for the owner only, never the robot. */
+export interface RoundRow {
+  id: number; order_id: string; number: number; status: RoundStatus; sent_at: string; due_at: string | null;
+  delivered_at: string | null; counted: boolean; raw_words: string | null;
+}
+/** An order the hourly job acts on (handover candidates, reminders, auto-sends). */
+export interface OrderDue { orderId: string; number: number; plan: string | null }
+/** The handover zip's path in the private `handovers` bucket, as finish_build (0023) records it. */
+export const handoverZipPath = (slug: string, buildId: number) => `${slug}/handover-b${buildId}.zip`;
+/** The plan rules (0023 finish_build): plan length and round limits from the first delivery. Unknown plans get Starter's. */
+export const PLAN_RULES: Record<string, { hours: number; roundsMax: number | null; roundsPerDay: number | null }> = {
+  starter: { hours: 72, roundsMax: 3, roundsPerDay: null },
+  two_weeks: { hours: 14 * 24, roundsMax: 14, roundsPerDay: null },
+  thirty_days: { hours: 30 * 24, roundsMax: null, roundsPerDay: 3 },
+};
 
 /** One version of an order's brief (0016). markdown is null for an uploaded PDF. */
 export interface BriefRow { id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string }
@@ -304,12 +339,14 @@ export interface Db {
   markSmsOptedOut(orderId: string): Promise<boolean>;
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
-  /** SQL start_build (0021): stage -> building and a build row; busy while the order has an open build. */
-  startBuild(orderId: string, kind: 'build', by: 'owner' | 'auto', note: string | null): Promise<{ outcome: StartOutcome; buildId: number | null }>;
+  /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
+   * (R3). busy while the order has an open build. */
+  startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null): Promise<{ outcome: StartOutcome; buildId: number | null }>;
   /** SQL build_run_started: starting -> running with the GitHub run id. False for any other status. */
   buildRunStarted(buildId: number, runId: number): Promise<boolean>;
-  /** SQL finish_build: 'testing' (ok), 'reverted' (failed), or 'already' when the build was not open. */
-  finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }): Promise<'testing' | 'reverted' | 'already'>;
+  /** SQL finish_build (0023): the effect per kind (see FinishOutcome), 'reverted' on failure, or 'already' when the build
+   * was not open or the order left the build's stage (the build is then failed with 'stage_changed'). */
+  finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }): Promise<FinishOutcome>;
   /** SQL stop_build: the owner's Stop. The run id (if any) is for cancelling the GitHub run. */
   stopBuild(orderId: string): Promise<{ outcome: 'stopped' | 'none'; runId: number | null }>;
   getBuild(buildId: number): Promise<BuildRow | null>;
@@ -320,8 +357,18 @@ export interface Db {
   failStaleBuilds(hours: number): Promise<{ orderId: string; buildId: number; number: number; plan: string | null }[]>;
   /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet. */
   autoBuildCandidates(): Promise<{ orderId: string; number: number; plan: string | null; hasPlan: boolean }[]>;
-  /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. */
-  setBuildPlan(orderId: string, text: string): Promise<boolean>;
+  /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. Null or blank clears it. */
+  setBuildPlan(orderId: string, text: string | null): Promise<boolean>;
+  /** SQL close_job (0023): Close job / I'm happy. 'closing', 'already', or 'wrong_stage' (not delivered). */
+  closeJob(orderId: string, by: string): Promise<'closing' | 'wrong_stage' | 'already'>;
+  /** SQL handover_candidates: delivered orders closing or past their plan's end, nothing open, no handover yet. */
+  handoverCandidates(): Promise<OrderDue[]>;
+  /** SQL handover_send_due: handovers ready settings.handover_auto_hours ago, not sent, no open build. */
+  handoverSendDue(): Promise<OrderDue[]>;
+  /** SQL handover_remind_due: as handoverSendDue, one hour earlier. */
+  handoverRemindDue(): Promise<OrderDue[]>;
+  /** The order's rounds, oldest first. */
+  listRounds(orderId: string): Promise<RoundRow[]>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
   getAutoBuildHours(): Promise<number | null>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -368,14 +415,20 @@ export interface OwnerSettings {
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
   + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes,'
-  + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at';
+  + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
+  + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until';
 
-const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at';
+const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
+const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
   return r.data;
 }
+
+const dueRows = (data: unknown): OrderDue[] =>
+  ((data as { order_id: string; number: number; plan: string | null }[] | null) ?? [])
+    .map((r) => ({ orderId: r.order_id, number: r.number, plan: r.plan }));
 
 export interface Deps {
   db: Db;
@@ -740,7 +793,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async finishBuild(buildId, r) {
       return must(await sb.rpc('finish_build', {
         p_build: buildId, p_ok: r.ok, p_preview: r.previewUrl, p_commit: r.commit, p_summary: r.summary,
-      })) as 'testing' | 'reverted' | 'already';
+      })) as FinishOutcome;
     },
     async stopBuild(orderId) {
       const rows = (must(await sb.rpc('stop_build', { p_order: orderId })) as { outcome: 'stopped' | 'none'; run_id: number | null }[] | null) ?? [];
@@ -774,6 +827,21 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async setBuildPlan(orderId, text) {
       return must(await sb.rpc('set_build_plan', { p_order: orderId, p_text: text })) === true;
     },
+    async closeJob(orderId, by) {
+      return must(await sb.rpc('close_job', { p_order: orderId, p_by: by })) as 'closing' | 'wrong_stage' | 'already';
+    },
+    async handoverCandidates() {
+      return dueRows(must(await sb.rpc('handover_candidates')));
+    },
+    async handoverSendDue() {
+      return dueRows(must(await sb.rpc('handover_send_due')));
+    },
+    async handoverRemindDue() {
+      return dueRows(must(await sb.rpc('handover_remind_due')));
+    },
+    async listRounds(orderId) {
+      return (must(await sb.from('rounds').select(ROUND_COLS).eq('order_id', orderId).order('number')) as RoundRow[] | null) ?? [];
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -795,7 +863,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   orders: OrderRow[];
   orderEvents: FakeOrderEvent[];
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
-  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null };
+  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number };
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
   ownerSettings: OwnerSettings;
@@ -806,6 +874,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   objectTimes: Map<string, string>;
   briefObjectTimes: Map<string, string>;
   builds: BuildRow[];
+  rounds: RoundRow[];
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -813,8 +882,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const orders: OrderRow[] = [];
   const orderEvents: FakeOrderEvent[] = [];
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
-  const settings = { prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 6 as number | null };
+  const settings = {
+    prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 6 as number | null,
+    handover_auto_hours: 6,
+  };
   const builds: BuildRow[] = [];
+  const rounds: RoundRow[] = [];
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: OwnerSettings = {
@@ -841,26 +914,98 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (!orders.some((o) => o.app_slug === v)) return v;
     }
   };
-  const finish = (buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }) => {
+  const HOUR = 3_600_000;
+  const OPEN_ROUND: RoundStatus[] = ['queued', 'building', 'testing'];
+  const roundsOf = (orderId: string) => rounds.filter((r) => r.order_id === orderId).sort((a, b) => a.number - b.number);
+  const hasOpenRound = (orderId: string) => rounds.some((r) => r.order_id === orderId && OPEN_ROUND.includes(r.status));
+  /** SQL plan_clock (0023). */
+  const planClock = (o: OrderRow) => {
+    if (hasOpenRound(o.id)) {
+      o.paused_at ??= now().toISOString();
+    } else if (o.paused_at) {
+      if (o.plan_ends_at) {
+        o.plan_ends_at = new Date(new Date(o.plan_ends_at).getTime() + now().getTime() - new Date(o.paused_at).getTime()).toISOString();
+      }
+      o.paused_at = null;
+    }
+  };
+  const setRounds = (ids: number[], from: RoundStatus, to: RoundStatus, deliveredAt = false) => {
+    for (const r of rounds) {
+      if (!ids.includes(r.id) || r.status !== from) continue;
+      r.status = to;
+      if (deliveredAt) r.delivered_at = now().toISOString();
+    }
+  };
+  const finish = (buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }): FinishOutcome => {
     const b = builds.find((x) => x.id === buildId);
-    if (!b || (b.status !== 'starting' && b.status !== 'running')) return 'already' as const;
+    if (!b || (b.status !== 'starting' && b.status !== 'running')) return 'already';
     const o = orders.find((x) => x.id === b.order_id)!;
     b.finished_at = now().toISOString();
     b.commit_sha = r.commit;
+    const need = b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered';
+    if (o.stage !== need) {
+      b.status = 'failed';
+      b.summary = 'stage_changed';
+      ev(o.id, 'build_dropped', { build: buildId, kind: b.kind, reason: 'stage_changed', stage: o.stage });
+      return 'already';
+    }
     b.summary = r.summary;
-    if (r.ok) {
-      b.status = 'ok';
-      b.preview_url = r.previewUrl;
+    if (!r.ok) {
+      b.status = 'failed';
+      if (b.kind === 'build') o.stage = b.from_stage;
+      if (b.kind === 'round') {
+        setRounds(b.round_ids, 'building', 'queued');
+        planClock(o);
+      }
+      ev(o.id, 'build_failed', { build: buildId, kind: b.kind, summary: r.summary });
+      return 'reverted';
+    }
+    b.status = 'ok';
+    b.preview_url = r.previewUrl;
+    ev(o.id, 'build_ok', { build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit });
+    const t = now();
+    if (b.kind === 'build') {
       o.stage = 'testing';
       o.preview_url = r.previewUrl;
-      ev(o.id, 'build_ok', { build: buildId, preview_url: r.previewUrl, commit: r.commit });
-      return 'testing' as const;
+      return 'testing';
     }
-    b.status = 'failed';
-    o.stage = b.from_stage;
-    ev(o.id, 'build_failed', { build: buildId, summary: r.summary });
-    return 'reverted' as const;
+    if (b.kind === 'round') {
+      setRounds(b.round_ids, 'building', 'testing');
+      o.preview_url = r.previewUrl;
+      planClock(o);
+      return 'round_testing';
+    }
+    if (b.kind === 'handover') {
+      o.handover_ready_at = t.toISOString();
+      o.handover_zip_path = handoverZipPath(o.app_slug!, buildId);
+      return 'handover_ready';
+    }
+    if (b.purpose === 'first') {
+      const rule = PLAN_RULES[o.plan ?? ''] ?? PLAN_RULES.starter;
+      o.stage = 'delivered';
+      o.delivered_at ??= t.toISOString();
+      o.app_url = `https://${o.app_slug}.pages.dev`;
+      o.plan_ends_at = new Date(t.getTime() + rule.hours * HOUR).toISOString();
+      o.rounds_max = rule.roundsMax;
+      o.rounds_per_day = rule.roundsPerDay;
+      return 'delivered';
+    }
+    if (b.purpose === 'rounds') {
+      setRounds(b.round_ids, 'testing', 'delivered', true);
+      planClock(o);
+      return 'round_delivered';
+    }
+    // purpose 'final': Send to client
+    o.stage = 'complete';
+    o.handover_sent_at = t.toISOString();
+    o.hosted_until = new Date(t.getTime() + 30 * 24 * HOUR).toISOString();
+    ev(o.id, 'handover_sent', { build: buildId });
+    return 'complete';
   };
+  const dueList = (pred: (o: OrderRow) => boolean, key: (o: OrderRow) => string): OrderDue[] =>
+    orders.filter(pred).sort((a, b) => key(a).localeCompare(key(b))).map((o) => ({ orderId: o.id, number: o.number, plan: o.plan }));
+  const handoverDue = (o: OrderRow, hours: number) => o.stage === 'delivered' && !!o.handover_ready_at && !o.handover_sent_at
+    && new Date(o.handover_ready_at).getTime() + hours * HOUR <= now().getTime() && !isOpen(o.id);
   const DAY = 86_400_000;
   const GRACE = 4 * DAY; // 0010
   const deletable = (d: DraftRow) => new Date(d.expires_at).getTime() < now().getTime() - GRACE && !orders.some((o) => o.draft_id === d.id);
@@ -869,7 +1014,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1369,18 +1514,46 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     startBuild(orderId, kind, by, note) {
       const o = orders.find((x) => x.id === orderId);
-      if (!o) return Promise.resolve({ outcome: 'not_found', buildId: null });
-      if (isOpen(orderId)) return Promise.resolve({ outcome: 'busy', buildId: null });
-      if (!['approved', 'testing'].includes(o.stage)) return Promise.resolve({ outcome: 'wrong_stage', buildId: null });
-      if ((o.build_plan ?? '').trim() === '') return Promise.resolve({ outcome: 'no_plan', buildId: null });
+      const no = (outcome: StartOutcome) => Promise.resolve({ outcome, buildId: null });
+      if (!o) return no('not_found');
+      if (isOpen(orderId)) return no('busy');
+      let roundIds: number[] = [];
+      let purpose: DeliverPurpose | null = null;
+      if (kind === 'build') {
+        if (!['approved', 'testing'].includes(o.stage)) return no('wrong_stage');
+        if ((o.build_plan ?? '').trim() === '') return no('no_plan');
+      } else if (kind === 'round') {
+        if (o.stage !== 'delivered' || o.handover_ready_at) return no('wrong_stage');
+        roundIds = roundsOf(orderId).filter((r) => r.status === 'queued' || r.status === 'testing').map((r) => r.id);
+        if (roundIds.length === 0) return no('no_rounds');
+      } else if (kind === 'deliver') {
+        if (o.stage === 'testing') purpose = 'first';
+        else if (o.stage === 'delivered') {
+          roundIds = roundsOf(orderId).filter((r) => r.status === 'testing').map((r) => r.id);
+          if (roundIds.length > 0) purpose = 'rounds';
+          else if (o.handover_ready_at && !o.handover_sent_at) purpose = 'final';
+          else return no('nothing_to_deliver');
+        } else return no('wrong_stage');
+      } else if (kind === 'handover') {
+        if (o.stage !== 'delivered') return no('wrong_stage');
+        if (hasOpenRound(orderId)) return no('rounds_open');
+      } else return no('wrong_stage');
       const row: BuildRow = {
         id: builds.length + 1, order_id: orderId, kind, from_stage: o.stage, started_by: by, status: 'starting', run_id: null, note,
-        preview_url: null, commit_sha: null, summary: null, started_at: now().toISOString(), finished_at: null,
+        preview_url: null, commit_sha: null, summary: null, started_at: now().toISOString(), finished_at: null, round_ids: roundIds, purpose,
       };
       builds.push(row);
-      o.stage = 'building';
-      o.app_slug ??= newSlug();
-      ev(orderId, 'build_started', { build: row.id, kind, by });
+      if (kind === 'build') {
+        o.stage = 'building';
+        o.app_slug ??= newSlug();
+      } else if (kind === 'round') {
+        setRounds(roundIds, 'queued', 'building');
+        setRounds(roundIds, 'testing', 'building');
+        planClock(o);
+      } else if (kind === 'handover') {
+        o.closing_at ??= now().toISOString();
+      }
+      ev(orderId, 'build_started', { build: row.id, kind, by, purpose, rounds: roundIds });
       return Promise.resolve({ outcome: 'started', buildId: row.id });
     },
     buildRunStarted(buildId, runId) {
@@ -1397,8 +1570,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       b.status = 'stopped';
       b.finished_at = now().toISOString();
       const o = orders.find((x) => x.id === orderId);
-      if (o) o.stage = b.from_stage;
-      ev(orderId, 'build_stopped', { build: b.id });
+      if (o && b.kind === 'build' && o.stage === 'building') o.stage = b.from_stage;
+      if (o && b.kind === 'round') {
+        setRounds(b.round_ids, 'building', 'queued');
+        planClock(o);
+      }
+      ev(orderId, 'build_stopped', { build: b.id, kind: b.kind });
       return Promise.resolve({ outcome: 'stopped', runId: b.run_id });
     },
     getBuild: (id) => Promise.resolve(builds.find((x) => x.id === id) ?? null),
@@ -1428,10 +1605,27 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     setBuildPlan(orderId, text) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || !['submitted', 'brief', 'approved', 'testing'].includes(o.stage)) return Promise.resolve(false);
-      o.build_plan = text;
-      ev(orderId, 'build_plan_saved', { length: text.length });
+      const v = (text ?? '').trim() === '' ? null : text;
+      o.build_plan = v;
+      ev(orderId, 'build_plan_saved', { length: v?.length ?? 0 });
       return Promise.resolve(true);
     },
+    closeJob(orderId, by) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'delivered') return Promise.resolve('wrong_stage');
+      if (o.closing_at) return Promise.resolve('already');
+      o.closing_at = now().toISOString();
+      ev(orderId, 'job_closing', { by });
+      return Promise.resolve('closing');
+    },
+    handoverCandidates: () => Promise.resolve(dueList((o) => o.stage === 'delivered'
+      && (!!o.closing_at || (!!o.plan_ends_at && new Date(o.plan_ends_at) <= now() && !o.paused_at))
+      && !o.handover_ready_at && !isOpen(o.id) && !hasOpenRound(o.id)
+      && !builds.some((b) => b.order_id === o.id && b.kind === 'handover' && (b.status === 'failed' || b.status === 'stopped')),
+    (o) => o.closing_at ?? o.plan_ends_at ?? '')),
+    handoverSendDue: () => Promise.resolve(dueList((o) => handoverDue(o, settings.handover_auto_hours), (o) => o.handover_ready_at ?? '')),
+    handoverRemindDue: () => Promise.resolve(dueList((o) => handoverDue(o, settings.handover_auto_hours - 1), (o) => o.handover_ready_at ?? '')),
+    listRounds: (orderId) => Promise.resolve(roundsOf(orderId)),
     ping: () => Promise.resolve(),
   };
 }
