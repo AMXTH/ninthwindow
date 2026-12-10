@@ -32,7 +32,7 @@ export function makeHandler(deps: Deps) {
     if (b.action === 'start') {
       if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return bad();
       const note = typeof b.note === 'string' && b.note.trim() !== '' ? b.note.trim() : null;
-      const { outcome, buildId } = await startAndDispatch(deps, orderId, 'owner', note, () =>
+      const { outcome, buildId } = await startAndDispatch(deps, orderId, 'build', 'owner', note, () =>
         deps.db.dismissAlerts(orderId, RESOLVED_BY.build_started).then(() => {}, () => console.warn('alert_dismiss_failed', 'build_started')));
       if (outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
       if (outcome === 'dispatch_failed') return json({ error: 'dispatch_failed' }, 502, origin);

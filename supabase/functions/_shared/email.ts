@@ -1,5 +1,7 @@
 export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
-  | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed';
+  | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed'
+  // Plan 3a-2 Task 12: studio-report sends these; Task 14 writes their final copy.
+  | 'app_delivered' | 'round_delivered' | 'app_handover';
 /** A file sent with the email (Resend takes the content as base64). */
 export type EmailAttachment = { filename: string; content: Uint8Array };
 
@@ -70,6 +72,35 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
       `Order #${v.number ?? ''}: nothing more is charged.`,
     ],
     cta: { label: 'Read your brief', urlVar: 'link' },
+  }),
+  // Plan 3a-2 (studio-report). Placeholder copy: Task 14 writes the final wording (Install, the talk-through line, How
+  // it works). Vars: link (order page), number, app (the app's address), rounds ('2' or '2 and 3'), until (hosted
+  // until, a day), extra (settings.handover_extra, the owner's own block).
+  app_delivered: (v) => ({
+    subject: 'Your app is ready',
+    lines: [
+      `Your app for order #${v.number ?? ''} is ready.`,
+      ...(v.app ? [`Open it on your phone: ${v.app}`] : []),
+      "Want something changed? Open your app's notes, say or type what you'd like, and send it as a round.",
+    ],
+    cta: { label: 'Open your order page', urlVar: 'link' },
+  }),
+  round_delivered: (v) => ({
+    subject: 'Your changes are in your app',
+    lines: [
+      v.rounds ? `Round ${v.rounds} for order #${v.number ?? ''} is in your app now.` : `Your changes for order #${v.number ?? ''} are in your app now.`,
+      'Open your app to see them.',
+    ],
+    cta: { label: 'Open your order page', urlVar: 'link' },
+  }),
+  app_handover: (v) => ({
+    subject: 'Your app is finished',
+    lines: [
+      `Your app for order #${v.number ?? ''} is finished. Download it, with its code, from your order page.`,
+      ...(v.until ? [`We keep it online for you until ${v.until}.`] : []),
+    ],
+    cta: { label: 'Download your app', urlVar: 'link' },
+    ...(v.extra ? { after: [v.extra] } : {}),
   }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',

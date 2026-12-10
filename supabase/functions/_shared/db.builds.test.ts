@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { createFakeDb, type RoundRow } from './db.ts';
+import { createDb, createFakeDb, type RoundRow } from './db.ts';
 import { seedOrder } from './orderTestKit.ts';
 
 async function setup(over = {}) {
@@ -235,4 +235,46 @@ Deno.test('a failed final deliver is not retried by the hourly lists; a stale bu
   t = new Date('2026-12-09T15:00:00Z');
   assertEquals(await db.failStaleBuilds(3), []);
   assertEquals((await db.getBuild(b.buildId!))!.summary, 'stage_changed');
+});
+
+Deno.test('createDb: note photo and handover upload URLs, listBuilds, getCleanup, getHandoverExtra', async () => {
+  const calls: { method: string; path: string; search: string; headers: Headers; body: unknown }[] = [];
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    calls.push({ method: r.method, path: u.pathname, search: u.search, headers: r.headers, body: r.method === 'POST' ? await r.json() : null });
+    if (u.pathname === '/storage/v1/object/sign/note-photos/o1/a.jpg') return Response.json({ signedURL: '/object/sign/note-photos/o1/a.jpg?token=r' });
+    if (u.pathname === '/storage/v1/object/upload/sign/handovers/nw-abcdefghij/handover-b4.zip') {
+      return Response.json({ url: '/object/upload/sign/handovers/nw-abcdefghij/handover-b4.zip?token=w' });
+    }
+    if (u.pathname === '/rest/v1/builds') return Response.json([{ id: 1 }, { id: 2 }]);
+    if (u.pathname === '/rest/v1/studio_cleanups') return Response.json({ id: 3, slug: 'nw-aaaaaaaaaa' });
+    if (u.pathname === '/rest/v1/settings') return Response.json({ handover_extra: null });
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  const db = createDb('https://proj.supabase.co', 'service-key', f);
+  assertEquals(await db.createNotePhotoUrl('o1/a.jpg'), 'https://proj.supabase.co/storage/v1/object/sign/note-photos/o1/a.jpg?token=r');
+  assertEquals(calls[0].body, { expiresIn: 300 });
+  const up = await db.createHandoverUploadUrl('nw-abcdefghij/handover-b4.zip');
+  assertEquals(new URL(up).origin, 'https://proj.supabase.co');
+  assert(up.startsWith('https://proj.supabase.co/storage/v1/object/upload/sign/handovers/nw-abcdefghij/handover-b4.zip?token=w'));
+  assertEquals(calls[1].headers.get('x-upsert'), 'true');
+  assertEquals((await db.listBuilds('o1')).map((b) => b.id), [1, 2]);
+  assert(calls[2].search.includes('order_id=eq.o1') && calls[2].search.includes('order=id'));
+  assertEquals((await db.getCleanup(3))?.slug, 'nw-aaaaaaaaaa');
+  assert(calls[3].search.includes('id=eq.3'));
+  assertEquals(await db.getHandoverExtra(), '');
+});
+
+Deno.test('fake: listBuilds oldest first, getCleanup, getHandoverExtra', async () => {
+  const { db, o } = await setup();
+  await db.startBuild(o.id, 'build', 'owner', null);
+  await db.finishBuild(1, FAIL);
+  await db.startBuild(o.id, 'build', 'owner', null);
+  assertEquals((await db.listBuilds(o.id)).map((b) => [b.id, b.status]), [[1, 'failed'], [2, 'starting']]);
+  assertEquals(await db.listBuilds(crypto.randomUUID()), []);
+  assertEquals(await db.getCleanup(1), null);
+  assertEquals(await db.getHandoverExtra(), '');
+  db.settings.handover_extra = 'Thanks!';
+  assertEquals(await db.getHandoverExtra(), 'Thanks!');
 });

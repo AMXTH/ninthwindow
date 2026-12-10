@@ -81,3 +81,187 @@ Deno.test('studio-order: a build in running status (the robot has reported its r
   const res = await makeHandler(s.deps)(req({ buildId: 1 }));
   assertEquals([res.status, (await res.json()).buildId], [200, 1]);
 });
+
+// ---- rounds, deliver, handover, clean-up (Plan 3a-2 Task 12) ----
+
+type FakeDb = ReturnType<typeof setup>['db'];
+const OK = (url = 'https://b1.nw-abcdefghij.pages.dev') => ({ ok: true, previewUrl: url, commit: null, summary: null });
+const FAIL = { ok: false, previewUrl: null, commit: null, summary: 'boom' };
+let noteSeq = 0;
+function addRound(db: FakeDb, orderId: string, number: number, rawWords: string | null = null): FakeDb['rounds'][number] {
+  const r: FakeDb['rounds'][number] = {
+    id: db.rounds.length + 1, order_id: orderId, number, status: 'queued', sent_at: 'x', due_at: null, delivered_at: null,
+    counted: true, raw_words: rawWords,
+  };
+  db.rounds.push(r);
+  return r;
+}
+function addNote(db: FakeDb, round: { id: number; order_id: string }, text: string, over: Partial<FakeDb['notes'][number]> = {}) {
+  const position = db.notes.filter((n) => n.round_id === round.id).length + 1;
+  db.notes.push({
+    id: ++noteSeq, round_id: round.id, order_id: round.order_id, position, text, kind: 'change', tag: 'style', flagged: false,
+    flag_reason: null, ruling: null, ruling_reason: null, photo_path: null, ...over,
+  });
+}
+/** b1 build ok, b2 deliver first: the order is delivered. */
+async function delivered(s: ReturnType<typeof setup>) {
+  const o = await seed(s);
+  s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: '# **Pip** the Plant Pal\n\nWater reminders.', pdf_path: 'p1', counted: true, created_at: 'x' });
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.finishBuild(1, OK());
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  await s.db.finishBuild(2, OK('https://nw-abcdefghij.pages.dev'));
+  assertEquals(o.stage, 'delivered');
+  return o;
+}
+const ask = async (s: ReturnType<typeof setup>, body: unknown) => {
+  const res = await makeHandler(s.deps)(req(body));
+  return [res.status, await res.json()] as const;
+};
+
+Deno.test('studio-order: a round gives its accepted notes only: no struck note, no unruled flag, no raw words', async () => {
+  const s = setup();
+  const o = await delivered(s);
+  const r1 = addRound(s.db, o.id, 1, 'SECRET RAW WORDS one');
+  addNote(s.db, r1, 'Make the button blue');
+  addNote(s.db, r1, 'Can it sync to my laptop?', { kind: 'question', tag: 'other' });
+  addNote(s.db, r1, 'STRUCK line', { ruling: 'struck', ruling_reason: 'STRUCK REASON', photo_path: `${o.id}/struck.jpg` });
+  addNote(s.db, r1, 'FLAGGED unruled', { flagged: true, flag_reason: 'FLAG REASON' });
+  addNote(s.db, r1, 'Add a tiny game', { flagged: true, flag_reason: 'FLAG REASON two', ruling: 'let_through', photo_path: `${o.id}/game sketch.jpg` });
+  addNote(s.db, r1, 'STRUCK flagged', { flagged: true, ruling: 'struck' });
+  const r2 = addRound(s.db, o.id, 2, 'SECRET RAW WORDS two');
+  addNote(s.db, r2, 'Bigger title', { photo_path: 'another-order/leak.jpg' });
+  await s.db.startBuild(o.id, 'round', 'owner', 'more contrast');
+  const r3 = addRound(s.db, o.id, 3); // sent after the build started: not in it
+  addNote(s.db, r3, 'NOT IN THIS BUILD');
+
+  const [status, body] = await ask(s, { buildId: 3 });
+  assertEquals(status, 200);
+  assertEquals(body, {
+    buildId: 3, kind: 'round', slug: 'nw-abcdefghij', plan: 'two_weeks', firstBuild: false,
+    brief: { markdown: '# **Pip** the Plant Pal\n\nWater reminders.', pdfUrl: null }, buildPlan: 'Make it blue', sendBackNote: 'more contrast',
+    refs: [], links: [{ url: 'https://example.com/look', note: 'like this' }],
+    roundNumbers: [1, 2],
+    notes: [
+      { round: 1, text: 'Make the button blue', kind: 'change' },
+      { round: 1, text: 'Can it sync to my laptop?', kind: 'question' },
+      { round: 1, text: 'Add a tiny game', kind: 'change' },
+      { round: 2, text: 'Bigger title', kind: 'change' },
+    ],
+    notePhotos: [{ name: 'game sketch.jpg', url: `https://signed.test/note-photos/${o.id}/game sketch.jpg?expiresIn=300` }],
+  });
+  const text = JSON.stringify(body);
+  for (const secret of ['SECRET RAW', 'STRUCK', 'FLAGGED', 'FLAG REASON', 'NOT IN THIS', 'leak.jpg', 'raw_words', 'ann@example.com', '5551234567']) {
+    assert(!text.includes(secret), secret);
+  }
+});
+
+Deno.test('studio-order: a note photo that cannot be signed is left out', async () => {
+  const s = setup();
+  const o = await delivered(s);
+  const r1 = addRound(s.db, o.id, 1);
+  addNote(s.db, r1, 'Blue', { photo_path: `${o.id}/a.jpg` });
+  await s.db.startBuild(o.id, 'round', 'owner', null);
+  s.db.createNotePhotoUrl = () => Promise.reject(new Error('storage'));
+  const [status, body] = await ask(s, { buildId: 3 });
+  assertEquals([status, body.notes.length, body.notePhotos], [200, 1, []]);
+});
+
+Deno.test('studio-order: deliver first carries the last ok first build\'s tag and the panel', async () => {
+  const s = setup();
+  const o = await seed(s);
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.finishBuild(1, OK());
+  await s.db.startBuild(o.id, 'build', 'owner', 'send back');
+  await s.db.finishBuild(2, OK());
+  await s.db.startBuild(o.id, 'build', 'owner', 'again');
+  await s.db.finishBuild(3, FAIL); // back to testing at b2
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  assertEquals(await ask(s, { buildId: 4 }), [200, { buildId: 4, kind: 'deliver', slug: 'nw-abcdefghij', tag: 'nw-abcdefghij-b2', panel: true }]);
+});
+
+Deno.test('studio-order: deliver rounds carries the rounds\' last ok round build (a Send back), with the panel', async () => {
+  const s = setup();
+  const o = await delivered(s);
+  addNote(s.db, addRound(s.db, o.id, 1), 'Blue');
+  await s.db.startBuild(o.id, 'round', 'owner', null); // b3
+  await s.db.finishBuild(3, OK());
+  await s.db.startBuild(o.id, 'round', 'owner', 'bluer'); // b4: send back
+  await s.db.finishBuild(4, OK());
+  await s.db.startBuild(o.id, 'deliver', 'owner', null); // b5
+  assertEquals(await ask(s, { buildId: 5 }), [200, { buildId: 5, kind: 'deliver', slug: 'nw-abcdefghij', tag: 'nw-abcdefghij-b4', panel: true }]);
+});
+
+/** delivered, round 1 at b3 (delivered by b4), round 2 at b5 then Send back b6 (delivered by b7), a returned round 3. */
+async function readyForHandover(s: ReturnType<typeof setup>) {
+  const o = await delivered(s);
+  addNote(s.db, addRound(s.db, o.id, 1), 'Blue');
+  await s.db.startBuild(o.id, 'round', 'owner', null);
+  await s.db.finishBuild(3, OK());
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  await s.db.finishBuild(4, OK());
+  addNote(s.db, addRound(s.db, o.id, 2), 'Green');
+  await s.db.startBuild(o.id, 'round', 'owner', null);
+  await s.db.finishBuild(5, OK());
+  await s.db.startBuild(o.id, 'round', 'owner', 'greener');
+  await s.db.finishBuild(6, OK());
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  await s.db.finishBuild(7, OK());
+  addRound(s.db, o.id, 3).status = 'returned';
+  return o;
+}
+
+Deno.test('studio-order: a handover gives each delivered version\'s tag oldest first, the app title and a fresh upload address, each time asked', async () => {
+  const s = setup();
+  const o = await readyForHandover(s);
+  assertEquals((await s.db.startBuild(o.id, 'handover', 'owner', null)).buildId, 8);
+  const want = {
+    buildId: 8, kind: 'handover', slug: 'nw-abcdefghij', tags: ['nw-abcdefghij-b1', 'nw-abcdefghij-b3', 'nw-abcdefghij-b6'],
+    appTitle: 'Pip the Plant Pal',
+    uploadUrl: 'https://proj.supabase.co/storage/v1/object/upload/sign/handovers/nw-abcdefghij/handover-b8.zip?token=t&upsert=true',
+  };
+  assertEquals(await ask(s, { buildId: 8 }), [200, want]);
+  await s.db.buildRunStarted(8, 99);
+  assertEquals(await ask(s, { buildId: 8 }), [200, want]); // the publish job asks again while running
+});
+
+Deno.test('studio-order: a handover title is "Your app" for a PDF brief or one with no heading', async () => {
+  for (const markdown of [null, 'Just words, no heading.']) {
+    const s = setup();
+    const o = await readyForHandover(s);
+    s.db.briefs.push({ id: 2, order_id: o.id, version: 2, markdown, pdf_path: 'p2', counted: true, created_at: 'x' });
+    await s.db.startBuild(o.id, 'handover', 'owner', null);
+    const [, body] = await ask(s, { buildId: 8 });
+    assertEquals(body.appTitle, 'Your app');
+  }
+});
+
+Deno.test('studio-order: the final deliver carries the last delivered version without the panel', async () => {
+  const s = setup();
+  const o = await readyForHandover(s);
+  await s.db.startBuild(o.id, 'handover', 'owner', null);
+  await s.db.finishBuild(8, OK('https://handover.nw-abcdefghij.pages.dev'));
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  assertEquals(s.db.builds[8].purpose, 'final');
+  assertEquals(await ask(s, { buildId: 9 }), [200, { buildId: 9, kind: 'deliver', slug: 'nw-abcdefghij', tag: 'nw-abcdefghij-b6', panel: false }]);
+});
+
+Deno.test('studio-order: a deliver with no ok version to send is 409 no_version', async () => {
+  const s = setup();
+  const o = await seed(s);
+  o.stage = 'testing';
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  assertEquals(await ask(s, { buildId: 1 }), [409, { error: 'no_version' }]);
+});
+
+Deno.test('studio-order: a clean-up gives its slug while running; otherwise 409 not_running; unknown 404; bad ids 400', async () => {
+  const s = setup();
+  s.db.cleanups.push(
+    { id: 1, slug: 'nw-aaaaaaaaaa', reason: 'deleted', status: 'running', attempts: 1, created_at: 'x', tried_at: 'x' },
+    { id: 2, slug: 'nw-bbbbbbbbbb', reason: 'refunded', status: 'pending', attempts: 0, created_at: 'x', tried_at: null },
+  );
+  assertEquals(await ask(s, { cleanupId: 1 }), [200, { cleanupId: 1, kind: 'cleanup', slug: 'nw-aaaaaaaaaa' }]);
+  assertEquals(await ask(s, { cleanupId: 2 }), [409, { error: 'not_running' }]);
+  assertEquals((await ask(s, { cleanupId: 9 }))[0], 404);
+  for (const body of [{ cleanupId: 0 }, { cleanupId: '1' }, { cleanupId: 1, buildId: 1 }, {}]) assertEquals((await ask(s, body))[0], 400);
+});

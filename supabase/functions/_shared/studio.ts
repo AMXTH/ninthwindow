@@ -3,10 +3,17 @@ import { raiseAlert } from './alerts.ts';
 import { json } from './http.ts';
 import { secretMatches } from './cron.ts';
 
-export const STUDIO_WORKFLOW = 'build.yml';
+/** The studio workflow for each kind of build: Claude's runs in build.yml, the redeploys and the handover in ops.yml (R2, R4). */
+export type StudioKind = 'build' | 'round' | 'deliver' | 'handover';
+export const WORKFLOW_FOR: Record<StudioKind, 'build.yml' | 'ops.yml'> = {
+  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml',
+};
 export const SLUG = /^nw-[a-z]{10}$/;
 
-/** A preview address the robot may report: https, the order's own slug on pages.dev, optionally one subdomain (a deploy hash or branch). */
+/**
+ * A preview address the robot may report: https, the order's own slug on pages.dev, optionally one subdomain (a deploy
+ * hash or branch): `https://<slug>.pages.dev` (deliver), `https://handover.<slug>.pages.dev` (handover), `https://b<id>.<slug>.pages.dev`.
+ */
 export function previewUrlOk(url: string, slug: string): boolean {
   if (!SLUG.test(slug)) return false;
   return new RegExp(`^https://([a-z0-9-]+\\.)?${slug}\\.pages\\.dev/?$`).test(url);
@@ -39,10 +46,16 @@ async function github(deps: Deps, path: string, body: unknown, fail: string, okS
   }
 }
 
-/** Starts the studio workflow for a build. True only on GitHub's 204. Logs a reason code, never the token or body. */
-export function dispatchBuild(deps: Deps, buildId: number): Promise<boolean> {
-  return github(deps, `workflows/${STUDIO_WORKFLOW}/dispatches`, { ref: 'main', inputs: { build_id: String(buildId) } },
+/** Starts the studio workflow for a build of `kind` (WORKFLOW_FOR). True only on GitHub's 204. Logs a reason code, never the token or body. */
+export function dispatchBuild(deps: Deps, buildId: number, kind: StudioKind): Promise<boolean> {
+  return github(deps, `workflows/${WORKFLOW_FOR[kind]}/dispatches`, { ref: 'main', inputs: { build_id: String(buildId) } },
     'studio_dispatch_failed', [204]);
+}
+
+/** Starts ops.yml for one clean-up (`cleanup_id`). The caller claims the clean-up first (claim_cleanup). True only on 204. */
+export function dispatchCleanup(deps: Deps, cleanupId: number): Promise<boolean> {
+  return github(deps, 'workflows/ops.yml/dispatches', { ref: 'main', inputs: { cleanup_id: String(cleanupId) } },
+    'studio_cleanup_dispatch_failed', [204]);
 }
 
 /** Cancels a workflow run. 202 (asked) and 409 (already finished) both count. */
@@ -58,18 +71,19 @@ export async function requireStudio(deps: Deps, req: Request, origin: string | n
 }
 
 /**
- * The owner's Start and the hourly auto-start share this: start_build claims the order, `onStarted` runs (the owner
- * dismisses the old build alerts), then the workflow is dispatched. If GitHub refuses, the build finishes as failed
- * (dispatch_failed, which puts the stage back) and a build_failed alert rings, unless finishBuild says 'already' (a Stop
+ * The owner's actions and the hourly jobs share this: start_build of `kind` claims the order, `onStarted` runs (the owner
+ * dismisses the old build alerts), then the kind's workflow is dispatched. If GitHub refuses, the build finishes as failed
+ * (dispatch_failed: a first build puts the stage back, a round build re-queues its rounds, a deliver or handover changes
+ * only the build row) and a build_failed alert rings, unless finishBuild says 'already' (a Stop
  * landed in between: it has put things back, so nothing more to report). `alertKey` is the alert's dedupe key.
  */
 export async function startAndDispatch(
-  deps: Deps, orderId: string, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>,
+  deps: Deps, orderId: string, kind: StudioKind, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>,
 ): Promise<{ outcome: StartOutcome | 'dispatch_failed' | 'dispatched'; buildId: number | null; alertKey: string | null }> {
-  const { outcome, buildId } = await deps.db.startBuild(orderId, 'build', by, note);
+  const { outcome, buildId } = await deps.db.startBuild(orderId, kind, by, note);
   if (outcome !== 'started' || buildId === null) return { outcome, buildId: null, alertKey: null };
   if (onStarted) await onStarted();
-  if (await dispatchBuild(deps, buildId)) return { outcome: 'dispatched', buildId, alertKey: null };
+  if (await dispatchBuild(deps, buildId, kind)) return { outcome: 'dispatched', buildId, alertKey: null };
   const result = await deps.db.finishBuild(buildId, { ok: false, previewUrl: null, commit: null, summary: 'dispatch_failed' });
   if (result === 'already') return { outcome: 'dispatch_failed', buildId, alertKey: null };
   const alertKey = `build_failed:${buildId}`;

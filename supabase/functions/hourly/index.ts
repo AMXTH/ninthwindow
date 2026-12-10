@@ -251,7 +251,7 @@ async function autoBuild(deps: Deps, run: Run) {
       continue;
     }
     try {
-      const r = await startAndDispatch(deps, row.orderId, 'auto', null);
+      const r = await startAndDispatch(deps, row.orderId, 'build', 'auto', null);
       if (r.outcome === 'busy' || r.outcome === 'wrong_stage' || r.outcome === 'not_found') c.skipped++;
       else if (r.outcome === 'no_plan') c.noPlan++; // the plan was cleared since it was listed
       else if (r.outcome === 'dispatch_failed') {

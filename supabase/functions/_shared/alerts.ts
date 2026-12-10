@@ -16,6 +16,7 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   build_ready: { sound: 'bugle', priority: 0 },
   build_failed: { sound: 'falling', priority: 1 },
   build_auto: { sound: 'tugboat', priority: 0 },
+  handover_ready: { sound: 'intermission', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -53,6 +54,7 @@ const LABEL: Record<AlertKind, string> = {
   build_ready: 'Build ready',
   build_failed: 'Build failed',
   build_auto: 'Build started',
+  handover_ready: 'Handover ready',
   test: 'Test alert',
 };
 

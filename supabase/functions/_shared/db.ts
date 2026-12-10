@@ -287,6 +287,11 @@ export interface Db {
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
   /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
   createUploadUrl(path: string): Promise<string>;
+  /** A 5-minute signed read URL for a round's note photo (the private `note-photos` bucket, paths '<order id>/…'). */
+  createNotePhotoUrl(path: string): Promise<string>;
+  /** A signed upload URL (Supabase's 2 hours) for the handover zip in the private `handovers` bucket. Upsert: a re-run
+   * of the studio's publish job asks again and PUTs the same path (`x-upsert: true`). */
+  createHandoverUploadUrl(path: string): Promise<string>;
   /** Orders newest first (optionally one stage), at most `limit`. */
   listOrders(o: { stage?: string; limit: number }): Promise<OrderRow[]>;
   /** SQL order_stage_counts (0017): orders per stage (stages with none are absent). */
@@ -388,6 +393,8 @@ export interface Db {
   stopBuild(orderId: string): Promise<{ outcome: 'stopped' | 'none'; runId: number | null }>;
   getBuild(buildId: number): Promise<BuildRow | null>;
   latestBuild(orderId: string): Promise<BuildRow | null>;
+  /** Every build of the order, oldest first. */
+  listBuilds(orderId: string): Promise<BuildRow[]>;
   /** True when an ok build of the order exists with an id below `beforeBuildId`. */
   hadOkBuild(orderId: string, beforeBuildId: number): Promise<boolean>;
   /** SQL fail_stale_builds: open builds older than `hours` finish as failed ('no_report'). */
@@ -441,6 +448,10 @@ export interface Db {
   claimCleanup(id: number): Promise<boolean>;
   /** SQL finish_cleanup (0025): running -> done or failed. */
   finishCleanup(id: number, ok: boolean): Promise<boolean>;
+  /** One clean-up row, or null. */
+  getCleanup(id: number): Promise<CleanupRow | null>;
+  /** settings.handover_extra (0023): the owner's optional block for the handover email ('' when not set). */
+  getHandoverExtra(): Promise<string>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
   getAutoBuildHours(): Promise<number | null>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -461,7 +472,7 @@ export interface AlertableEvent {
   repeatOf: number | null;
 }
 
-export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'test';
+export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -624,6 +635,14 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async createUploadUrl(path) {
       const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
+      return must(r)!.signedUrl;
+    },
+    async createNotePhotoUrl(path) {
+      const r = await sb.storage.from('note-photos').createSignedUrl(path, 300);
+      return must(r)!.signedUrl;
+    },
+    async createHandoverUploadUrl(path) {
+      const r = await sb.storage.from('handovers').createSignedUploadUrl(path, { upsert: true });
       return must(r)!.signedUrl;
     },
     async listOrders(o) {
@@ -881,6 +900,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const rows = must(await sb.from('builds').select(BUILD_COLS).eq('order_id', orderId).order('id', { ascending: false }).limit(1)) as BuildRow[] | null;
       return rows?.[0] ?? null;
     },
+    async listBuilds(orderId) {
+      return (must(await sb.from('builds').select(BUILD_COLS).eq('order_id', orderId).order('id')) as BuildRow[] | null) ?? [];
+    },
     async hadOkBuild(orderId, beforeBuildId) {
       const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
       return (rows?.length ?? 0) > 0;
@@ -982,6 +1004,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async finishCleanup(id, ok) {
       return must(await sb.rpc('finish_cleanup', { p_id: id, p_ok: ok })) === true;
     },
+    async getCleanup(id) {
+      return must(await sb.from('studio_cleanups').select('id,slug,reason,status,attempts,created_at,tried_at').eq('id', id).maybeSingle()) as CleanupRow | null;
+    },
+    async getHandoverExtra() {
+      const r = must(await sb.from('settings').select('handover_extra').eq('id', 1).single()) as { handover_extra: string | null };
+      return r.handover_extra ?? '';
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -1003,7 +1032,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   orders: OrderRow[];
   orderEvents: FakeOrderEvent[];
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
-  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number };
+  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number; handover_extra: string };
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
   ownerSettings: OwnerSettings;
@@ -1028,7 +1057,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = {
     prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 6 as number | null,
-    handover_auto_hours: 6,
+    handover_auto_hours: 6, handover_extra: '',
   };
   const builds: BuildRow[] = [];
   const rounds: RoundRow[] = [];
@@ -1421,6 +1450,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       .sort((a, b) => a.number - b.number)
       .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
     createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
+    createNotePhotoUrl: (path) => Promise.resolve(`https://signed.test/note-photos/${path}?expiresIn=300`),
+    createHandoverUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/handovers/${path}?token=t&upsert=true`),
     listOrders: (o) => Promise.resolve(orders.filter((x) => !o.stage || x.stage === o.stage)
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.number - a.number).slice(0, o.limit)
       .map((x) => structuredClone(x))),
@@ -1781,6 +1812,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     getBuild: (id) => Promise.resolve(builds.find((x) => x.id === id) ?? null),
     latestBuild: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).at(-1) ?? null),
+    listBuilds: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).sort((a, b) => a.id - b.id)),
     hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.id < before)),
     failStaleBuilds(hours) {
       const out: { orderId: string; buildId: number; number: number; plan: string | null }[] = [];
@@ -2013,6 +2045,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       c.status = ok ? 'done' : 'failed';
       return Promise.resolve(true);
     },
+    getCleanup: (id) => Promise.resolve(cleanups.find((x) => x.id === id) ?? null),
+    getHandoverExtra: () => Promise.resolve(settings.handover_extra),
     ping: () => Promise.resolve(),
   };
 }

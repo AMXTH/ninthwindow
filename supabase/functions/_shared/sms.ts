@@ -1,14 +1,17 @@
 import type { Deps } from './db.ts';
 
-export type TextKind = 'brief_ready' | 'brief_updated' | 'hold_lapsed';
+export type TextKind = 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'app_delivered' | 'round_delivered' | 'app_handover';
 export type SmsOutcome = 'sent' | 'skipped' | 'opted_out' | 'failed';
 
-/** The client's three texts. `link` is their order page. */
+/** The client's texts. `link` is their order page. (app_delivered, round_delivered, app_handover: placeholder wording, Task 14.) */
 export function textBody(kind: TextKind, link: string): string {
   switch (kind) {
     case 'brief_ready': return `NinthWindow: your brief is ready. Read and approve it here: ${link}`;
     case 'brief_updated': return `NinthWindow: your brief was updated. Read it here: ${link}`;
     case 'hold_lapsed': return `NinthWindow: your card hold ran out. Confirm your card to keep your order: ${link}`;
+    case 'app_delivered': return `NinthWindow: your app is ready. Install it from your order page: ${link}`;
+    case 'round_delivered': return `NinthWindow: your changes are in your app. Details: ${link}`;
+    case 'app_handover': return `NinthWindow: your app is finished. Download it here: ${link}`;
   }
 }
 

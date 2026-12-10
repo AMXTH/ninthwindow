@@ -1,14 +1,57 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { dbFromEnv, handoverZipPath, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
 import { requireStudio } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
+import { parseMarkdown } from '../_shared/markdown.ts';
+
+const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+const baseName = (path: string) => path.split('/').at(-1) ?? '';
+const MAX_TITLE = 120;
+
+/** A note the robot may build from: never a struck one; a flagged one only once the owner let it through. */
+export const noteGoes = (n: NoteRow) => n.ruling !== 'struck' && (!n.flagged || n.ruling === 'let_through');
+
+/** The app's name for HANDOVER.md: the latest brief's first heading, as plain text, or "Your app". */
+export function appTitle(markdown: string | null | undefined): string {
+  const h = markdown ? parseMarkdown(markdown).find((b) => b.t === 'h') : undefined;
+  const text = h && h.t === 'h' ? h.inl.map((i) => i.text).join('').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) : '';
+  return text || 'Your app';
+}
 
 /**
- * POST { buildId } (the studio robot, `Authorization: Bearer <STUDIO_KEY>`): what the robot needs to build one order.
- * 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found, 409 not_running (the build is not starting or running).
- * The answer holds no client details: no name, email, phone or order number. Reference photos are 5-minute signed URLs
- * and show only their file's base name.
+ * The versions a build can point at, from the order's builds before `beforeId` (oldest first). Every ok build of kind
+ * build or round shipped a tag `<slug>-b<id>` (3a-1).
+ *   first:          the last ok first build (Send backs before the first delivery make more than one).
+ *   round(id):      the last ok round build that covered that round (a round's Send back builds it again).
+ *   delivered(...): the first build's and each delivered round's version, oldest first, each once.
+ */
+function versions(builds: BuildRow[], beforeId: number) {
+  const ok = builds.filter((b) => b.status === 'ok' && b.id < beforeId).sort((a, b) => a.id - b.id);
+  const first = ok.filter((b) => b.kind === 'build').at(-1)?.id ?? null;
+  const round = (roundId: number) => ok.filter((b) => b.kind === 'round' && b.round_ids.map(Number).includes(roundId)).at(-1)?.id ?? null;
+  const delivered = (roundIds: number[]) => [...new Set([first, ...roundIds.map(round)].filter((x): x is number => x !== null))]
+    .sort((a, b) => a - b);
+  return { first, round, delivered };
+}
+
+/**
+ * POST (the studio robot, `Authorization: Bearer <STUDIO_KEY>`), exactly one of `{ buildId }` or `{ cleanupId }`.
+ * What the robot needs for one build (while it is starting or running), by its kind:
+ *   build    { buildId, kind, slug, plan, firstBuild, brief: { markdown, pdfUrl }, buildPlan, sendBackNote, refs, links }
+ *   round    the same, plus { roundNumbers, notes: [{ round, text, kind }], notePhotos: [{ name, url }] }: the rounds the
+ *            build covers; every note that is not struck, a flagged one only once let through; never raw words, tags,
+ *            flag reasons or rulings. Note photos (of those notes only, under '<order id>/') are 5-minute signed URLs.
+ *   deliver  { buildId, kind, slug, tag, panel }: tag `<slug>-b<id>` of the version to redeploy (first: the last ok
+ *            first build; rounds: the rounds' last ok round build; final: the last delivered version); panel is true
+ *            except for the final version (the handover's app has no notes panel).
+ *   handover { buildId, kind, slug, tags, appTitle, uploadUrl }: the first build's and each delivered round's last ok tag,
+ *            oldest first; the latest brief's first heading or "Your app"; a fresh signed upload URL (upsert) for
+ *            `<slug>/handover-b<id>.zip` in `handovers`, each time asked (the publish job asks again).
+ * `{ cleanupId }` (while the clean-up is running) answers { cleanupId, kind: 'cleanup', slug }.
+ * 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found, 409 not_running (the build or clean-up is not
+ * open), no_version (no ok version to deliver or hand over) or wrong_kind (a sketch, 3a-3). The answer holds no
+ * client details: no name, email, phone or order number. Reference photos are 5-minute signed URLs and show only their file's base name.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('studio-order', async (req, origin) => {
@@ -17,33 +60,86 @@ export function makeHandler(deps: Deps) {
     if (!(await rateLimit(deps.db, `studio:${clientIp(req)}`, 60, 60, deps.now))) return json({ error: 'rate_limited' }, 429, origin);
 
     const b = await readJson(req);
-    if (!b || !Number.isSafeInteger(b.buildId) || (b.buildId as number) <= 0) return json({ error: 'bad_request' }, 400, origin);
-    const buildId = b.buildId as number;
+    const bad = () => json({ error: 'bad_request' }, 400, origin);
+    if (!b || (b.buildId === undefined) === (b.cleanupId === undefined)) return bad();
+
+    if (b.cleanupId !== undefined) {
+      if (!isId(b.cleanupId)) return bad();
+      const c = await deps.db.getCleanup(b.cleanupId);
+      if (!c) return json({ error: 'not_found' }, 404, origin);
+      if (c.status !== 'running') return json({ error: 'not_running' }, 409, origin);
+      return json({ cleanupId: c.id, kind: 'cleanup', slug: c.slug }, 200, origin);
+    }
+
+    if (!isId(b.buildId)) return bad();
+    const buildId = b.buildId;
     const build = await deps.db.getBuild(buildId);
     if (!build) return json({ error: 'not_found' }, 404, origin);
     if (build.status !== 'starting' && build.status !== 'running') return json({ error: 'not_running' }, 409, origin);
     const o = await deps.db.getOrder(build.order_id);
     if (!o || !o.app_slug) return json({ error: 'not_found' }, 404, origin);
+    const slug = o.app_slug;
+    const tag = (id: number) => `${slug}-b${id}`;
 
-    const [briefs, firstBuild, refs] = await Promise.all([
-      deps.db.listBriefs(o.id),
-      deps.db.hadOkBuild(o.id, buildId).then((had) => !had),
-      Promise.all(photoPaths(o).map(async (path) => {
-        const url = await deps.db.createUploadUrl(path).catch(() => null);
-        return url === null ? null : { name: path.split('/').at(-1) ?? '', url };
-      })),
-    ]);
+    if (build.kind === 'build') return json(await buildAnswer(deps, o, build), 200, origin);
+    if (build.kind === 'round') return json({ ...await buildAnswer(deps, o, build), ...await roundAnswer(deps, o, build) }, 200, origin);
+    if (build.kind !== 'deliver' && build.kind !== 'handover') return json({ error: 'wrong_kind' }, 409, origin); // sketch (3a-3)
+
+    const [builds, rounds] = await Promise.all([deps.db.listBuilds(o.id), deps.db.listRounds(o.id)]);
+    const v = versions(builds, buildId);
+    const delivered = v.delivered(rounds.filter((r) => r.status === 'delivered').sort((a, c) => a.number - c.number).map((r) => r.id));
+
+    if (build.kind === 'deliver') {
+      const id = build.purpose === 'first' ? v.first
+        : build.purpose === 'rounds' ? build.round_ids.map((r) => v.round(Number(r))).reduce<number | null>((a, x) => (x !== null && (a === null || x > a) ? x : a), null)
+        : delivered.at(-1) ?? null; // final: the last delivered version, as the handover published it
+      if (id === null) return json({ error: 'no_version' }, 409, origin);
+      return json({ buildId, kind: 'deliver', slug, tag: tag(id), panel: build.purpose === 'first' || build.purpose === 'rounds' }, 200, origin);
+    }
+
+    if (delivered.length === 0) return json({ error: 'no_version' }, 409, origin);
+    const briefs = await deps.db.listBriefs(o.id);
     const latest = briefs.reduce<(typeof briefs)[number] | null>((a, r) => (a === null || r.version > a.version ? r : a), null);
-    const pdfUrl = latest && latest.markdown === null ? await deps.db.createBriefUrl(latest.pdf_path).catch(() => null) : null;
-
-    return json({
-      buildId, kind: 'build', slug: o.app_slug, plan: o.plan, firstBuild,
-      brief: { markdown: latest?.markdown ?? null, pdfUrl },
-      buildPlan: o.build_plan ?? '', sendBackNote: build.note,
-      refs: refs.filter((r) => r !== null),
-      links: refLinks(o.answers),
-    }, 200, origin);
+    const uploadUrl = await deps.db.createHandoverUploadUrl(handoverZipPath(slug, buildId));
+    return json({ buildId, kind: 'handover', slug, tags: delivered.map(tag), appTitle: appTitle(latest?.markdown), uploadUrl }, 200, origin);
   });
+}
+
+/** What Claude builds from: the latest brief, the build plan, the Send back note, reference photos and links. */
+async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
+  const [briefs, firstBuild, refs] = await Promise.all([
+    deps.db.listBriefs(o.id),
+    deps.db.hadOkBuild(o.id, build.id).then((had) => !had),
+    Promise.all(photoPaths(o).map(async (path) => {
+      const url = await deps.db.createUploadUrl(path).catch(() => null);
+      return url === null ? null : { name: baseName(path), url };
+    })),
+  ]);
+  const latest = briefs.reduce<(typeof briefs)[number] | null>((a, r) => (a === null || r.version > a.version ? r : a), null);
+  const pdfUrl = latest && latest.markdown === null ? await deps.db.createBriefUrl(latest.pdf_path).catch(() => null) : null;
+  return {
+    buildId: build.id, kind: build.kind, slug: o.app_slug, plan: o.plan, firstBuild,
+    brief: { markdown: latest?.markdown ?? null, pdfUrl },
+    buildPlan: o.build_plan ?? '', sendBackNote: build.note,
+    refs: refs.filter((r) => r !== null),
+    links: refLinks(o.answers),
+  };
+}
+
+/** The rounds a round build covers: their numbers, the accepted lines only, and those lines' photos. */
+async function roundAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
+  const ids = new Set(build.round_ids.map(Number));
+  const rounds = (await deps.db.listRounds(o.id)).filter((r) => ids.has(r.id)).sort((a, b) => a.number - b.number);
+  const perRound = await Promise.all(rounds.map(async (r) => ({ r, notes: (await deps.db.listNotes(r.id)).filter(noteGoes) })));
+  const notes = perRound.flatMap(({ r, notes }) => notes.sort((a, b) => a.position - b.position)
+    .map((n) => ({ round: r.number, text: n.text, kind: n.kind === 'question' ? 'question' : 'change' })));
+  const paths = perRound.flatMap(({ notes }) => notes.map((n) => n.photo_path))
+    .filter((p): p is string => typeof p === 'string' && p.startsWith(`${o.id}/`) && !p.includes('..'));
+  const notePhotos = (await Promise.all(paths.map(async (path) => {
+    const url = await deps.db.createNotePhotoUrl(path).catch(() => null);
+    return url === null ? null : { name: baseName(path), url };
+  }))).filter((p) => p !== null);
+  return { roundNumbers: rounds.map((r) => r.number), notes, notePhotos };
 }
 
 if (import.meta.main) {

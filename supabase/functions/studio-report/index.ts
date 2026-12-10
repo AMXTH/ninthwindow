@@ -1,21 +1,93 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type OrderRow } from '../_shared/db.ts';
 import { requireStudio, previewUrlOk } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
+import { sendEmail } from '../_shared/email.ts';
+import { sendText, textBody } from '../_shared/sms.ts';
+import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
+import { dayLine, orderLink } from '../_shared/orders.ts';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const MAX_SUMMARY = 200;
+const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
+/** What failed, by build kind, for the build_failed title. */
+const FAILED: Record<BuildRow['kind'], string> = {
+  build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
+};
+
+/** The owner's alert for a finish_build result: [kind, title head], or null (the client hears instead, or nothing). */
+function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string] | null {
+  switch (result) {
+    case 'testing': return ['build_ready', 'Preview ready'];
+    case 'round_testing': return ['build_ready', 'Round preview ready'];
+    case 'handover_ready': return ['handover_ready', 'Handover ready'];
+    case 'reverted': return ['build_failed', FAILED[build.kind]];
+    default: return null;
+  }
+}
+
+/** '1', '1 and 2', '1, 2 and 3'. */
+const listed = (ns: number[]) => (ns.length < 2 ? ns.join('') : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`);
+
+/**
+ * Tells the client by email and text (each when it can: an email address; a link, a number, consent and texts on).
+ * Never throws and never changes the report's answer; logs reason codes only.
+ */
+async function tellClient(deps: Deps, o: OrderRow, kind: 'app_delivered' | 'round_delivered' | 'app_handover', vars: Record<string, string>) {
+  const secret = deps.env('ORDER_TOKEN_SECRET');
+  const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+  if (o.client_email) {
+    // 10 s, as the alert emails: a hung Resend must not hold the robot's report.
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
+    await sendEmail(o.client_email, kind, { link, number: String(o.number), ...vars },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed)
+      .catch((e) => console.warn('client_email_failed', kind, e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error'));
+  }
+  if (link) {
+    await sendText(deps, { orderId: o.id, phone: o.phone ?? null, consentAt: o.sms_consent_at ?? null, optedOutAt: o.sms_opted_out_at ?? null },
+      textBody(kind, link));
+  }
+}
+
+/** The client's side of a finish_build result: delivered, round_delivered and complete each send an email and a text. */
+async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, build: BuildRow) {
+  if (result !== 'delivered' && result !== 'round_delivered' && result !== 'complete') return;
+  try {
+    const o = await deps.db.getOrder(orderId); // after finish_build: app_url, hosted_until
+    if (!o) return;
+    if (result === 'delivered') {
+      await tellClient(deps, o, 'app_delivered', { app: o.app_url ?? '' });
+    } else if (result === 'round_delivered') {
+      const ids = new Set(build.round_ids.map(Number));
+      const numbers = (await deps.db.listRounds(o.id)).filter((r) => ids.has(r.id)).map((r) => r.number).sort((a, b) => a - b);
+      await tellClient(deps, o, 'round_delivered', { rounds: listed(numbers) });
+    } else {
+      const extra = (await deps.db.getHandoverExtra().catch(() => '')).trim();
+      await tellClient(deps, o, 'app_handover', { until: dayLine(o.hosted_until), extra });
+    }
+  } catch {
+    console.warn('client_message_failed', result);
+  }
+}
 
 /**
  * POST (the studio robot, `Authorization: Bearer <STUDIO_KEY>`), one of:
  *   { buildId, event: 'started', runId }   records the GitHub run id (positive integer). 200 { ok: true }; 409 not_running.
  *   { buildId, event: 'finished', ok, previewUrl?, commit?, summary? }
- *       previewUrl is required when ok, and must be the order's own https address on <slug>.pages.dev (400 bad_preview);
- *       commit is 40 hex characters; summary is up to 200 characters. Success moves the order to testing and raises
- *       build_ready; failure reverts it and raises build_failed (dedupe key <kind>:<buildId>). A build that is no longer
- *       open (stopped, already reported) answers 200 { already: true } and raises nothing.
- * 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found. Logs reason codes only.
+ *       previewUrl is required when ok, and must be the order's own https address on <slug>.pages.dev (400 bad_preview):
+ *       `https://<slug>.pages.dev` (deliver), `https://handover.<slug>.pages.dev` (handover) or one deploy subdomain;
+ *       commit is 40 hex characters; summary is up to 200 characters. finish_build's result decides the effect:
+ *         testing, round_testing  build_ready alert          delivered        app_delivered email and text
+ *         handover_ready          handover_ready alert       round_delivered  round_delivered email and text
+ *         reverted (any kind)     build_failed alert         complete         app_handover email and text (+ handover_extra)
+ *       Alert dedupe keys are <kind>:<buildId>. A build that is no longer open (stopped, already reported, or dropped by
+ *       the stage guard) answers 200 { already: true } and raises and sends nothing.
+ *   { cleanupId, event: 'cleanup', ok }   finishes a running clean-up (done or failed). 200 { ok: true }, or 200
+ *       { already: true } when it is not running (so a late report never fails the studio job).
+ * Exactly one of buildId and cleanupId. 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found. Logs reason
+ * codes only. An email, text or alert that fails never changes the answer.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('studio-report', async (req, origin) => {
@@ -25,12 +97,20 @@ export function makeHandler(deps: Deps) {
 
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req);
-    if (!b || !Number.isSafeInteger(b.buildId) || (b.buildId as number) <= 0) return bad();
-    const buildId = b.buildId as number;
+    if (!b || (b.buildId === undefined) === (b.cleanupId === undefined)) return bad();
+
+    if (b.cleanupId !== undefined) {
+      if (!isId(b.cleanupId) || b.event !== 'cleanup' || typeof b.ok !== 'boolean') return bad();
+      const done = await deps.db.finishCleanup(b.cleanupId, b.ok);
+      return json(done ? { ok: true } : { already: true }, 200, origin);
+    }
+
+    if (!isId(b.buildId)) return bad();
+    const buildId = b.buildId;
 
     if (b.event === 'started') {
-      if (!Number.isSafeInteger(b.runId) || (b.runId as number) <= 0) return bad();
-      if (!(await deps.db.buildRunStarted(buildId, b.runId as number))) return json({ error: 'not_running' }, 409, origin);
+      if (!isId(b.runId)) return bad();
+      if (!(await deps.db.buildRunStarted(buildId, b.runId))) return json({ error: 'not_running' }, 409, origin);
       return json({ ok: true }, 200, origin);
     }
 
@@ -55,11 +135,15 @@ export function makeHandler(deps: Deps) {
     });
     if (result === 'already') return json({ already: true }, 200, origin);
 
-    const kind = result === 'testing' ? 'build_ready' : 'build_failed';
-    await raiseAlert(deps, {
-      orderId: o.id, kind, dedupeKey: `${kind}:${buildId}`, order: { number: o.number, plan: o.plan },
-      title: `${result === 'testing' ? 'Preview ready' : 'Build failed'}: #${o.number} ${o.plan ?? ''}`.trimEnd(),
-    }).catch(() => console.warn('alert_failed', kind));
+    const alert = ownerAlert(result, build);
+    if (alert) {
+      const [kind, head] = alert;
+      await raiseAlert(deps, {
+        orderId: o.id, kind, dedupeKey: `${kind}:${buildId}`, order: { number: o.number, plan: o.plan },
+        title: `${head}: #${o.number} ${o.plan ?? ''}`.trimEnd(),
+      }).catch(() => console.warn('alert_failed', kind));
+    }
+    await clientEffect(deps, result, o.id, build);
     return json({ ok: true }, 200, origin);
   });
 }
