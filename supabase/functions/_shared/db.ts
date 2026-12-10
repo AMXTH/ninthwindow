@@ -289,6 +289,8 @@ export interface Db {
   createUploadUrl(path: string): Promise<string>;
   /** A 5-minute signed read URL for a round's note photo (the private `note-photos` bucket, paths '<order id>/…'). */
   createNotePhotoUrl(path: string): Promise<string>;
+  /** A signed upload URL (Supabase's 2 hours, no upsert) for a note photo in the private `note-photos` bucket. */
+  createNotePhotoUploadUrl(path: string): Promise<string>;
   /** A signed upload URL (Supabase's 2 hours) for the handover zip in the private `handovers` bucket. Upsert: a re-run
    * of the studio's publish job asks again and PUTs the same path (`x-upsert: true`). */
   createHandoverUploadUrl(path: string): Promise<string>;
@@ -415,6 +417,11 @@ export interface Db {
   listRounds(orderId: string): Promise<RoundRow[]>;
   /** SQL save_last_check (0024): the panel's latest check answer, on an active key. False for a revoked or unknown key. */
   saveLastCheck(keyHash: string, items: unknown): Promise<boolean>;
+  /** The saved check answer (notes_keys.last_check) of an active key; null when none, or for a revoked or unknown key. */
+  lastCheck(keyHash: string): Promise<unknown | null>;
+  /** The app slug of the order a pairing code (its hash) belongs to, live or not; null for an unknown code or an order
+   * without a slug. Read only: client-notes checks the asking app before redeeming (spending) the code. */
+  pairCodeSlug(codeHash: string): Promise<string | null>;
   /** SQL mint_pair_code (0024): a pairing code (its hash) valid 10 minutes. wrong_stage unless delivered and not closing. */
   mintPairCode(orderId: string, codeHash: string): Promise<'ok' | 'wrong_stage'>;
   /** SQL redeem_pair_code (0024): trades a code for a device key (both hashes); a 4th active key revokes the oldest. */
@@ -639,6 +646,10 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async createNotePhotoUrl(path) {
       const r = await sb.storage.from('note-photos').createSignedUrl(path, 300);
+      return must(r)!.signedUrl;
+    },
+    async createNotePhotoUploadUrl(path) {
+      const r = await sb.storage.from('note-photos').createSignedUploadUrl(path);
       return must(r)!.signedUrl;
     },
     async createHandoverUploadUrl(path) {
@@ -941,6 +952,17 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async saveLastCheck(keyHash, items) {
       return must(await sb.rpc('save_last_check', { p_key_hash: keyHash, p_items: items })) === true;
+    },
+    async lastCheck(keyHash) {
+      const r = must(await sb.from('notes_keys').select('last_check').eq('key_hash', keyHash).is('revoked_at', null).maybeSingle()) as
+        { last_check: unknown } | null;
+      return r?.last_check ?? null;
+    },
+    async pairCodeSlug(codeHash) {
+      const c = must(await sb.from('pair_codes').select('order_id').eq('code_hash', codeHash).maybeSingle()) as { order_id: string } | null;
+      if (!c) return null;
+      const o = must(await sb.from('orders').select('app_slug').eq('id', c.order_id).maybeSingle()) as { app_slug: string | null } | null;
+      return o?.app_slug ?? null;
     },
     async mintPairCode(orderId, codeHash) {
       return must(await sb.rpc('mint_pair_code', { p_order: orderId, p_code_hash: codeHash })) as 'ok' | 'wrong_stage';
@@ -1451,6 +1473,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
     createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
     createNotePhotoUrl: (path) => Promise.resolve(`https://signed.test/note-photos/${path}?expiresIn=300`),
+    createNotePhotoUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/note-photos/${path}?token=t`),
     createHandoverUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/handovers/${path}?token=t&upsert=true`),
     listOrders: (o) => Promise.resolve(orders.filter((x) => !o.stage || x.stage === o.stage)
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.number - a.number).slice(0, o.limit)
@@ -1864,6 +1887,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const k = activeKey(keyHash);
       if (k) k.last_check = structuredClone(items);
       return Promise.resolve(!!k);
+    },
+    lastCheck: (keyHash) => Promise.resolve(structuredClone(activeKey(keyHash)?.last_check ?? null)),
+    pairCodeSlug(codeHash) {
+      const c = pairCodes.find((x) => x.code_hash === codeHash);
+      return Promise.resolve((c && orders.find((x) => x.id === c.order_id)?.app_slug) ?? null);
     },
     mintPairCode(orderId, codeHash) {
       const o = orders.find((x) => x.id === orderId);

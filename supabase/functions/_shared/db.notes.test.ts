@@ -231,3 +231,43 @@ Deno.test('fake agrees with the SQL: code-point lengths, space/tab/CR/LF trims, 
   assertEquals(await db.redeemPairCode('c1', 'k1'), { outcome: 'expired', orderId: null });
   assertEquals(db.notesKeys.map((x) => x.key_hash), [k]);
 });
+
+Deno.test('lastCheck and the note photo upload URL (fake and real)', async () => {
+  const { db, o } = await setup();
+  assertEquals(await db.mintPairCode(o.id, 'c1'), 'ok');
+  assertEquals((await db.redeemPairCode('c1', 'k1')).outcome, 'ok');
+  assertEquals(await db.lastCheck('k1'), null);
+  await db.saveLastCheck('k1', [{ text: 'a' }]);
+  assertEquals(await db.lastCheck('k1'), [{ text: 'a' }]);
+  assertEquals(await db.lastCheck('nope'), null);
+  await db.revokeNotesKeys(o.id);
+  assertEquals(await db.lastCheck('k1'), null);
+
+  const calls: { method: string; path: string; search: string; headers: Headers }[] = [];
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    calls.push({ method: r.method, path: u.pathname, search: u.search, headers: r.headers });
+    if (u.pathname === '/rest/v1/notes_keys') return Response.json({ last_check: [{ text: 'b' }] });
+    if (u.pathname === '/rest/v1/pair_codes') return u.search.includes('code_hash=eq.ch') ? Response.json({ order_id: 'o9' }) : Response.json(null);
+    if (u.pathname === '/rest/v1/orders') return Response.json({ app_slug: 'nw-qqqqqqqqqq' });
+    if (u.pathname === '/storage/v1/object/upload/sign/note-photos/o1/p.jpg') return Response.json({ url: '/object/upload/sign/note-photos/o1/p.jpg?token=w' });
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  const real = createDb('https://proj.supabase.co', 'service-key', f);
+  assertEquals(await real.lastCheck('kh'), [{ text: 'b' }]);
+  assert(calls[0].search.includes('key_hash=eq.kh') && calls[0].search.includes('revoked_at=is.null'));
+  const up = await real.createNotePhotoUploadUrl('o1/p.jpg');
+  assert(up.startsWith('https://proj.supabase.co/storage/v1/object/upload/sign/note-photos/o1/p.jpg?token=w'));
+  assert(calls[1].headers.get('x-upsert') !== 'true'); // never overwrites a photo
+  assertEquals(await real.pairCodeSlug('ch'), 'nw-qqqqqqqqqq');
+  assert(calls[3].search.includes('id=eq.o9'));
+});
+
+Deno.test('pairCodeSlug: the slug of the code\'s order, without spending the code', async () => {
+  const { db, o } = await setup();
+  assertEquals(await db.mintPairCode(o.id, 'c1'), 'ok');
+  assertEquals(await db.pairCodeSlug('c1'), 'nw-ssssssssss');
+  assertEquals(await db.pairCodeSlug('nope'), null);
+  assertEquals(db.pairCodes[0]!.used_at, null);
+});
