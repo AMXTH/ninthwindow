@@ -1,12 +1,12 @@
 import { json } from '../_shared/http.ts';
-import { type AlertKind, dbFromEnv, type Deps } from '../_shared/db.ts';
+import { type AlertKind, dbFromEnv, type Deps, type OrderDue } from '../_shared/db.ts';
 import { secretMatches } from '../_shared/cron.ts';
 import { deliverAlert, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
-import { startAndDispatch } from '../_shared/studio.ts';
+import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -39,6 +39,30 @@ import { startAndDispatch } from '../_shared/studio.ts';
  *               plan it rings build_failed "Can't auto-start #<n>: no build plan", no_plan:<orderId> (once, not hourly).
  *               busy (the owner got there first) and wrong_stage count as skipped. Counts { started, failed, noPlan,
  *               skipped }, plus deferred when the budget ran out (those orders are candidates again next hour).
+ *   autoRounds  each delivered order whose oldest queued round was sent settings.auto_build_hours ago, with no round in
+ *               testing (the owner is checking one: it is not pulled back), no open build, no flagged note without a
+ *               ruling, and no failed or stopped round build of those rounds (autoRoundCandidates, 0027): a round build of
+ *               its queued rounds is started (by 'auto') and dispatched, as the owner's Start (round_received, build_ready
+ *               and build_failed settled), build_auto:<buildId> "Round auto-build started: #<n> <plan>". A refused dispatch
+ *               re-queues the rounds and rings build_failed (startAndDispatch); the owner takes it from there.
+ *   handovers   handoverCandidates (closing, or the plan ended; no open round or build; no failed or stopped handover): the
+ *               handover build is started (by 'auto') and dispatched. Handover ready comes with the robot's report.
+ *   handoverSend  handoverSendDue (ready settings.handover_auto_hours ago, not sent, no open build, no failed Send to
+ *               client since): the final deliver is started (by 'auto') as Send to client starts it, settling
+ *               handover_ready, handover_soon and build_failed, then handover_auto_sent:<orderId> "Handover sent by
+ *               itself: #<n> <plan>". Runs before handoverRemind, so a handover sent now gets no reminder.
+ *   handoverRemind  handoverRemindDue (one hour before the auto-send): handover_soon:<orderId>, "Handover sends in 1 h:
+ *               #<n> <plan>", once per order.
+ *   promises    missedPromises (0027), an emergency alert each: promise_missed:<orderId> "Promise missed: #<n> <plan>
+ *               (first build)" for a first build past build_due_at, promise_missed:round:<roundId> "... (round <n>)" for a
+ *               round past due_at; once each.
+ *   cleanups    cleanupsDue: each is claimed (one more try) and ops.yml dispatched with its cleanup_id; it stays running
+ *               until the robot reports (studio-report finishes it). A refused dispatch finishes the try as failed. Then
+ *               each clean-up out of tries (5; cleanupsGivenUp) rings cleanup_failed:<id> "Clean-up failed: <slug>
+ *               (<reason>, <n> tries)", once. Counts { due, dispatched, skipped, failed, gaveUp, deferred }.
+ *   Every step that starts a build counts { started, failed, skipped } (+ deferred past the budget); skipped is a
+ *   start_build refusal (busy: the owner got there first, wrong_stage, ...). Started builds are never delivered by the
+ *   hourly job except the handover's final deliver.
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  */
@@ -272,6 +296,150 @@ async function autoBuild(deps: Deps, run: Run) {
   return deferred > 0 ? { ...c, deferred } : c;
 }
 
+/** Raises one alert (marked as tried this run); a failure to deliver counts as failed and the retry step tries again. */
+async function raiseOne(deps: Deps, run: Run, c: { failed: number }, a: Parameters<typeof raiseAlert>[1]) {
+  run.raised.add(a.dedupeKey);
+  try {
+    if ((await raiseAlert(deps, a)) === 'failed') c.failed++;
+  } catch {
+    c.failed++;
+    console.warn('alert_failed', a.kind);
+  }
+}
+
+/** "<head>: #<n> <plan>", the plan left out when there is none. */
+const titled = (head: string, o: { number: number; plan: string | null }) => `${head}: #${o.number} ${o.plan ?? ''}`.trimEnd();
+
+/** Dismisses the order's open alerts of these kinds (logged, never thrown). */
+const settle = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) => () =>
+  deps.db.dismissAlerts(orderId, kinds).then(() => {}, () => console.warn('alert_dismiss_failed', code));
+
+interface StartCounts { started: number; failed: number; skipped: number }
+
+/**
+ * Starts and dispatches a build of `kind` by 'auto' for each row, under the run's budget. `before` may skip a row
+ * (counted skipped); `onStarted` runs between start_build and the dispatch; `after` runs once dispatched.
+ */
+async function startEach(
+  deps: Deps, run: Run, rows: OrderDue[], kind: StudioKind, code: string,
+  opts: {
+    before?: (row: OrderDue) => Promise<boolean>;
+    onStarted?: (row: OrderDue) => () => Promise<void>;
+    after?: (row: OrderDue, buildId: number, c: StartCounts) => Promise<void>;
+  } = {},
+) {
+  const c: StartCounts = { started: 0, failed: 0, skipped: 0 };
+  let deferred = 0;
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      deferred++; // still due next hour
+      continue;
+    }
+    try {
+      if (opts.before && !(await opts.before(row))) {
+        c.skipped++;
+        continue;
+      }
+      const r = await startAndDispatch(deps, row.orderId, kind, 'auto', null, opts.onStarted?.(row));
+      if (r.outcome === 'dispatched' && r.buildId !== null) {
+        c.started++;
+        if (opts.after) await opts.after(row, r.buildId, c);
+      } else if (r.outcome === 'dispatch_failed') {
+        c.failed++; // startAndDispatch put things back and rang build_failed
+        if (r.alertKey) run.raised.add(r.alertKey);
+      } else c.skipped++; // busy (the owner got there first), wrong_stage, no_rounds, rounds_open, ...
+    } catch (e) {
+      c.failed++;
+      console.warn(code, reason(e));
+    }
+  }
+  return deferred > 0 ? { ...c, deferred } : c;
+}
+
+async function autoRounds(deps: Deps, run: Run) {
+  return startEach(deps, run, await deps.db.autoRoundCandidates(), 'round', 'auto_rounds_failed', {
+    onStarted: (row) => settle(deps, row.orderId, RESOLVED_BY.build_started, 'build_started'),
+    after: (row, buildId, c) => raiseOne(deps, run, c, {
+      orderId: row.orderId, kind: 'build_auto', dedupeKey: `build_auto:${buildId}`, order: row,
+      title: titled('Round auto-build started', row),
+    }),
+  });
+}
+
+async function handovers(deps: Deps, run: Run) {
+  return startEach(deps, run, await deps.db.handoverCandidates(), 'handover', 'auto_handover_failed');
+}
+
+async function handoverSend(deps: Deps, run: Run) {
+  return startEach(deps, run, await deps.db.handoverSendDue(), 'deliver', 'auto_send_failed', {
+    // as Send to client: only a ready, unsent handover (a deliver now must be the final one)
+    before: async (row) => {
+      const o = await deps.db.getOrder(row.orderId);
+      return !!o && o.stage === 'delivered' && !!o.handover_ready_at && !o.handover_sent_at;
+    },
+    onStarted: (row) => settle(deps, row.orderId, RESOLVED_BY.handover_sent, 'handover_sent'),
+    after: (row, _buildId, c) => raiseOne(deps, run, c, {
+      orderId: row.orderId, kind: 'handover_auto_sent', dedupeKey: `handover_auto_sent:${row.orderId}`, order: row,
+      title: titled('Handover sent by itself', row),
+    }),
+  });
+}
+
+async function handoverRemind(deps: Deps, run: Run) {
+  const rows = await deps.db.handoverRemindDue();
+  return raiseAll(deps, run, rows.map((o) => ({
+    orderId: o.orderId, kind: 'handover_soon' as AlertKind, dedupeKey: `handover_soon:${o.orderId}`, order: o,
+    title: titled('Handover sends in 1 h', o),
+  })));
+}
+
+async function promises(deps: Deps, run: Run) {
+  const rows = await deps.db.missedPromises();
+  return raiseAll(deps, run, rows.map((p) => ({
+    orderId: p.orderId, kind: 'promise_missed' as AlertKind, order: { number: p.number, plan: p.plan },
+    dedupeKey: p.roundId === null ? `promise_missed:${p.orderId}` : `promise_missed:round:${p.roundId}`,
+    title: `${titled('Promise missed', p)} (${p.roundId === null ? 'first build' : `round ${p.roundNumber}`})`,
+  })));
+}
+
+async function cleanups(deps: Deps, run: Run) {
+  const rows = await deps.db.cleanupsDue();
+  const c = { due: rows.length, dispatched: 0, skipped: 0, failed: 0, gaveUp: 0, deferred: 0 };
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    try {
+      if (!(await deps.db.claimCleanup(row.id))) {
+        c.skipped++; // claimed by another run since it was listed
+        continue;
+      }
+      // running until the robot reports (studio-report's finish_cleanup)
+      if (await dispatchCleanup(deps, row.id)) c.dispatched++;
+      else {
+        c.failed++;
+        await deps.db.finishCleanup(row.id, false);
+      }
+    } catch (e) {
+      c.failed++;
+      console.warn('cleanup_step_failed', reason(e));
+    }
+  }
+  for (const g of await deps.db.cleanupsGivenUp()) {
+    if (overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    c.gaveUp++;
+    await raiseOne(deps, run, c, {
+      orderId: null, kind: 'cleanup_failed', dedupeKey: `cleanup_failed:${g.id}`, order: null,
+      title: `Clean-up failed: ${g.slug} (${g.reason}, ${g.attempts} tries)`,
+    });
+  }
+  return c;
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -298,6 +466,12 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['secondChance', secondChance],
   ['staleBuilds', staleBuilds],
   ['autoBuild', autoBuild],
+  ['autoRounds', autoRounds],
+  ['handovers', handovers],
+  ['handoverSend', handoverSend],
+  ['handoverRemind', handoverRemind],
+  ['promises', promises],
+  ['cleanups', cleanups],
   ['retry', retry],
 ];
 

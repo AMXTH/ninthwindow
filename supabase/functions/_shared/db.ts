@@ -141,6 +141,8 @@ export interface CleanupRow {
 }
 /** An order the hourly job acts on (handover candidates, reminders, auto-sends). */
 export interface OrderDue { orderId: string; number: number; plan: string | null }
+/** SQL missed_promises (0027): a first build (roundId null) or a round past its due time and not delivered. */
+export interface MissedPromise { orderId: string; number: number; plan: string | null; roundId: number | null; roundNumber: number | null }
 /** The handover zip's path in the private `handovers` bucket, as finish_build (0023) records it. */
 export const handoverZipPath = (slug: string, buildId: number) => `${slug}/handover-b${buildId}.zip`;
 /** The plan rules (0023 finish_build): plan length and round limits from the first delivery. Unknown plans get Starter's. */
@@ -467,6 +469,22 @@ export interface Db {
   getHandoverExtra(): Promise<string>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
   getAutoBuildHours(): Promise<number | null>;
+  /** SQL auto_round_candidates (0027): delivered orders whose oldest queued round is auto_build_hours old, with no
+   * round in testing, no open build, no flagged note unruled, no failed or stopped round build of those rounds. */
+  autoRoundCandidates(): Promise<OrderDue[]>;
+  /** SQL missed_promises (0027): first builds past build_due_at before the first delivery; rounds past due_at, not delivered. */
+  missedPromises(): Promise<MissedPromise[]>;
+  /** SQL cleanups_given_up (0027): clean-ups out of tries (5), failed or stuck running, not yet alerted (cleanup_failed:<id>). */
+  cleanupsGivenUp(): Promise<{ id: number; slug: string; reason: CleanupReason; attempts: number }[]>;
+  /** SQL hosting_ending_due (0027): complete orders with a client email whose hosting ends within 7 days, email not sent. */
+  hostingEndingDue(): Promise<{ orderId: string; hostedUntil: string }[]>;
+  /** SQL hosting_expired_due (0027): orders whose hosting has ended and not been expired yet, with the app's slug. */
+  hostingExpiredDue(): Promise<{ orderId: string; slug: string | null }[]>;
+  /** SQL expire_hosting (0027): queues the `expired` clean-up, clears handover_zip_path, writes hosting_expired. False
+   * when the hosting has not ended, or was expired already. */
+  expireHosting(orderId: string): Promise<boolean>;
+  /** Deletes every handover zip under '<slug>/' in the private `handovers` bucket; returns how many (0 when none). */
+  removeHandoverZips(slug: string): Promise<number>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
@@ -951,6 +969,38 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const r = must(await sb.from('settings').select('auto_build_hours').eq('id', 1).single()) as { auto_build_hours: number | null };
       return r.auto_build_hours;
     },
+    async autoRoundCandidates() {
+      return dueRows(must(await sb.rpc('auto_round_candidates')));
+    },
+    async missedPromises() {
+      const rows = (must(await sb.rpc('missed_promises')) as
+        { order_id: string; number: number; plan: string | null; round_id: number | null; round_number: number | null }[] | null) ?? [];
+      return rows.map((r) => ({ orderId: r.order_id, number: r.number, plan: r.plan, roundId: r.round_id, roundNumber: r.round_number }));
+    },
+    async cleanupsGivenUp() {
+      return (must(await sb.rpc('cleanups_given_up')) as { id: number; slug: string; reason: CleanupReason; attempts: number }[] | null) ?? [];
+    },
+    async hostingEndingDue() {
+      const rows = (must(await sb.rpc('hosting_ending_due')) as { order_id: string; hosted_until: string }[] | null) ?? [];
+      return rows.map((r) => ({ orderId: r.order_id, hostedUntil: r.hosted_until }));
+    },
+    async hostingExpiredDue() {
+      const rows = (must(await sb.rpc('hosting_expired_due')) as { order_id: string; slug: string | null }[] | null) ?? [];
+      return rows.map((r) => ({ orderId: r.order_id, slug: r.slug }));
+    },
+    async expireHosting(orderId) {
+      return must(await sb.rpc('expire_hosting', { p_order: orderId })) === true;
+    },
+    async removeHandoverZips(slug) {
+      const bucket = sb.storage.from('handovers');
+      const list = await bucket.list(slug, { limit: 100 });
+      if (list.error) throw new Error('storage_error');
+      const paths = (list.data ?? []).filter((f) => f.id !== null).map((f) => `${slug}/${f.name}`);
+      if (paths.length === 0) return 0;
+      const r = await bucket.remove(paths);
+      if (r.error) throw new Error('storage_error');
+      return paths.length;
+    },
     async setBuildPlan(orderId, text) {
       return must(await sb.rpc('set_build_plan', { p_order: orderId, p_text: text })) === true;
     },
@@ -1102,6 +1152,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   pairCodes: PairCodeRow[];
   notes: NoteRow[];
   cleanups: CleanupRow[];
+  /** The `handovers` bucket's objects (paths). */
+  handoverZips: Set<string>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -1119,6 +1171,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const pairCodes: PairCodeRow[] = [];
   const notes: NoteRow[] = [];
   const cleanups: CleanupRow[] = [];
+  const handoverZips = new Set<string>();
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'> = {
@@ -1297,7 +1350,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1898,6 +1951,80 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         .map((o) => ({ orderId: o.id, number: o.number, plan: o.plan, hasPlan: (o.build_plan ?? '').trim() !== '' })));
     },
     getAutoBuildHours: () => Promise.resolve(settings.auto_build_hours),
+    autoRoundCandidates() {
+      const h = settings.auto_build_hours;
+      if (h === null) return Promise.resolve([]);
+      const oldestQueued = (o: OrderRow) => roundsOf(o.id).filter((r) => r.status === 'queued').map((r) => r.sent_at).sort()[0] ?? null;
+      return Promise.resolve(dueList((o) => {
+        const queued = roundsOf(o.id).filter((r) => r.status === 'queued');
+        const oldest = oldestQueued(o);
+        return o.stage === 'delivered' && !o.handover_ready_at && oldest !== null
+          && new Date(oldest).getTime() + h * HOUR <= now().getTime()
+          && !roundsOf(o.id).some((r) => r.status === 'testing') && !isOpen(o.id)
+          && !notes.some((n) => queued.some((r) => r.id === n.round_id) && n.flagged && n.ruling === null)
+          && !builds.some((b) => b.order_id === o.id && b.kind === 'round' && (b.status === 'failed' || b.status === 'stopped')
+            && b.round_ids.some((id) => queued.some((r) => r.id === id)));
+      }, (o) => oldestQueued(o) ?? ''));
+    },
+    missedPromises() {
+      const t = now().getTime();
+      const out: (MissedPromise & { due: string })[] = [];
+      for (const o of orders) {
+        const due = o.build_due_at ?? (o.approved_at ? new Date(new Date(o.approved_at).getTime() + 48 * HOUR).toISOString() : null);
+        if (['approved', 'building', 'testing'].includes(o.stage) && !o.delivered_at && due && new Date(due).getTime() <= t
+          && !['refunding', 'refunded'].includes(o.payment_state ?? '')) {
+          out.push({ orderId: o.id, number: o.number, plan: o.plan, roundId: null, roundNumber: null, due });
+        }
+        if (o.stage !== 'delivered') continue;
+        for (const r of roundsOf(o.id)) {
+          if (OPEN_ROUND.includes(r.status) && r.due_at && new Date(r.due_at).getTime() <= t) {
+            out.push({ orderId: o.id, number: o.number, plan: o.plan, roundId: r.id, roundNumber: r.number, due: r.due_at });
+          }
+        }
+      }
+      return Promise.resolve(out.sort((a, b) => a.due.localeCompare(b.due) || (a.roundId ?? -1) - (b.roundId ?? -1))
+        .map(({ due: _d, ...m }) => m));
+    },
+    cleanupsGivenUp() {
+      const hourAgo = now().getTime() - HOUR;
+      return Promise.resolve(cleanups
+        .filter((c) => c.attempts >= 5
+          && (c.status === 'failed' || (c.status === 'running' && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
+          && !ownerAlerts.some((a) => a.dedupe_key === `cleanup_failed:${c.id}`))
+        .sort((a, b) => a.id - b.id)
+        .map((c) => ({ id: c.id, slug: c.slug, reason: c.reason, attempts: c.attempts })));
+    },
+    hostingEndingDue() {
+      const t = now().getTime();
+      return Promise.resolve(orders
+        .filter((o) => o.stage === 'complete' && !!o.hosted_until && new Date(o.hosted_until).getTime() > t
+          && new Date(o.hosted_until).getTime() <= t + 7 * DAY && !!o.client_email
+          && !orderEvents.some((e) => e.order_id === o.id && e.kind === 'email_hosting_ending' && e.detail.sent_at))
+        .sort((a, b) => a.hosted_until!.localeCompare(b.hosted_until!))
+        .map((o) => ({ orderId: o.id, hostedUntil: o.hosted_until! })));
+    },
+    hostingExpiredDue() {
+      return Promise.resolve(orders
+        .filter((o) => !!o.hosted_until && new Date(o.hosted_until).getTime() <= now().getTime()
+          && !orderEvents.some((e) => e.order_id === o.id && e.kind === 'hosting_expired'))
+        .sort((a, b) => a.hosted_until!.localeCompare(b.hosted_until!))
+        .map((o) => ({ orderId: o.id, slug: o.app_slug ?? null })));
+    },
+    expireHosting(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || !o.hosted_until || new Date(o.hosted_until).getTime() > now().getTime()) return Promise.resolve(false);
+      if (orderEvents.some((e) => e.order_id === orderId && e.kind === 'hosting_expired')) return Promise.resolve(false);
+      if (o.app_slug) queueCleanup(o.app_slug, 'expired');
+      const zip = !!o.handover_zip_path;
+      o.handover_zip_path = null;
+      ev(orderId, 'hosting_expired', { slug: o.app_slug ?? null, zip });
+      return Promise.resolve(true);
+    },
+    removeHandoverZips(slug) {
+      const gone = [...handoverZips].filter((p) => p.startsWith(`${slug}/`));
+      for (const p of gone) handoverZips.delete(p);
+      return Promise.resolve(gone.length);
+    },
     setBuildPlan(orderId, text) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || !['submitted', 'brief', 'approved', 'testing'].includes(o.stage)) return Promise.resolve(false);

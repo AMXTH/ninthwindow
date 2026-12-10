@@ -423,7 +423,8 @@ Deno.test('orphanUploads and orphanBriefs: a storage failure on one folder is co
 
 Deno.test('the orphan sweeps run last, after holds, capturing and stuck', async () => {
   const r = await run(setup());
-  assertEquals(Object.keys(r.body.steps), ['reminders', 'expire', 'holds', 'keepalive', 'rateHits', 'capturing', 'stuck', 'orphanUploads', 'orphanBriefs']);
+  assertEquals(Object.keys(r.body.steps), ['reminders', 'expire', 'holds', 'keepalive', 'rateHits', 'capturing', 'stuck', 'hostingEnding', 'hostingExpired',
+    'orphanUploads', 'orphanBriefs']);
 });
 
 Deno.test('the orphan sweeps stop at the 45 s budget: the rest are deferred (counts only) and left for tomorrow', async () => {
@@ -457,4 +458,82 @@ Deno.test('the orphan sweeps stop at the 45 s budget: the rest are deferred (cou
   const next = await run(s);
   assertEquals(next.body.steps.orphanUploads.deferred + next.body.steps.orphanBriefs.deferred, 0);
   assertEquals([s.db.objects.size, s.db.briefObjects.size], [0, 0]);
+});
+
+// ---------- Task 15: the end of hosting ----------
+
+/** A finished order hosted until `inDays` from the clock, its handover zip in the `handovers` bucket. */
+async function seedHosted(s: ReturnType<typeof setup>, inDays: number, over = {}) {
+  const o = await seedOrder(s.db, {
+    id: crypto.randomUUID(), stage: 'complete', payment_state: 'captured', app_slug: 'nw-abcdefghij', app_url: 'https://nw-abcdefghij.pages.dev',
+    delivered_at: new Date(T0.getTime() - 40 * DAY).toISOString(), handover_sent_at: new Date(T0.getTime() - (30 - inDays) * DAY).toISOString(),
+    hosted_until: new Date(T0.getTime() + inDays * DAY).toISOString(), handover_zip_path: 'nw-abcdefghij/handover-b7.zip', ...over,
+  });
+  if (o.handover_zip_path) s.db.handoverZips.add(o.handover_zip_path);
+  return o;
+}
+
+Deno.test('hostingEnding: 7 days before hosted_until the client gets the hosting_ending email, once, with their order link and the date', async () => {
+  const s = setup();
+  const o = await seedHosted(s, 6.5, { number: 1007 });
+  await seedHosted(s, 8, { number: 1008, app_slug: 'nw-bbbbbbbbbb', handover_zip_path: null }); // not yet
+  const r = await run(s);
+  assertEquals(r.body.steps.hostingEnding, { due: 1, sent: 1, skipped: 0, failed: 0 });
+  assertEquals(s.mail.length, 1);
+  assertEquals(s.mail[0].to, o.client_email);
+  assert(s.mail[0].body.includes('We host your app for order #1007 until Sat 12 Dec 2026.'), s.mail[0].body);
+  assert(s.mail[0].body.includes('https://ninthwindow.app/#order-'), 'the order page link');
+  assert(s.db.orderEvents.some((e) => e.order_id === o.id && e.kind === 'email_hosting_ending' && e.detail.sent_at));
+  assert(!r.text.includes(o.id) && !r.text.includes('1007') && !r.text.includes('ann@'), 'counts only');
+
+  s.setClock(new Date(T0.getTime() + DAY));
+  const next = await run(s);
+  assertEquals(next.body.steps.hostingEnding, { due: 1, sent: 1, skipped: 0, failed: 0 }, 'the other order\'s turn');
+  assertEquals(s.mail.length, 2, 'the first is not sent again');
+});
+
+Deno.test('hostingEnding: a failed send releases the claim and tomorrow\'s run sends it; no client email: nothing', async () => {
+  const s = setup({ resendReplies: [500] });
+  await seedHosted(s, 5);
+  await seedHosted(s, 5, { number: 1002, client_email: null, app_slug: 'nw-bbbbbbbbbb' });
+  const r = await run(s);
+  assertEquals(r.body.steps.hostingEnding, { due: 1, sent: 0, skipped: 0, failed: 1 });
+  assertEquals(r.body.ok, false);
+  assert(r.logs.includes('hosting_ending_failed'), r.logs);
+  assert(!s.db.orderEvents.some((e) => e.kind === 'email_hosting_ending'), 'claim released');
+  s.setClock(new Date(T0.getTime() + DAY));
+  const next = await run(s);
+  assertEquals(next.body.steps.hostingEnding, { due: 1, sent: 1, skipped: 0, failed: 0 });
+  assertEquals(s.mail.length, 1);
+});
+
+Deno.test('hostingExpired: after hosted_until the zip is deleted, an expired clean-up is queued and the zip path cleared, once', async () => {
+  const s = setup();
+  const o = await seedHosted(s, -0.5);
+  s.db.handoverZips.add('nw-abcdefghij/handover-b5.zip'); // an older zip of the same app
+  s.db.handoverZips.add('nw-zzzzzzzzzz/handover-b2.zip'); // another app's
+  const live = await seedHosted(s, 3, { number: 1002, app_slug: 'nw-bbbbbbbbbb', handover_zip_path: 'nw-bbbbbbbbbb/handover-b9.zip' });
+  const r = await run(s);
+  assertEquals(r.body.steps.hostingExpired, { due: 1, expired: 1, zips: 2, failed: 0 });
+  assertEquals([...s.db.handoverZips].sort(), ['nw-bbbbbbbbbb/handover-b9.zip', 'nw-zzzzzzzzzz/handover-b2.zip']);
+  assertEquals(o.handover_zip_path, null);
+  assertEquals(live.handover_zip_path, 'nw-bbbbbbbbbb/handover-b9.zip');
+  assertEquals(s.db.cleanups.map((c) => [c.slug, c.reason, c.status]), [['nw-abcdefghij', 'expired', 'pending']]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hosting_expired').map((e) => [e.order_id, e.detail]),
+    [[o.id, { slug: 'nw-abcdefghij', zip: true }]]);
+  assertEquals(r.body.steps.hostingEnding.due, 1, 'the live one only: no reminder once hosting has ended');
+  const again = await run(s);
+  assertEquals(again.body.steps.hostingExpired, { due: 0, expired: 0, zips: 0, failed: 0 });
+  assertEquals(s.db.cleanups.length, 1);
+});
+
+Deno.test('hostingExpired: a storage failure leaves the order for tomorrow (nothing expired, nothing queued)', async () => {
+  const s = setup();
+  const o = await seedHosted(s, -1);
+  s.db.removeHandoverZips = () => Promise.reject(new Error('storage_error'));
+  const r = await run(s);
+  assertEquals(r.body.steps.hostingExpired, { due: 1, expired: 0, zips: 0, failed: 1 });
+  assertEquals(r.body.ok, false);
+  assert(r.logs.includes('hosting_expire_failed storage_error'), r.logs);
+  assertEquals([o.handover_zip_path, s.db.cleanups.length], ['nw-abcdefghij/handover-b7.zip', 0]);
 });
