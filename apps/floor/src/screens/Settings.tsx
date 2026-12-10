@@ -47,6 +47,8 @@ export function Settings() {
           <Alerts settings={s} save={save} />
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
+          <HandoverHours hours={s.handoverAutoHours ?? 6} save={save} />
+          <HandoverExtra text={s.handoverExtra ?? ''} save={save} />
           <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
           <Texts on={s.smsEnabled} save={save} />
         </>
@@ -188,6 +190,47 @@ function BriefHours({ hours, save }: { hours: number; save: Save }) {
         <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ briefHours: n }))}>Save</Key>
       </div>
       {!valid && value !== '' && <p className="nw-error">A whole number from 24 to 168.</p>}
+      <Said note={note} />
+    </Card>
+  );
+}
+
+function HandoverHours({ hours, save }: { hours: number; save: Save }) {
+  const [value, setValue] = useState(String(hours));
+  const [note, setNote] = useState<Note>(null);
+  const id = useId();
+  useEffect(() => setValue(String(hours)), [hours]);
+  const n = Number(value);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 47;
+  return (
+    <Card className="fl-set">
+      <label htmlFor={id}><h2>Handover wait (hours)</h2></label>
+      <p className="nw-sm">After a handover is ready for your check, it goes to the client by itself after this many hours: 1 to 47. You get a reminder an hour before.</p>
+      <div className="nw-row">
+        <input id={id} className="nw-field fl-hours" type="number" inputMode="numeric" min={1} max={47} step={1} value={value}
+          onChange={(e) => { setValue(e.target.value); setNote(null); }} />
+        <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ handoverAutoHours: n }))}>Save</Key>
+      </div>
+      {!valid && value !== '' && <p className="nw-error">A whole number from 1 to 47.</p>}
+      <Said note={note} />
+    </Card>
+  );
+}
+
+const MAX_EXTRA = 2000;
+function HandoverExtra({ text, save }: { text: string; save: Save }) {
+  const [value, setValue] = useState(text);
+  const [note, setNote] = useState<Note>(null);
+  const id = useId();
+  useEffect(() => setValue(text), [text]);
+  return (
+    <Card className="fl-set">
+      <label htmlFor={id}><h2>Handover email extra</h2></label>
+      <p className="nw-sm">An optional block added to the handover email, such as how to reach you. Leave it empty for none.</p>
+      <textarea id={id} className="nw-field fl-build__note" value={value} maxLength={MAX_EXTRA}
+        onChange={(e) => { setValue(e.target.value); setNote(null); }} />
+      <p className="nw-sm">{value.length.toLocaleString('en-US')} / {MAX_EXTRA.toLocaleString('en-US')} characters</p>
+      <Key tone="dark" disabled={value.trim() === text.trim()} onPress={async () => setNote(await save({ handoverExtra: value.trim() }))}>Save</Key>
       <Said note={note} />
     </Card>
   );

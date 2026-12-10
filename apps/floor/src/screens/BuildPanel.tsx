@@ -91,6 +91,7 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         <div className="fl-build__state">
           <div className="fl-keys">
             {order.previewUrl && <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
+            <Key tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>
             <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>
           </div>
           {sendingBack && (

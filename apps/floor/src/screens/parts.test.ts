@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test as it, test } from 'vitest';
 import { OwnerError } from '../api.ts';
 import { buildEndWords, failWords } from './parts.tsx';
 
@@ -37,4 +37,21 @@ test('buildEndWords turns the robot\'s job failures into plain words', () => {
   expect(buildEndWords('stopped', null)).toBe('you stopped it');
   expect(buildEndWords('failed', 'failed in job: mystery')).toBe('failed in job: mystery');
   expect(buildEndWords('failed', null)).toBe('no reason was given');
+});
+
+describe('countdown words', () => {
+  const now = Date.parse('2030-12-10T15:00:00Z');
+  it('due, auto-start and round badges', async () => {
+    const { dueWords, autoWords, roundBadge, soonStamp } = await import('./parts.tsx');
+    expect(dueWords('2030-12-10T18:00:00Z', now)).toBe('due in 3 h');
+    expect(dueWords('2030-12-10T15:30:00Z', now)).toBe('due within the hour');
+    expect(dueWords('2030-12-10T14:00:00Z', now)).toBe('overdue');
+    expect(autoWords('2030-12-10T18:00:00Z', now)).toBe('auto-starts in 3 h');
+    expect(autoWords('2030-12-10T14:00:00Z', now)).toBe('auto-start is due');
+    expect(roundBadge(2, 'building')).toBe('Round 2 · building');
+    expect(roundBadge(2, 'testing')).toBe('Round 2 · check it');
+    expect(roundBadge(2, 'queued')).toBe('Round 2 · in the queue');
+    expect(soonStamp('2030-12-10T21:05:00Z', now)).toBe('4:05 pm ET');
+    expect(soonStamp('2030-12-11T21:05:00Z', now)).toBe('Wed 11 Dec, 4:05 pm ET');
+  });
 });

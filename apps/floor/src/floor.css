@@ -162,3 +162,24 @@ textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMon
 .fl-switch:focus-visible { outline: none; box-shadow: inset 0 2px 4px rgba(20, 21, 24, .18), var(--focus); }
 .fl-switch:disabled { opacity: .6; }
 .fl-switch::after { content: ''; position: absolute; inset: -4px; }
+
+/* Task 17: rounds, handover, money, queues */
+.fl-rounds, .fl-handover, .fl-money, .fl-queue { display: grid; gap: 10px; }
+.fl-rounds p, .fl-handover p, .fl-money p { overflow-wrap: anywhere; }
+.fl-rounds .nw-key, .fl-handover .nw-key, .fl-money .nw-key, .nw-sheet .nw-key { justify-content: center; text-align: center; text-decoration: none; min-height: 44px; }
+.fl-round { display: grid; gap: 8px; box-shadow: none; padding: 4px 0; background: transparent; }
+.fl-round h3 { margin: 0; font-size: 16px; }
+.fl-notes { display: grid; gap: 8px; }
+.fl-note { display: grid; gap: 6px; padding: 10px 12px; border-radius: 14px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
+.fl-note--flag { background: #fff4d6; box-shadow: inset 0 0 0 2px #f2a516; }
+.fl-flagword { color: #7a5000; }
+.fl-note__photo img { display: block; max-width: 100%; max-height: 160px; border-radius: 12px; }
+.fl-rule, .fl-rule__reason { display: grid; gap: 8px; }
+.fl-words summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
+.fl-words__text { white-space: pre-wrap; margin: 0; }
+.fl-queue__row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; color: inherit; text-decoration: none; }
+.fl-queue .fl-plain { display: grid; gap: 4px; }
+.fl-roundbadge { font-weight: 700; }
+.fl-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.fl-check input { width: 24px; height: 24px; }
+@media (prefers-reduced-motion: reduce) { .fl-rounds *, .fl-handover *, .fl-money * { transition: none !important; animation: none !important; } }

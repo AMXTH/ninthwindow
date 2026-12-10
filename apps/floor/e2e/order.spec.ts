@@ -274,7 +274,7 @@ test('Build panel: a testing order opens the preview in a new tab, and Send back
   await expect(link).toHaveAttribute('href', 'https://preview.example.test/plants');
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-  await expect(page.getByRole('button', { name: 'Deliver' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Deliver' })).toBeVisible(); // Deliver sits beside Send back at testing (Task 17)
   await page.getByRole('button', { name: 'Send back' }).click();
   await page.getByRole('textbox', { name: 'What should change?' }).fill('Make the header greener');
   await page.getByRole('button', { name: 'Build again' }).click();

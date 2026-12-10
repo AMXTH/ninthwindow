@@ -29,6 +29,15 @@ function cards(summary: unknown) {
 const dueAt = (o: OrderRow, briefHours: number) =>
   o.created_at ? new Date(new Date(o.created_at).getTime() + briefHours * HOUR).toISOString() : null;
 
+/** The round that matters to the owner now: one to check (testing), else one building, else the oldest queued; null when none is open. */
+function openRound<R extends { number: number; status: string }>(rounds: R[]): R | null {
+  for (const st of ['testing', 'building', 'queued']) {
+    const r = rounds.find((x) => x.status === st);
+    if (r) return r;
+  }
+  return null;
+}
+
 /** The typed confirm: the order's number, as a number or as text ("1001", " #1001 "). */
 const confirmed = (c: unknown, n: number) =>
   typeof c === 'number' ? c === n : typeof c === 'string' && c.trim().replace(/^#/, '') === String(n);
@@ -190,6 +199,8 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
  *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
+ *                              order.hasFeeIntent: the brief fee has its own payment (cancel_refund's feeToo needs it).
+ *                              In the list, a delivered order with an open round carries round { number, status }.
  *                              The order path (Plan 3a-2): rounds, oldest first, each with its notes (flag reason, the
  *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
@@ -218,12 +229,19 @@ export function makeHandler(deps: Deps) {
       if (b.list !== true || b.orderId !== undefined || b.reveal !== undefined) return bad();
       if (b.stage !== undefined && (typeof b.stage !== 'string' || !STAGES.includes(b.stage))) return bad();
       const rows = await deps.db.listOrders({ stage: b.stage as string | undefined, limit: MAX_LIST });
+      // a delivered order's open round, for its row's badge
+      const open = new Map<string, { number: number; status: string }>();
+      await Promise.all(rows.filter((o) => o.stage === 'delivered').map(async (o) => {
+        const r = openRound(await deps.db.listRounds(o.id));
+        if (r) open.set(o.id, { number: r.number, status: r.status });
+      }));
       return json({
         orders: rows.map((o) => ({
           id: o.id, number: o.number, firstName: o.first_name ?? '', plan: o.plan, stage: o.stage, paymentState: o.payment_state,
           nextDeadline: o.stage === 'submitted' && o.payment_state ? { kind: 'brief_due', at: dueAt(o, settings.briefHours) }
             : o.stage === 'brief' && o.payment_state === 'held' && o.hold_expires_at ? { kind: 'hold_ends', at: o.hold_expires_at }
             : null,
+          ...(open.has(o.id) ? { round: open.get(o.id) } : {}),
         })),
       }, 200, origin);
     }
@@ -286,6 +304,7 @@ export function makeHandler(deps: Deps) {
         feeCents: o.fee_cents, holdCents: o.hold_cents, holdExpiresAt: o.hold_expires_at, createdAt: o.created_at ?? null,
         dueAt: dueAt(o, settings.briefHours), briefVersion: o.brief_version ?? 0, briefChanges: o.brief_changes ?? 0,
         secondChanceUntil: o.second_chance_until ?? null, // spec §13: the end of the window to confirm the card again
+        hasFeeIntent: !!o.fee_intent, // the Floor offers "Refund the brief fee too" only when there is a fee payment to refund
       },
       summary: cards(o.summary),
       refLinks: refLinks(o.answers),

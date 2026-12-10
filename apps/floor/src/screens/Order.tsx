@@ -9,6 +9,9 @@ import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { BriefComposer } from './BriefComposer.tsx';
 import { BuildPanel } from './BuildPanel.tsx';
+import { HandoverPanel } from './HandoverPanel.tsx';
+import { MoneyPanel } from './MoneyPanel.tsx';
+import { RoundsPanel } from './RoundsPanel.tsx';
 import { dollars, failWords, Loading, shortDate, stamp, StagePill, useOwner } from './parts.tsx';
 
 /** The payment in one line: "$15 paid · $84 held · approve by Thu 10 Dec", or the problem in plain words. */
@@ -204,6 +207,10 @@ export function Order({ id }: { id: string }) {
 
       {(o.stage === 'submitted' || o.stage === 'brief') && <BriefComposer key={o.id} order={o} onSent={briefSent} onStale={load.reload} />}
       {BUILD_STAGES.includes(o.stage) && <BuildPanel key={`build-${o.id}`} order={v} onChanged={load.reload} />}
+      {o.stage === 'delivered' && (v.handover
+        ? <HandoverPanel key={`handover-${o.id}`} order={v} onChanged={load.reload} />
+        : <RoundsPanel key={`rounds-${o.id}`} order={v} onChanged={load.reload} />)}
+      <MoneyPanel key={`money-${o.id}`} order={v} onChanged={load.reload} />
       {v.briefs.length > 0 && (
         <Card className="fl-sent">
           <h2>Briefs sent</h2>

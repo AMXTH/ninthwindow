@@ -59,7 +59,7 @@ Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a t
   assertEquals(body.order, {
     id: o.id, number: 1001, firstName: 'Ann', plan: 'two_weeks', stage: 'brief', paymentState: 'held', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', dueAt: '2026-12-09T10:00:00.000Z',
-    briefVersion: 2, briefChanges: 1, secondChanceUntil: null,
+    briefVersion: 2, briefChanges: 1, secondChanceUntil: null, hasFeeIntent: true,
   });
   // the second chance's window, once open (0018)
   o.second_chance_until = '2026-12-09T10:00:00.000Z';
@@ -184,6 +184,26 @@ Deno.test('owner-order: rounds with their notes, rulings, photos and raw words; 
     [1, true, '2026-12-19T10:00:00.000Z', '2026-12-06T09:00:00.000Z', null, null]);
   const early = await (await call(s, { orderId: (await seedOrder(s.db, { number: 2 })).id })).json();
   assertEquals([early.rounds, early.keysActive, early.test, early.handover, early.roundsLeft.open], [[], 0, false, null, false]);
+});
+
+Deno.test('owner-order: hasFeeIntent tells whether the brief fee has its own payment; delivered list rows carry the open round', async () => {
+  const s = setupOwner();
+  const withFee = await seedOrder(s.db, { number: 1 });
+  const noFee = await seedOrder(s.db, { number: 2, fee_intent: null });
+  assertEquals((await (await call(s, { orderId: withFee.id })).json()).order.hasFeeIntent, true);
+  assertEquals((await (await call(s, { orderId: noFee.id })).json()).order.hasFeeIntent, false);
+  const d = await seedOrder(s.db, { number: 3, stage: 'delivered', payment_state: 'captured' });
+  const plain = await seedOrder(s.db, { number: 4, stage: 'delivered', payment_state: 'captured' });
+  const push = (id: number, order: string, number: number, status: 'queued' | 'building' | 'testing' | 'delivered') =>
+    s.db.rounds.push({ id, order_id: order, number, status, sent_at: 'x', due_at: null, delivered_at: null, counted: true, raw_words: null });
+  push(1, d.id, 1, 'delivered');
+  push(2, d.id, 2, 'queued');
+  push(3, d.id, 3, 'testing');
+  push(4, plain.id, 1, 'delivered');
+  const rows = (await (await call(s, { list: true })).json()).orders as { number: number; round?: unknown }[];
+  assertEquals(rows.find((o) => o.number === 3)!.round, { number: 3, status: 'testing' });
+  assertEquals('round' in rows.find((o) => o.number === 4)!, false);
+  assertEquals('round' in rows.find((o) => o.number === 1)!, false);
 });
 
 Deno.test('owner-order: handover is null until ready; then readyAt, the auto-send time, the zip and the final address', async () => {

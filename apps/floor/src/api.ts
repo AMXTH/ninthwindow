@@ -67,7 +67,23 @@ export async function ownerFetch<T = unknown>(path: string, { timeoutMs, ...init
 
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
-  | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
+  | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired' | 'refunding' | 'refunded';
+
+export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
+/** One line of a round (owner-order). `ruling` is the owner's call on a flagged line; `reason` is why it was flagged. */
+export type RoundNote = {
+  id: number; text: string; kind: 'change' | 'question'; tag: string | null; flagged: boolean; reason: string | null;
+  ruling: 'struck' | 'let_through' | null; rulingReason: string | null; photoUrl: string | null;
+};
+export type Round = {
+  id: number; number: number; status: RoundStatus; sentAt: string; dueAt: string | null; deliveredAt: string | null;
+  rawWords: string | null; notes: RoundNote[];
+};
+/** The Builds and Changes queues on the Floor (owner-floor). autoStartsAt is null when auto-start is off or does not apply. */
+export type BuildQueueRow = { orderId: string; number: number; firstName: string; dueAt: string | null; autoStartsAt: string | null };
+export type ChangeQueueRow = {
+  orderId: string; number: number; firstName: string; round: number; status: RoundStatus; dueAt: string | null; autoStartsAt: string | null;
+};
 
 /** owner-floor */
 export type FloorView = {
@@ -77,12 +93,15 @@ export type FloorView = {
   needsYou: { id: number; kind: string; orderId: string | null; number: number | null; title: string; createdAt: string; priority: number }[];
   /** Key dates within 5 days of expiring, or past. They are not alerts: they leave when the date is edited or removed. */
   keys: { key: string; label: string; expires: string; doc: string; daysLeft: number }[];
+  queues?: { builds: BuildQueueRow[]; changes: ChangeQueueRow[] };
 };
 
 /** owner-order { list: true } */
 export type OrderRow = {
   id: string; number: number; firstName: string; plan: string; stage: Stage; paymentState: PaymentState | null;
   nextDeadline: { kind: 'brief_due' | 'hold_ends'; at: string | null } | null;
+  /** A delivered order's open round, for the row's badge. */
+  round?: { number: number; status: RoundStatus };
 };
 
 /** owner-order { orderId } */
@@ -93,6 +112,8 @@ export type OwnerOrder = {
     briefVersion: number; briefChanges: number;
     /** The end of the client's one second chance to confirm their card (spec §13), or null when none was opened. */
     secondChanceUntil: string | null;
+    /** The brief fee has its own payment, so "Refund the brief fee too" can be offered. */
+    hasFeeIntent?: boolean;
   };
   summary: { key: string; title: string; text: string; flagged: boolean; note: string }[];
   refLinks: { url: string; note: string }[];
@@ -112,6 +133,17 @@ export type OwnerOrder = {
   approvedAt: string | null;
   /** Hours after approval when the build starts by itself, or null when that is off. */
   autoBuildHours: number | null;
+  /** The order path (Plan 3a-2). Absent from an older server's answer. */
+  rounds?: Round[];
+  roundsLeft?: { left: number; perDay: boolean; open: boolean; reason: string | null };
+  planEndsAt?: string | null;
+  pausedAt?: string | null;
+  closingAt?: string | null;
+  /** How many of the client's phones are paired to the notes panel. */
+  keysActive?: number;
+  test?: boolean;
+  /** Null until the handover is ready (Close job, then the robot's build and check). */
+  handover?: { readyAt: string; autoSendAt: string | null; sentAt: string | null; zipPath: string | null; finalUrl: string | null } | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
 };

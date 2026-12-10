@@ -3,7 +3,7 @@ import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import type { OrderRow, Stage } from '../api.ts';
 import { go, useRoute } from '../router.ts';
 import { StageFilter } from './StageFilter.tsx';
-import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, shortDate, StagePill, useOwner } from './parts.tsx';
+import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, roundBadge, shortDate, StagePill, useOwner } from './parts.tsx';
 
 function deadline(d: OrderRow['nextDeadline']): string | null {
   if (!d?.at) return null;
@@ -50,6 +50,7 @@ export function Orders() {
                     {o.paymentState ? ` · ${PAYMENT_WORDS[o.paymentState] ?? o.paymentState}` : ''}
                   </span>
                   <StagePill stage={o.stage} />
+                  {o.round && <span className="nw-sm fl-roundbadge">{roundBadge(o.round.number, o.round.status)}</span>}
                   {due && <span className="fl-due">{due}</span>}
                 </span>
                 <Chevron />

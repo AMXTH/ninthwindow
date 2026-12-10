@@ -92,3 +92,43 @@ Deno.test("owner-floor: a key's days left count from the owner's day (Eastern), 
   const midnight = makeHandler({ ...s.deps, now: () => new Date('2026-12-11T05:00:00Z') })(ownerReq(undefined, 'GET'));
   assertEquals((await (await midnight).json()).keys.map((k: { daysLeft: number }) => k.daysLeft), [0]);
 });
+
+Deno.test('owner-floor: the Builds queue lists approved orders by promise, with auto-start times; a build that has run clears it', async () => {
+  const s = setupOwner();
+  s.db.settings.auto_build_hours = 6;
+  const a = await seedOrder(s.db, { number: 21, first_name: 'Late', stage: 'approved', payment_state: 'captured', build_plan: 'p', approved_at: '2026-12-05T10:00:00.000Z', build_due_at: '2026-12-07T10:00:00.000Z' });
+  const b = await seedOrder(s.db, { number: 22, first_name: 'Soon', stage: 'approved', payment_state: 'captured', build_plan: 'p', approved_at: '2026-12-04T10:00:00.000Z', build_due_at: '2026-12-06T10:00:00.000Z' });
+  await seedOrder(s.db, { number: 23, stage: 'testing', payment_state: 'captured' });
+  let body = await (await get(s)).json();
+  assertEquals(body.queues.builds, [
+    { orderId: b.id, number: 22, firstName: 'Soon', dueAt: '2026-12-06T10:00:00.000Z', autoStartsAt: '2026-12-04T16:00:00.000Z' },
+    { orderId: a.id, number: 21, firstName: 'Late', dueAt: '2026-12-07T10:00:00.000Z', autoStartsAt: '2026-12-05T16:00:00.000Z' },
+  ]);
+  assertEquals(body.queues.changes, []);
+  // a build that failed (the order is back at approved) never auto-starts again; with auto-start off, none does
+  const started = await s.db.startBuild(b.id, 'build', 'owner', null);
+  assertEquals(started.outcome, 'started');
+  await s.db.finishBuild(started.buildId!, { ok: false, previewUrl: null, commit: null, summary: 'x' });
+  body = await (await get(s)).json();
+  assertEquals(body.queues.builds.map((x: { number: number; autoStartsAt: string | null }) => [x.number, x.autoStartsAt === null]), [[22, true], [21, false]]);
+  s.db.settings.auto_build_hours = null;
+  body = await (await get(s)).json();
+  assertEquals(body.queues.builds.map((x: { autoStartsAt: string | null }) => x.autoStartsAt), [null, null]);
+});
+
+Deno.test('owner-floor: the Changes queue lists open rounds of delivered orders, oldest due first; only queued ones auto-start', async () => {
+  const s = setupOwner();
+  s.db.settings.auto_build_hours = 3;
+  const o1 = await seedOrder(s.db, { number: 31, first_name: 'Ann', stage: 'delivered', payment_state: 'captured' });
+  const o2 = await seedOrder(s.db, { number: 32, first_name: 'Bo', stage: 'delivered', payment_state: 'captured' });
+  const round = (id: number, order: string, number: number, status: 'queued' | 'building' | 'testing' | 'delivered' | 'returned', sent: string, due: string) =>
+    s.db.rounds.push({ id, order_id: order, number, status, sent_at: sent, due_at: due, delivered_at: null, counted: true, raw_words: null });
+  round(1, o1.id, 1, 'delivered', '2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z');
+  round(2, o1.id, 2, 'queued', '2026-12-06T12:00:00.000Z', '2026-12-07T12:00:00.000Z');
+  round(3, o2.id, 1, 'testing', '2026-12-05T09:00:00.000Z', '2026-12-06T09:00:00.000Z');
+  const body = await (await get(s)).json();
+  assertEquals(body.queues.changes, [
+    { orderId: o2.id, number: 32, firstName: 'Bo', round: 1, status: 'testing', dueAt: '2026-12-06T09:00:00.000Z', autoStartsAt: null },
+    { orderId: o1.id, number: 31, firstName: 'Ann', round: 2, status: 'queued', dueAt: '2026-12-07T12:00:00.000Z', autoStartsAt: '2026-12-06T15:00:00.000Z' },
+  ]);
+});
