@@ -135,15 +135,23 @@ Deno.test('checkItems never drops or invents: untraceable lines are refused and 
       { index: 0, from: 'Make it blue', text: 'Make it blue', kind: 'change', tag: 'style', flagged: false },
       { index: 0, from: 'add a login screen', text: 'Add a login screen', kind: 'change', tag: 'feature', flagged: false }, // invented
       { index: 7, from: 'Love', text: 'Love it', kind: 'change', tag: 'praise', flagged: false }, // no such line
-      { index: 2, from: 'Fix the typo', text: 'Fix the typo', kind: 'sideways', tag: 'nonsense', flagged: 'yes' },
     ],
   }));
   const out = await checkItems(c.deps, ITEMS, BRIEF);
   assertEquals(out, [
     { text: 'Make it blue', kind: 'change', tag: 'style', flagged: false },
     { text: 'Love the icons', kind: 'change', tag: 'other', flagged: false },
-    { text: 'Fix the typo', kind: 'change', tag: 'other', flagged: false },
+    { text: 'Fix the typo on the home screen', kind: 'change', tag: 'other', flagged: false },
   ]);
+});
+
+Deno.test('checkItems and tidyWords: flagged not boolean, or kind/tag outside the enum, is claude_invalid', async () => {
+  const good = { index: 0, from: 'Make it blue', text: 'Make it blue', kind: 'change', tag: 'style', flagged: false };
+  for (const bad of [{ flagged: 'yes' }, { flagged: undefined }, { flagged: 0 }, { kind: 'sideways' }, { kind: undefined }, { tag: 'nonsense' }, { tag: undefined }]) {
+    await assertRejects(() => checkItems(fakeClaude(() => ({ lines: [{ ...good, ...bad }] })).deps, ITEMS, BRIEF), Error, 'claude_invalid', JSON.stringify(bad));
+  }
+  await assertRejects(() => tidyWords(fakeClaude(() => ({ items: [{ from: 'make it blue', text: 'Make it blue', kind: 'idea' }] })).deps, 'make it blue', [], 'App'),
+    Error, 'claude_invalid');
 });
 
 Deno.test('checkItems: a malformed answer is refused', async () => {

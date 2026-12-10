@@ -61,8 +61,8 @@ update order_events set at = now() - interval '1 day' where order_id = '00000000
 select is(flag_expiring_holds(), 1, 'the next UTC day gets one more');
 
 -- rate_hits cleanup
-insert into rate_hits(key, window_start, count) values ('k', now() - interval '2 days', 1), ('k', now() - interval '1 hour', 1);
-select is(purge_rate_hits(), 1, 'only windows older than a day are deleted');
+insert into rate_hits(key, window_start, count) values ('k', now() - interval '3 days', 1), ('k', now() - interval '1 hour', 1);
+select is(purge_rate_hits(), 1, 'only windows older than 2 days are deleted (0026)');
 
 -- stuck capturing: latest capture_started older than 10 minutes
 insert into orders(id, token_hash, plan, tier, fee_cents, total_cents, hold_cents, stage, payment_state, hold_intent, hold_expires_at) values

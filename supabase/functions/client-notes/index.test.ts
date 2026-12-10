@@ -61,9 +61,10 @@ Deno.test('client-notes: CORS only for client app origins; any other origin is 4
   const { h } = await setup();
   const pre = await h(new Request('https://x/client-notes', { method: 'OPTIONS', headers: { origin: ORIGIN } }));
   assertEquals([pre.status, pre.headers.get('access-control-allow-origin')], [204, ORIGIN]);
-  const preview = await h(new Request('https://x/client-notes', { method: 'OPTIONS', headers: { origin: `https://r2.${SLUG}.pages.dev` } }));
-  assertEquals(preview.headers.get('access-control-allow-origin'), `https://r2.${SLUG}.pages.dev`);
-  for (const origin of ['https://ninthwindow.app', 'https://evil.pages.dev', `http://${SLUG}.pages.dev`, `https://${SLUG}.pages.dev.evil.com`, null]) {
+  const preview = await h(new Request('https://x/client-notes', { method: 'OPTIONS', headers: { origin: `https://b12.${SLUG}.pages.dev` } }));
+  assertEquals(preview.headers.get('access-control-allow-origin'), `https://b12.${SLUG}.pages.dev`);
+  for (const origin of ['https://ninthwindow.app', 'https://evil.pages.dev', `https://handover.${SLUG}.pages.dev`, `https://r2.${SLUG}.pages.dev`,
+    `https://random-alias.${SLUG}.pages.dev`, `https://b.${SLUG}.pages.dev`, `http://${SLUG}.pages.dev`, `https://${SLUG}.pages.dev.evil.com`, null]) {
     const pf = await h(new Request('https://x/client-notes', { method: 'OPTIONS', headers: origin ? { origin } : {} }));
     assertEquals(pf.headers.get('access-control-allow-origin'), null);
     const r = await call(h, { action: 'status', key: KEY }, origin);
@@ -107,7 +108,7 @@ Deno.test('client-notes: unknown action is 400; a bad body is 400', async () => 
   assertEquals(r.status, 400);
 });
 
-Deno.test('client-notes pair: a code trades for a fresh key (only its hash kept); used/unknown 400, expired 410, other app 403', async () => {
+Deno.test('client-notes pair: a code trades for a fresh key (only its hash kept); used/unknown 400, expired 410, other app 400 (not burned)', async () => {
   const { db, o, h, setNow } = await setup();
   await db.mintPairCode(o.id, await hashPairCode('ABC234'));
   const r = await call(h, { action: 'pair', code: ' abc234 ' });
@@ -120,9 +121,9 @@ Deno.test('client-notes pair: a code trades for a fresh key (only its hash kept)
   assertEquals(await call(h, { action: 'pair', code: 'ZZZ999' }).then((x) => [x.status, x.body]), [400, { error: 'bad_code' }]); // unknown
   assertEquals(await call(h, { action: 'pair', code: 'ABC1' }).then((x) => [x.status, x.body]), [400, { error: 'bad_code' }]); // malformed
   await db.mintPairCode(o.id, await hashPairCode('DEF567'));
-  // from another app's origin: refused before the code is spent
+  // from another app's origin: refused before the code is spent, and answered like an unknown code
   assertEquals(await call(h, { action: 'pair', code: 'DEF567' }, 'https://nw-bbbbbbbbbb.pages.dev').then((x) => [x.status, x.body]),
-    [403, { error: 'wrong_app' }]);
+    [400, { error: 'bad_code' }]);
   const def = await hashPairCode('DEF567');
   assertEquals(db.pairCodes.find((c) => c.code_hash === def)?.used_at, null);
   setNow('2026-12-09T15:10:00Z');
@@ -340,4 +341,48 @@ Deno.test('client-notes: logs carry reason codes only, never keys or client text
     await call(h, { action: 'tidy', key: KEY, words: 'my secret words' });
   });
   assert(!logs.includes(KEY) && !logs.includes('secret words'));
+});
+
+Deno.test('client-notes send: an edited line that comes back as one line keeps the client\'s own words; split pieces use the model\'s', async () => {
+  const { db, h, claude } = await setup();
+  claude.check = echoCheck;
+  const checked = [{ text: 'Make it blue', kind: 'change' }];
+  assertEquals((await call(h, { action: 'check', key: KEY, items: checked })).status, 200);
+  claude.check = () => ({
+    lines: [{ index: 0, from: 'bigger buttons', text: 'Enlarge every button', kind: 'change', tag: 'layout', flagged: true, reason: 'The brief has "One screen".' }],
+  });
+  const r = await call(h, { action: 'send', key: KEY, items: [{ text: '  Bigger buttons please ', kind: 'change' }] });
+  assertEquals(r.status, 200);
+  assertEquals(db.notes.map((n) => [n.text, n.tag, n.flagged, n.flag_reason]), [['Bigger buttons please', 'layout', true, 'The brief has "One screen".']]);
+});
+
+Deno.test('client-notes send: a line that would split into more than 10 is 422 too_many with the count; nothing is dropped or sent', async () => {
+  const { db, h, claude } = await setup();
+  claude.check = () => ({
+    lines: Array.from({ length: 12 }, (_, i) => ({ index: 0, from: `item${i}`, text: `Item ${i}`, kind: 'change', tag: 'other', flagged: false, reason: '' })),
+  });
+  const text = Array.from({ length: 12 }, (_, i) => `item${i}`).join(' and ');
+  const r = await call(h, { action: 'send', key: KEY, items: [{ text, kind: 'change' }] });
+  assertEquals([r.status, r.body], [422, { error: 'too_many', count: 12 }]);
+  assertEquals([db.rounds.length, db.notes.length], [0, 0]);
+});
+
+Deno.test('client-notes: the ET day follows daylight time (03:59Z is still yesterday in July, 04:01Z is today)', async () => {
+  const { h, claude, setNow } = await setup();
+  claude.tidy = () => ({ items: [{ from: 'make it blue', text: 'Make it blue', kind: 'change' }] });
+  setNow('2026-07-15T03:59:00Z'); // 23:59 EDT on the 14th
+  for (let i = 0; i < 10; i++) assertEquals((await call(h, { action: 'tidy', key: KEY, words: 'make it blue' })).status, 200);
+  assertEquals((await call(h, { action: 'tidy', key: KEY, words: 'make it blue' })).status, 429);
+  setNow('2026-07-15T04:01:00Z'); // 00:01 EDT on the 15th
+  assertEquals((await call(h, { action: 'tidy', key: KEY, words: 'make it blue' })).status, 200);
+});
+
+Deno.test('client-notes check: a malformed model answer (flagged not boolean, kind or tag outside its enum) is 502 check_failed', async () => {
+  const { h, claude } = await setup();
+  const base = { index: 0, from: 'Make it blue', text: 'Make it blue', kind: 'change', tag: 'style', flagged: false, reason: '' };
+  for (const bad of [{ flagged: 'false' }, { flagged: undefined }, { kind: 'idea' }, { tag: 'color' }, { tag: undefined }]) {
+    claude.check = () => ({ lines: [{ ...base, ...bad }] });
+    const r = await call(h, { action: 'check', key: KEY, items: [{ text: 'Make it blue', kind: 'change' }] });
+    assertEquals([r.status, r.body], [502, { error: 'check_failed' }], JSON.stringify(bad));
+  }
 });

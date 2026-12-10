@@ -3,7 +3,7 @@
 //   order's (Review Focus 1). Actions: pair { code } → { key }; status → { open, left, max, perDay, until, reason };
 //   tidy { words, current? } → { items }; check { items } → { items }; photo → { path, uploadUrl };
 //   send { items, raw? } → { round, number }.
-// Errors: 403 wrong_origin | wrong_app; 401 bad_key (unknown or revoked: the panel goes back to Connect);
+// Errors: 403 wrong_origin | wrong_app (keys; pair answers 400 bad_code from the wrong app); 401 bad_key (unknown or revoked: the panel goes back to Connect);
 // 400 bad_request | bad_code; 410 expired; 413 too_long; 422 too_many { count } | nothing_found; 409 closed | none_left;
 // 429 limit (tidy, check, photo) | rate_limited; 502 tidy_failed | check_failed.
 // Logs carry reason codes only: never a key, a code, words or a line.
@@ -12,7 +12,7 @@ import { dbFromEnv, type Deps, type KeyOrder, type NoteItem, type NoteTag } from
 import { rateLimit } from '../_shared/guard.ts';
 import { hashToken, newToken } from '../_shared/tokens.ts';
 import { hashPairCode, normalizePairCode } from '../_shared/pairCode.ts';
-import { type CheckedItem, checkItems, type Item, NOTE_TAGS, tidyWords } from '../_shared/notesAi.ts';
+import { type CheckedItem, checkItems, type Item, MAX_SPLIT, NOTE_TAGS, tidyWords } from '../_shared/notesAi.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { TIME_ZONE } from '../_shared/orders.ts';
 
@@ -22,6 +22,7 @@ const MAX_WORDS = 24_000;
 const MAX_CURRENT = 50; // tidy's context: more than a round holds, never more than this
 const PER_DAY = 10; // tidies, and checks, per key per ET day
 const SEND_CHECKS_PER_DAY = 20; // Send's re-checks of changed lines, per key per ET day
+const SEND_MAX_SPLIT = 100; // Send never drops split pieces: more than MAX_SPLIT from one line is refused
 const PHOTOS_PER_DRAFT = 5;
 const PAIR_PER_HOUR = 10;
 const CALLS_PER_MIN = 120; // any keyed call, per IP
@@ -98,8 +99,9 @@ export function makeHandler(deps: Deps) {
       const codeSlug = await deps.db.pairCodeSlug(codeHash);
       if (codeSlug === null) return answer({ error: 'bad_code' }, 400);
       if (codeSlug !== slug) {
+        // not burned, and not told apart from an unknown code: a live code's existence isn't revealed
         console.warn('notes_wrong_app');
-        return answer({ error: 'wrong_app' }, 403);
+        return answer({ error: 'bad_code' }, 400);
       }
       const key = newToken();
       const r = await deps.db.redeemPairCode(codeHash, await hashToken(key));
@@ -203,7 +205,7 @@ export function makeHandler(deps: Deps) {
           const { text } = await briefOf(deps, k.orderId);
           let checked: CheckedItem[];
           try {
-            checked = await checkItems(deps, fresh.map(({ it }) => ({ text: it.text, kind: it.kind })), text);
+            checked = await checkItems(deps, fresh.map(({ it }) => ({ text: it.text, kind: it.kind })), text, SEND_MAX_SPLIT);
           } catch (e) {
             console.warn('check_failed', codeOf(e));
             return answer({ error: 'check_failed' }, 502); // never sent unchecked
@@ -220,15 +222,23 @@ export function makeHandler(deps: Deps) {
         }
         const tagOf = (t: unknown): NoteTag | null => (NOTE_TAGS.includes(t as NoteTag) ? t as NoteTag : null);
         const final: NoteItem[] = [];
+        let overSplit = false;
         items.forEach((it, i) => {
           const photo = typeof it.photo_path === 'string' ? it.photo_path : null;
-          const lines = saved.has(it.text) ? [saved.get(it.text)!] : groups.get(i) ?? [{ text: it.text, kind: it.kind, tag: 'other', flagged: false }];
+          const isSaved = saved.has(it.text);
+          const lines = isSaved ? [saved.get(it.text)!] : groups.get(i) ?? [{ text: it.text, kind: it.kind, tag: 'other', flagged: false }];
+          if (lines.length > MAX_SPLIT) overSplit = true;
+          // The client always sees what we read: a line that is still one line keeps the client's own words (the
+          // model gives only its kind, tag and flag); the model's words go only on split pieces, whose count the
+          // client was told.
+          const own = isSaved || lines.length === 1;
           lines.forEach((c, n) => final.push({
-            text: saved.has(it.text) ? it.text : c.text, kind: saved.has(it.text) ? it.kind : c.kind, tag: tagOf(c.tag),
+            text: own ? it.text : c.text, kind: isSaved ? it.kind : c.kind, tag: tagOf(c.tag),
             flagged: c.flagged === true, flag_reason: c.flagged === true && typeof c.reason === 'string' && c.reason.trim() ? c.reason : null,
             ...(n === 0 && photo ? { photo_path: photo } : {}),
           }));
         });
+        if (overSplit) return answer({ error: 'too_many', count: final.length }, 422);
         if (final.length > MAX_LINES) return answer({ error: 'too_many', count: final.length }, 422);
 
         const r = await deps.db.submitRound(keyHash, final, raw);

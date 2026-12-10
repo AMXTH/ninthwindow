@@ -7,7 +7,7 @@ export const isSiteOrigin: OriginRule = (o) => ALLOWED_ORIGINS.includes(o);
 
 /** A client app's origin: `https://nw-xxxxxxxxxx.pages.dev` or a preview/branch alias `https://<x>.nw-xxxxxxxxxx.pages.dev`.
  * Group 2 is the app's slug (the Cloudflare Pages project). Only `client-notes` accepts these origins. */
-export const APP_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?(nw-[a-z]{10})\.pages\.dev$/;
+export const APP_ORIGIN_RE = /^https:\/\/(b\d+\.)?(nw-[a-z]{10})\.pages\.dev$/;
 export const isAppOrigin: OriginRule = (o) => APP_ORIGIN_RE.test(o);
 /** The app slug behind an app origin, or null when the origin is not a client app's. */
 export function appSlugFromOrigin(origin: string | null | undefined): string | null {
