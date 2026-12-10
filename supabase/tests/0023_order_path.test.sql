@@ -1,6 +1,6 @@
 -- 0023: stages past Approved, per-kind builds, the plan clock, rounds and the handover
 begin;
-select plan(114);
+select plan(123);
 
 -- a: approved, 30-day plan (first build -> deliver); f: testing, Starter; g: testing, 2 weeks; h: testing (deliver fails);
 -- b: delivered Starter with two queued rounds (Review Focus 3); p: delivered, paused 10 hours (plan clock);
@@ -21,7 +21,14 @@ insert into orders(id, token_hash, stage, plan, approved_at, build_plan, app_slu
   ('00000000-0000-0000-0000-000000002316', 'h23n', 'delivered', 'starter', now() - interval '2 days', 'plan n', 'nw-nnnnnnnnnn', now() - interval '1 day', now() + interval '2 days', null, null),
   ('00000000-0000-0000-0000-00000000230c', 'h23c', 'approved', 'starter', now() - interval '1 hour', 'plan c', null, null, null, null, null),
   ('00000000-0000-0000-0000-00000000230e', 'h23e', 'brief', 'starter', null, 'plan e', null, null, null, null, null),
-  ('00000000-0000-0000-0000-000000002317', 'h23q', 'approved', 'starter', now() - interval '1 hour', 'plan q', null, null, null, null, null);
+  ('00000000-0000-0000-0000-000000002317', 'h23q', 'approved', 'starter', now() - interval '1 hour', 'plan q', null, null, null, null, null),
+  ('00000000-0000-0000-0000-000000002318', 'h23r', 'delivered', 'starter', now() - interval '3 days', 'plan r', 'nw-rrrrrrrrrr', now() - interval '2 days', now() + interval '1 day', null, now() - interval '9 hours'),
+  ('00000000-0000-0000-0000-000000002319', 'h23t', 'testing', 'starter', now() - interval '9 hours', 'plan t', 'nw-tttttttttt', null, null, null, null),
+  ('00000000-0000-0000-0000-00000000231a', 'h23s', 'declined', 'starter', now() - interval '9 hours', 'plan s', 'nw-ssssssssss', null, null, null, null);
+-- r: delivered, handover ready 7 hours ago (final deliver fails); t: testing (cancelled mid first deliver); s: declined with a stale build
+update orders set handover_ready_at = now() - interval '7 hours' where id = '00000000-0000-0000-0000-000000002318';
+insert into builds(order_id, kind, from_stage, started_by, status, started_at) values
+  ('00000000-0000-0000-0000-00000000231a', 'build', 'approved', 'owner', 'running', now() - interval '4 hours');
 insert into rounds(order_id, number, status, sent_at, due_at) values
   ('00000000-0000-0000-0000-00000000230b', 1, 'queued', now() - interval '3 hours', now() + interval '21 hours'),
   ('00000000-0000-0000-0000-00000000230b', 2, 'queued', now() - interval '2 hours', now() + interval '22 hours'),
@@ -226,6 +233,25 @@ select is((select (status, summary)::text from builds where id = (select build_i
 select is((select (stage, preview_url)::text from orders where id = '00000000-0000-0000-0000-00000000230c'), '(declined,)', 'stage still declined, no preview');
 select is((select count(*)::int from order_events where order_id = '00000000-0000-0000-0000-00000000230c' and kind in ('build_ok', 'build_failed')), 0,
   'no build_ok or build_failed event (nothing for the owner to check)');
+
+-- the handover is not rebuilt once ready; a failed final deliver is not retried or alerted by the hourly job
+select is((select outcome from start_build('00000000-0000-0000-0000-000000002318', 'handover', 'auto', null)), 'wrong_stage', 'handover already ready: wrong_stage');
+select ok(exists (select 1 from handover_send_due() where order_id = '00000000-0000-0000-0000-000000002318'), 'r: ready 7 h ago: send due');
+create temp table r1 as select * from start_build('00000000-0000-0000-0000-000000002318', 'deliver', 'auto', null);
+select is(finish_build((select build_id from r1), false, null, null, 'deploy failed'), 'reverted', 'final deliver failed: reverted');
+select ok(not exists (select 1 from handover_send_due() where order_id = '00000000-0000-0000-0000-000000002318'), 'failed final deliver: not due for auto-send');
+select ok(not exists (select 1 from handover_remind_due() where order_id = '00000000-0000-0000-0000-000000002318'), 'failed final deliver: no reminder either');
+
+-- stage guard on a first deliver
+create temp table t1 as select * from start_build('00000000-0000-0000-0000-000000002319', 'deliver', 'owner', null);
+update orders set stage = 'declined' where id = '00000000-0000-0000-0000-000000002319';
+select is(finish_build((select build_id from t1), true, 'https://nw-tttttttttt.pages.dev', 'sha', 'ok'), 'already', 'first deliver after cancel: already');
+select is((select (stage, delivered_at is null)::text from orders where id = '00000000-0000-0000-0000-000000002319'), '(declined,t)', 'still declined, not delivered');
+
+-- fail_stale_builds: a stale build of a declined order is failed but not returned (no alert)
+create temp table st as select * from fail_stale_builds(3);
+select is((select (status, summary)::text from builds where order_id = '00000000-0000-0000-0000-00000000231a'), '(failed,stage_changed)', 'stale build of a declined order is failed');
+select ok(not exists (select 1 from st where order_id = '00000000-0000-0000-0000-00000000231a'), 'and not returned to the hourly job');
 
 -- set_build_plan: blank or null clears the plan
 select is(set_build_plan('00000000-0000-0000-0000-000000002317', '   '), true, 'blank plan saved');

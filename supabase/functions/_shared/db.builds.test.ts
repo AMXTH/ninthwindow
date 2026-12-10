@@ -168,6 +168,7 @@ Deno.test('closeJob, handover candidates, ready, reminders, auto-send, final del
   assertEquals(await db.finishBuild(h.buildId!, { ...OK, previewUrl: 'https://handover.nw-abcdefghij.pages.dev' }), 'handover_ready');
   assertEquals([o.stage, o.handover_ready_at, o.handover_zip_path], ['delivered', t.toISOString(), `nw-abcdefghij/handover-b${h.buildId}.zip`]);
   assertEquals((await db.startBuild(o.id, 'round', 'owner', null)).outcome, 'wrong_stage');
+  assertEquals((await db.startBuild(o.id, 'handover', 'owner', null)).outcome, 'wrong_stage'); // not rebuilt once ready
   assertEquals(await db.handoverRemindDue(), []);
   t = new Date('2026-12-09T15:00:00Z');
   assertEquals((await db.handoverRemindDue()).length, 1);
@@ -210,4 +211,28 @@ Deno.test('setBuildPlan: blank or null clears the plan', async () => {
   assertEquals(await db.setBuildPlan(o.id, '  '), true);
   assertEquals(o.build_plan, null);
   assertEquals(await db.setBuildPlan(o.id, null), true);
+});
+
+Deno.test('a failed final deliver is not retried by the hourly lists; a stale build of a cancelled order is not returned', async () => {
+  let t = new Date('2026-12-09T10:00:00Z');
+  const db = createFakeDb(() => t);
+  const o = await seedOrder(db, { stage: 'delivered', app_slug: 'nw-abcdefghij', handover_ready_at: '2026-12-09T03:00:00.000Z' });
+  assertEquals((await db.handoverSendDue()).length, 1);
+  const f = await db.startBuild(o.id, 'deliver', 'auto', null);
+  assertEquals(await db.finishBuild(f.buildId!, FAIL), 'reverted');
+  assertEquals(await db.handoverSendDue(), []);
+  assertEquals(await db.handoverRemindDue(), []);
+  // first deliver cancelled mid-build
+  const p = await seedOrder(db, { stage: 'testing', app_slug: 'nw-klmnopqrst' });
+  const d = await db.startBuild(p.id, 'deliver', 'owner', null);
+  p.stage = 'declined';
+  assertEquals(await db.finishBuild(d.buildId!, OK), 'already');
+  assertEquals([p.stage, p.delivered_at ?? null], ['declined', null]);
+  // stale build of a cancelled order: failed, not returned
+  const q = await seedOrder(db, { stage: 'approved', build_plan: 'Make it.' });
+  const b = await db.startBuild(q.id, 'build', 'owner', null);
+  q.stage = 'declined';
+  t = new Date('2026-12-09T15:00:00Z');
+  assertEquals(await db.failStaleBuilds(3), []);
+  assertEquals((await db.getBuild(b.buildId!))!.summary, 'stage_changed');
 });

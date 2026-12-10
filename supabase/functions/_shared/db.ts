@@ -1005,7 +1005,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const dueList = (pred: (o: OrderRow) => boolean, key: (o: OrderRow) => string): OrderDue[] =>
     orders.filter(pred).sort((a, b) => key(a).localeCompare(key(b))).map((o) => ({ orderId: o.id, number: o.number, plan: o.plan }));
   const handoverDue = (o: OrderRow, hours: number) => o.stage === 'delivered' && !!o.handover_ready_at && !o.handover_sent_at
-    && new Date(o.handover_ready_at).getTime() + hours * HOUR <= now().getTime() && !isOpen(o.id);
+    && new Date(o.handover_ready_at).getTime() + hours * HOUR <= now().getTime() && !isOpen(o.id)
+    && !builds.some((b) => b.order_id === o.id && b.kind === 'deliver' && b.purpose === 'final' && b.status === 'failed'
+      && new Date(b.started_at).getTime() > new Date(o.handover_ready_at!).getTime());
   const DAY = 86_400_000;
   const GRACE = 4 * DAY; // 0010
   const deletable = (d: DraftRow) => new Date(d.expires_at).getTime() < now().getTime() - GRACE && !orders.some((o) => o.draft_id === d.id);
@@ -1535,7 +1537,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
           else return no('nothing_to_deliver');
         } else return no('wrong_stage');
       } else if (kind === 'handover') {
-        if (o.stage !== 'delivered') return no('wrong_stage');
+        if (o.stage !== 'delivered' || o.handover_ready_at) return no('wrong_stage');
         if (hasOpenRound(orderId)) return no('rounds_open');
       } else return no('wrong_stage');
       const row: BuildRow = {
@@ -1586,7 +1588,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       for (const b of [...builds]) {
         if (b.status !== 'starting' && b.status !== 'running') continue;
         if (new Date(b.started_at).getTime() >= now().getTime() - hours * 3_600_000) continue;
-        finish(b.id, { ok: false, previewUrl: null, commit: null, summary: 'no_report' });
+        if (finish(b.id, { ok: false, previewUrl: null, commit: null, summary: 'no_report' }) !== 'reverted') continue;
         const o = orders.find((x) => x.id === b.order_id)!;
         out.push({ orderId: o.id, buildId: b.id, number: o.number, plan: o.plan });
       }

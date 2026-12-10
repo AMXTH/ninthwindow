@@ -81,7 +81,7 @@ end $$;
 --             round's Send back), 'no_rounds' when there is none; those rounds -> building; stage unchanged.
 --   deliver:  testing -> purpose 'first'; delivered with rounds in testing -> 'rounds' (those rounds); delivered with
 --             the handover ready and not sent -> 'final'; otherwise 'nothing_to_deliver'. Stage unchanged.
---   handover: from delivered, 'rounds_open' while any round is queued, building or testing; sets closing_at.
+--   handover: from delivered while the handover is not ready ('wrong_stage' after), 'rounds_open' while any round is queued, building or testing; sets closing_at.
 --   sketch:   'wrong_stage' (3a-3).
 create or replace function public.start_build(p_order uuid, p_kind text, p_by text, p_note text)
 returns table(outcome text, build_id bigint)
@@ -132,7 +132,10 @@ begin
     end if;
 
   elsif p_kind = 'handover' then
-    if o.stage <> 'delivered' then return query select 'wrong_stage'::text, null::bigint; return; end if;
+    -- once the handover is ready it is not rebuilt (a repeat tap or a stale hourly list must not reset the auto-send clock)
+    if o.stage <> 'delivered' or o.handover_ready_at is not null then
+      return query select 'wrong_stage'::text, null::bigint; return;
+    end if;
     if exists (select 1 from rounds r where r.order_id = p_order and r.status in ('queued', 'building', 'testing')) then
       return query select 'rounds_open'::text, null::bigint; return;
     end if;
@@ -299,7 +302,7 @@ end $$;
 
 -- Delivered orders whose handover the hourly job should start: closing (or the plan has ended and its clock is not
 -- paused), no open build, no open round, handover not made yet. An order whose earlier handover build failed or was
--- stopped is left to the owner (Close job starts it again), so a failing handover is not retried every hour.
+-- stopped is left to the owner (the owner restarts it from the Floor), so a failing handover is not retried every hour.
 create function public.handover_candidates() returns table(order_id uuid, number int, plan text)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
@@ -326,6 +329,9 @@ begin
     where s.id = 1 and o.stage = 'delivered' and o.handover_ready_at is not null and o.handover_sent_at is null
       and o.handover_ready_at + make_interval(hours => s.handover_auto_hours) <= now()
       and not exists (select 1 from builds b where b.order_id = o.id and b.status in ('starting', 'running'))
+      -- a failed Send to client is retried by the owner, not by the hourly job (no hourly retry or alert loop)
+      and not exists (select 1 from builds b where b.order_id = o.id and b.kind = 'deliver' and b.purpose = 'final'
+        and b.status = 'failed' and b.started_at > o.handover_ready_at)
     order by o.handover_ready_at;
 end $$;
 
@@ -338,7 +344,34 @@ begin
     where s.id = 1 and o.stage = 'delivered' and o.handover_ready_at is not null and o.handover_sent_at is null
       and o.handover_ready_at + make_interval(hours => s.handover_auto_hours - 1) <= now()
       and not exists (select 1 from builds b where b.order_id = o.id and b.status in ('starting', 'running'))
+      -- a failed Send to client is retried by the owner, not by the hourly job (no hourly retry or alert loop)
+      and not exists (select 1 from builds b where b.order_id = o.id and b.kind = 'deliver' and b.purpose = 'final'
+        and b.status = 'failed' and b.started_at > o.handover_ready_at)
     order by o.handover_ready_at;
+end $$;
+
+-- Open builds started more than p_hours ago (no report came back) are finished as failed with summary 'no_report'.
+-- Only an order whose build was reverted (finish_build 'reverted') is returned, for the hourly build_failed alert; a
+-- build dropped by the stage guard (the order was cancelled or moved on: 'already') is failed quietly.
+create or replace function public.fail_stale_builds(p_hours int)
+returns table(order_id uuid, build_id bigint, number int, plan text)
+language plpgsql security invoker set search_path = public, pg_temp as $$
+#variable_conflict use_column
+declare
+  r record;
+begin
+  for r in
+    select b.id as bid, b.order_id as oid from builds b
+    where b.status in ('starting', 'running') and b.started_at < now() - make_interval(hours => p_hours)
+    order by b.id
+  loop
+    perform 1 from orders where id = r.oid for update;
+    -- re-check under the lock: a report may have landed meanwhile
+    if exists (select 1 from builds b where b.id = r.bid and b.status in ('starting', 'running'))
+       and finish_build(r.bid, false, null, null, 'no_report') = 'reverted' then
+      return query select o.id, r.bid, o.number, o.plan from orders o where o.id = r.oid;
+    end if;
+  end loop;
 end $$;
 
 revoke all on function public.plan_clock(uuid), public.close_job(uuid, text), public.handover_candidates(),
