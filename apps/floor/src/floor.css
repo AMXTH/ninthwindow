@@ -2,6 +2,7 @@
    the bottom bar and the order and settings parts. Same tokens, same light; docs/spec/shots/floor.jpg is the look. */
 
 .fl-title { font-size: 32px; line-height: 1.05; overflow-wrap: anywhere; }
+.fl-title:focus { outline: none; }
 .fl-link { color: var(--ink-2); font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
 .fl-link:hover { text-decoration: underline; }
 .fl-back { align-self: flex-start; margin: -8px 0 -6px; color: var(--mute); }
@@ -33,11 +34,18 @@
 
 /* ---------- on the line ---------- */
 .fl-line { border-radius: 28px; padding: 16px 20px 14px; display: grid; gap: 8px; }
-.fl-line__counts { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; text-align: center; }
-.fl-line__counts div { display: flex; flex-direction: column-reverse; gap: 2px; }
-.fl-line__counts dd { margin: 0; font: 800 30px/1.1 var(--display); }
-.fl-line__counts dt { font-size: 14px; color: var(--mute); }
-.fl-line__fine { text-align: right; }
+.fl-line__counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.fl-line__counts a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 60px;
+  color: inherit; text-decoration: none; border-radius: 16px; padding: 4px 0;
+}
+.fl-line__counts a:focus-visible { outline: none; box-shadow: var(--focus); }
+.fl-line__counts b { font: 800 26px/1.1 var(--display); }
+
+/* ---------- stage pill: the dot and the word, always together ---------- */
+.fl-stage { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap; }
+.fl-stage__dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.fl-stageline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 /* ---------- needs you, and the order list ---------- */
 .fl-needs, .fl-orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
@@ -53,13 +61,33 @@
 .fl-renew { display: grid; gap: 6px; padding: 4px 8px 10px 18px; }
 .fl-renew__error { padding: 0 8px 10px 18px; }
 .fl-need__text { display: grid; gap: 2px; min-width: 0; }
+.fl-need__text .fl-stage { justify-self: start; }
 .fl-need__text b { font-size: 16px; overflow-wrap: anywhere; }
 .fl-orderrow { padding: 14px 16px 14px 18px; }
 .fl-due { font-size: 13px; font-weight: 600; color: #8a6200; }
 
 /* ---------- orders: the stage filter ---------- */
-.fl-filter { display: flex; flex-wrap: wrap; gap: 8px; }
-.fl-filter .nw-key { border-radius: 99px; padding: 0 16px; }
+.fl-filter { display: grid; gap: 8px; }
+.fl-filter__toggle { justify-self: start; display: inline-flex; align-items: center; gap: 8px; border-radius: 99px; padding: 0 16px; min-height: 44px; }
+.fl-filter__toggle > svg { transition: transform .32s; transform: rotate(90deg); }
+.fl-filter__toggle[aria-expanded="true"] > svg { transform: rotate(-90deg); }
+.fl-filter__now { display: inline-flex; align-items: center; gap: 8px; }
+/* the fan: 0fr to 1fr, so the list below moves down as the choices open */
+.fl-fan { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .32s; }
+.fl-fan[data-open="true"] { grid-template-rows: 1fr; }
+.fl-fan__in { overflow: hidden; min-height: 0; visibility: hidden; transition: visibility 0s .32s; }
+.fl-fan[data-open="true"] .fl-fan__in { visibility: visible; transition-delay: 0s; }
+.fl-fan__row { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 2px 8px; }
+.fl-choice {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 99px;
+  opacity: 0; transform: translateY(-8px); transition: opacity .24s, transform .24s; transition-delay: calc((8 - var(--i)) * 30ms);
+}
+.fl-fan[data-open="true"] .fl-choice { opacity: 1; transform: none; transition-delay: calc(var(--i) * 30ms); }
+.fl-choice b { font-weight: 800; }
+.fl-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .fl-fan, .fl-fan__in, .fl-choice, .fl-filter__toggle > svg { transition: none !important; }
+}
 
 /* ---------- the bottom bar: Floor and Orders ---------- */
 .fl-bar {
@@ -134,3 +162,24 @@ textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMon
 .fl-switch:focus-visible { outline: none; box-shadow: inset 0 2px 4px rgba(20, 21, 24, .18), var(--focus); }
 .fl-switch:disabled { opacity: .6; }
 .fl-switch::after { content: ''; position: absolute; inset: -4px; }
+
+/* Task 17: rounds, handover, money, queues */
+.fl-rounds, .fl-handover, .fl-money, .fl-queue { display: grid; gap: 10px; }
+.fl-rounds p, .fl-handover p, .fl-money p { overflow-wrap: anywhere; }
+.fl-rounds .nw-key, .fl-handover .nw-key, .fl-money .nw-key, .nw-sheet .nw-key { justify-content: center; text-align: center; text-decoration: none; min-height: 44px; }
+.fl-round { display: grid; gap: 8px; box-shadow: none; padding: 4px 0; background: transparent; }
+.fl-round h3 { margin: 0; font-size: 16px; }
+.fl-notes { display: grid; gap: 8px; }
+.fl-note { display: grid; gap: 6px; padding: 10px 12px; border-radius: 14px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
+.fl-note--flag { background: #fff4d6; box-shadow: inset 0 0 0 2px #f2a516; }
+.fl-flagword { color: #7a5000; }
+.fl-note__photo img { display: block; max-width: 100%; max-height: 160px; border-radius: 12px; }
+.fl-rule, .fl-rule__reason { display: grid; gap: 8px; }
+.fl-words summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
+.fl-words__text { white-space: pre-wrap; margin: 0; }
+.fl-queue__row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; color: inherit; text-decoration: none; }
+.fl-queue .fl-plain { display: grid; gap: 4px; }
+.fl-roundbadge { font-weight: 700; }
+.fl-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.fl-check input { width: 24px; height: 24px; }
+@media (prefers-reduced-motion: reduce) { .fl-rounds *, .fl-handover *, .fl-money * { transition: none !important; animation: none !important; } }

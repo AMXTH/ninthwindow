@@ -4,7 +4,9 @@ import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orde
 import { makeHandler as view } from './index.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
-  'secondChanceUntil', 'closedBriefOnly'];
+  'secondChanceUntil', 'closedBriefOnly', 'briefGist',
+  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl'];
+const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null };
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -17,7 +19,8 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
-    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3, secondChanceUntil: null, closedBriefOnly: false,
+    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3, secondChanceUntil: null, closedBriefOnly: false, briefGist: null,
+    ...PATH_NONE,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
@@ -39,6 +42,39 @@ Deno.test('order-view: the current brief version, its markdown, pdfUrl and the c
   assertEquals(b.briefChanges, 1);
   assertEquals(b.briefChangesMax, 3);
   assertEquals(b.brief, { markdown: '# Two\n\nHello **there**', pdfUrl: `https://signed.test/briefs/${o.id}/v2-x.pdf?expiresIn=600` });
+});
+
+Deno.test('order-view: briefGist is the first paragraph of the latest brief, plain and at most 200 characters; null for a PDF', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const send = (expectedVersion: number, markdown: string | null, v: number) =>
+    s.db.sendBrief({ orderId: o.id, expectedVersion, markdown, pdfPath: `${o.id}/v${v}-x.pdf`, force: false });
+  const gist = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).briefGist;
+  assertEquals(await gist(), null, 'no brief yet');
+  await send(0, '# Water tracker\n\nOne screen to count **glasses**.\n\nSecond paragraph.', 1);
+  assertEquals(await gist(), 'One screen to count glasses.');
+  await send(1, '# Only a heading\n\n- a list', 2);
+  assertEquals(await gist(), null, 'no paragraph');
+  await send(2, `# T\n\n${'word '.repeat(60)}`, 3);
+  const long = await gist();
+  assertEquals(long.length, 200);
+  assert(long.endsWith('…'));
+  await send(3, null, 4);
+  assertEquals(await gist(), null, 'a PDF-only brief');
+});
+
+Deno.test('order-view: briefGist drops link syntax and cuts on code points', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const send = (expectedVersion: number, markdown: string | null, v: number) =>
+    s.db.sendBrief({ orderId: o.id, expectedVersion, markdown, pdfPath: `${o.id}/v${v}-x.pdf`, force: false });
+  const gist = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).briefGist;
+  await send(0, 'See [the **site**](https://example.com/a) and <https://example.org/b> now.', 1);
+  assertEquals(await gist(), 'See the site and https://example.org/b now.');
+  await send(1, `${'a'.repeat(198)}😀 tail`, 2);
+  const cut = await gist();
+  assertEquals(Array.from(cut).length, 200);
+  assertEquals(cut, `${'a'.repeat(198)}😀…`, 'the emoji at the cut stays whole');
 });
 
 Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', async () => {
@@ -163,4 +199,81 @@ Deno.test('order-view (§13): secondChanceUntil only while the chance is open; c
   assertEquals((await look()).closedBriefOnly, false, 'a plain decline');
   s.db.orderEvents.push({ order_id: o.id, kind: 'brief_only', detail: {}, at: '2026-12-09T11:00:00.000Z' });
   assertEquals((await look()).closedBriefOnly, true);
+});
+
+// Plan 3a-2: the order page past Approved.
+const viewOf = async (s: ReturnType<typeof setupOrder>) => await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+const DELIVERED = {
+  stage: 'delivered', payment_state: 'captured', app_slug: 'nw-abcdefghij', app_url: 'https://nw-abcdefghij.pages.dev',
+  delivered_at: '2026-12-04T10:00:00.000Z', plan_ends_at: '2026-12-18T10:00:00.000Z', rounds_max: 14,
+};
+
+Deno.test('order-view: delivered shows the app, rounds left of the plan, the end date and each round (number, status, due only)', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { ...DELIVERED, paused_at: '2026-12-06T09:00:00.000Z' });
+  s.db.rounds.push(
+    { id: 1, order_id: o.id, number: 1, status: 'delivered', sent_at: '2026-12-05T09:00:00.000Z', due_at: '2026-12-06T09:00:00.000Z', delivered_at: 'x', counted: true, raw_words: 'secret words' },
+    { id: 2, order_id: o.id, number: 2, status: 'queued', sent_at: '2026-12-06T09:00:00.000Z', due_at: '2026-12-07T09:00:00.000Z', delivered_at: null, counted: true, raw_words: null },
+  );
+  const b = await viewOf(s);
+  assertEquals([b.appUrl, b.roundsLeft, b.roundsMax, b.perDay, b.planEndsAt, b.paused, b.closing, b.hostedUntil, b.downloadUrl],
+    ['https://nw-abcdefghij.pages.dev', 12, 14, false, '2026-12-18T10:00:00.000Z', true, false, null, null]);
+  assertEquals(b.rounds, [{ number: 1, status: 'delivered', dueAt: '2026-12-06T09:00:00.000Z' }, { number: 2, status: 'queued', dueAt: '2026-12-07T09:00:00.000Z' }]);
+  assert(!JSON.stringify(b).includes('secret words'));
+  o.closing_at = '2026-12-06T09:30:00.000Z';
+  assertEquals((await viewOf(s)).closing, true);
+});
+
+Deno.test('order-view: the 30-day plan counts rounds per day', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, { ...DELIVERED, plan: 'thirty_days', rounds_max: null, rounds_per_day: 3 });
+  const b = await viewOf(s);
+  assertEquals([b.roundsLeft, b.roundsMax, b.perDay], [3, 3, true]);
+});
+
+Deno.test('order-view: complete has a 10-minute download link until hosting ends; none after, none before complete', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, {
+    ...DELIVERED, closing_at: '2026-12-05T00:00:00.000Z', handover_ready_at: '2026-12-05T01:00:00.000Z', handover_zip_path: 'nw-abcdefghij/handover-b5.zip',
+  });
+  let b = await viewOf(s);
+  assertEquals([b.downloadUrl, b.closing, b.roundsLeft], [null, true, 14]);
+  Object.assign(o, { stage: 'complete', handover_sent_at: '2026-12-05T02:00:00.000Z', hosted_until: '2027-01-04T02:00:00.000Z' });
+  b = await viewOf(s);
+  assertEquals([b.downloadUrl, b.hostedUntil, b.appUrl, b.roundsLeft], [
+    'https://signed.test/handovers/nw-abcdefghij/handover-b5.zip?expiresIn=600', '2027-01-04T02:00:00.000Z', 'https://nw-abcdefghij.pages.dev', null,
+  ]);
+  o.hosted_until = '2026-12-06T10:00:00.000Z'; // the clock (T0) has reached it
+  assertEquals((await viewOf(s)).downloadUrl, null);
+});
+
+Deno.test('order-view: a failing signed download link hides only the button', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, { ...DELIVERED, stage: 'complete', handover_zip_path: 'z.zip', hosted_until: '2027-01-04T00:00:00.000Z' });
+  s.db.createHandoverUrl = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const res = await view(s.deps)(post({ orderToken: TOKEN }));
+    assertEquals([res.status, (await res.json()).downloadUrl], [200, null]);
+  });
+  assertEquals(logs, 'handover_url_failed');
+});
+
+Deno.test('order-view: before delivery, no app address, rounds or download even if columns are set', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, { stage: 'testing', payment_state: 'captured', app_url: 'https://nw-abcdefghij.pages.dev' });
+  const b = await viewOf(s);
+  assertEquals([b.appUrl, b.rounds, b.roundsLeft, b.downloadUrl], [null, [], null, null]);
+});
+
+Deno.test('order-view: a failing rounds count or list hides those parts only, with a reason code', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, DELIVERED);
+  s.db.roundsLeft = () => Promise.reject(new Error('db_error'));
+  s.db.listRounds = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const res = await view(s.deps)(post({ orderToken: TOKEN }));
+    const b = await res.json();
+    assertEquals([res.status, b.roundsLeft, b.roundsMax, b.perDay, b.rounds, b.appUrl], [200, null, null, null, [], 'https://nw-abcdefghij.pages.dev']);
+  });
+  assertEquals(logs, 'rounds_left_failed\nrounds_list_failed');
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type 
 import { parseMarkdown } from '@ninthwindow/shared';
 import { api, ApiError, type OrderView } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
+import { AppCards } from './AppCards.tsx';
 import { Belt } from '../ui/Belt.tsx';
 import { Card } from '../ui/Card.tsx';
 import { HoldButton } from '../ui/HoldButton.tsx';
@@ -30,7 +31,11 @@ const BRIEF_HOURS = 72;
 type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
-const isBuilding = (stage: string) => stage !== 'submitted' && stage !== 'brief' && stage !== 'declined';
+const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
+/** Past Approved: the brief is a one-line preview, and the order may have an app. */
+const isPast = (stage: string) => isBuilding(stage) || stage === 'delivered' || stage === 'complete';
+/** Opened from the delivery email's How it works link (`/?how=1#order-<token>`). */
+const wantsHow = () => new URLSearchParams(window.location.search).get('how') === '1';
 
 function dueBy(createdAt: string | null): string {
   const t = createdAt ? Date.parse(createdAt) : NaN;
@@ -49,10 +54,12 @@ export const shortDate = (iso: string, timeZone?: string) => {
 const pdfUrlOf = (v: OrderView | null | undefined) => v?.brief?.pdfUrl ?? v?.briefUrl;
 const fullDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
-function headline(v: OrderView): string {
+export function headline(v: OrderView): string {
   if (v.stage === 'submitted') return 'Your brief is on its way';
   if (v.stage === 'brief') return 'Your brief is ready';
   if (v.stage === 'declined') return v.closedBriefOnly ? 'Your order is closed' : 'Brief declined';
+  if (v.stage === 'delivered') return 'Your app is ready';
+  if (v.stage === 'complete') return 'Your app is finished';
   return 'Your app is in the works';
 }
 
@@ -60,6 +67,8 @@ function headline(v: OrderView): string {
 function news(v: OrderView): string {
   const hold = dollars(v.holdCents);
   if (v.stage === 'declined') return v.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'Brief declined. You keep your brief.';
+  if (v.stage === 'delivered') return 'Your app is ready.';
+  if (v.stage === 'complete') return 'Your app is finished. You can download it.';
   if (isBuilding(v.stage)) return "Approved. We're building your app.";
   if (v.paymentState === 'capturing') return "We're confirming your payment.";
   if (v.paymentState === 'hold_failed') return v.confirmable === false ? "We couldn't place the hold on your card." : 'Your card needs one more check.';
@@ -447,6 +456,10 @@ export function Order({ token }: { token: string }) {
         </>
       )}
 
+      {(view.stage === 'delivered' || view.stage === 'complete') && (
+        <AppCards view={view} token={token} howOpen={wantsHow()} onChanged={() => { void refresh(); }} />
+      )}
+
       {isBuilding(view.stage) && (
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-led nw-led--on nw-order__pulse" aria-hidden="true" />We're building your app.</p>
@@ -504,6 +517,15 @@ export function Order({ token }: { token: string }) {
       {holdNote && ps === 'fee_paid' && (
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-spin" aria-hidden="true" />We're placing the {hold} hold on your card. This page updates by itself.</p>
+        </Card>
+      )}
+
+      {isPast(view.stage) && (view.briefGist || pdfUrl) && (
+        <Card className="nw-order__brief">
+          <h2 className="nw-order__h2">Your brief</h2>
+          {view.briefGist && <p className="nw-order__gist nw-order__gist--one" data-testid="brief-gist">{view.briefGist}</p>}
+          {pdfUrl && briefLink('Read your brief')}
+          {briefError && <p className="nw-error" role="alert">{briefError}</p>}
         </Card>
       )}
 

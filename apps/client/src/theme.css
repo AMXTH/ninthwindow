@@ -501,6 +501,16 @@ textarea.nw-answer__text { resize: vertical; }
 }
 a.nw-order__read { text-decoration: none; }
 .nw-order__read { height: 46px; margin-top: 2px; }
+.nw-order__gist--one { -webkit-line-clamp: 1; }
+.nw-ac { display: grid; gap: 10px; padding: 16px; }
+.nw-ac__key { height: auto; min-height: 52px; padding-top: 8px; padding-bottom: 8px; white-space: normal; text-decoration: none; }
+.nw-ac__steps { font-size: 14px; color: var(--ink-2); }
+.nw-ac__rounds { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.nw-ac__codebox { display: grid; gap: 4px; justify-items: center; text-align: center; padding: 8px 0; }
+.nw-ac__code { font: 800 44px/1.1 var(--display); letter-spacing: .18em; padding-left: .18em; font-variant-numeric: tabular-nums; user-select: all; }
+.nw-ac__how { padding: 0; }
+.nw-ac__how > summary { min-height: 52px; display: flex; align-items: center; padding: 0 16px; font: 700 17px var(--display); cursor: pointer; }
+.nw-ac__cards { display: grid; gap: 8px; padding: 0 16px 16px; }
 .nw-order__money { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px 16px; }
 .nw-order__money > div { display: grid; gap: 2px; min-width: 0; }
 .nw-order__money--one { grid-template-columns: 1fr; }
@@ -527,3 +537,6 @@ a.nw-order__read { text-decoration: none; }
 .nw-md h5 { font-size: 14px; }
 .nw-md ul, .nw-md ol { padding-left: 20px; display: grid; gap: 4px; }
 .nw-md hr { border: 0; border-top: 1px solid var(--line, #e3e6ea); width: 100%; }
+.nw-ac__new { margin: 8px 0; }
+.nw-ac__link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 4px; background: none; border: 0; box-shadow: none; color: var(--ink); font: inherit; font-weight: 600; text-decoration: underline; }
+.nw-ac__num { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-right: 8px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 14px; }

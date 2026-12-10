@@ -1,9 +1,12 @@
 import { useSyncExternalStore } from 'react';
+import type { Stage } from './api.ts';
+import { STAGES } from './screens/stages.ts';
 
 /** The Floor's hash routes. Unknown or invalid hashes are the Floor. */
 export type Route =
   | { name: 'floor' }
-  | { name: 'orders' }
+  /** The order list, optionally on one stage (`#orders-brief`). */
+  | { name: 'orders'; stage?: Stage }
   /** One order, by its id (a uuid, as owner-order and owner-floor send it). */
   | { name: 'order'; id: string }
   | { name: 'settings' };
@@ -15,12 +18,18 @@ const FLOOR: Route = { name: 'floor' };
 export function parseRoute(hash: string): Route {
   const h = hash.replace(/^#/, '');
   if (SIMPLE.has(h)) return { name: h } as Route;
+  if (h.startsWith('orders-')) {
+    const stage = STAGES.find((x) => x === h.slice(7));
+    return stage ? { name: 'orders', stage } : { name: 'orders' };
+  }
   if (h.startsWith('order-') && ID.test(h.slice(6))) return { name: 'order', id: h.slice(6) };
   return FLOOR;
 }
 
 export function hrefOf(r: Route): string {
-  return r.name === 'order' ? `#order-${r.id}` : `#${r.name}`;
+  if (r.name === 'order') return `#order-${r.id}`;
+  if (r.name === 'orders' && r.stage) return `#orders-${r.stage}`;
+  return `#${r.name}`;
 }
 
 /**

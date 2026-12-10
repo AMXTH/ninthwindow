@@ -204,6 +204,8 @@ export type OrderView = {
   confirmable?: boolean;
   /** The current brief: its text (null for an uploaded PDF) and a 10-minute signed link to the PDF. */
   brief?: { markdown: string | null; pdfUrl: string };
+  /** The first paragraph of the owner's brief (at most 200 characters); null for a PDF-only brief or an older server. */
+  briefGist?: string | null;
   /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
   /** Brief changes used, of briefChangesMax. Missing on an older server. */
@@ -217,7 +219,27 @@ export type OrderView = {
   secondChanceUntil?: string | null;
   /** The order closed as brief-only (the hold ran out and was not confirmed again): the client keeps the brief. */
   closedBriefOnly?: boolean;
+  /** Past Approved (order path): the delivered app's address, null until there is one. */
+  appUrl?: string | null;
+  /** Delivered only: rounds left now, the most (per day for a 30-day plan), and whether the max counts per day. */
+  roundsLeft?: number | null;
+  roundsMax?: number | null;
+  perDay?: boolean | null;
+  /** When the plan ends (ISO), and whether its clock waits while rounds are with us. */
+  planEndsAt?: string | null;
+  paused?: boolean;
+  /** The job is closing: no more rounds, no Connect my app. */
+  closing?: boolean;
+  rounds?: OrderRound[];
+  /** The handover is hosted by us until then (ISO). */
+  hostedUntil?: string | null;
+  /** Complete: a 10-minute signed link to the app's zip, while it is hosted. */
+  downloadUrl?: string | null;
 };
+export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
+export type OrderRound = { number: number; status: RoundStatus; dueAt: string | null };
+/** order-app connect: a 6-character pairing code for the notes panel, valid 10 minutes (409 wrong_stage, 429 rate_limited, 503 try_again). */
+export type PairCode = { code: string; expiresAt: string };
 export type OrderAction = { stage: Stage; paymentState: PaymentState | null };
 
 // ---------- the API ----------
@@ -279,6 +301,10 @@ export const api = {
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),
   declineOrder: (orderToken: string) => call<OrderAction>('order-decline', { orderToken }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
+  /** Connect my app, and Install: a fresh pairing code. */
+  connectApp: (orderToken: string) => call<PairCode>('order-app', { orderToken, action: 'connect' }),
+  /** I'm happy: finish my app. Closes the job (409 wrong_stage unless delivered). */
+  finishApp: (orderToken: string) => call<{ closing: true }>('order-app', { orderToken, action: 'finish' }),
   /** Funnel counter for the owner. Fire-and-forget: returns at once, never throws, never needs awaiting. */
   track(kind: TrackKind, source?: string | null): void {
     try {

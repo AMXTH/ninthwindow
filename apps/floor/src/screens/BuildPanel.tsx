@@ -13,7 +13,7 @@ const autoStart = (approvedAt: string, hours: number) => new Date(Date.parse(app
  * The build robot's panel (owner-build): the build plan it follows, Build and Stop, and at testing the preview link and
  * Send back (a note, then Build again). The times come from the order: the Floor never assumes the 48 h or the wait.
  */
-export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void }) {
+export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const o = order.order;
   const b = order.build;
   const ids = { plan: useId(), note: useId() };
@@ -31,11 +31,11 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
     try {
       await ownerFetch('owner-build', { body: JSON.stringify({ orderId: o.id, ...body }) });
       after?.();
-      onChanged();
+      await onChanged();
     } catch (e) {
       setError(e instanceof OwnerError && BUILD_ERROR[e.code] ? BUILD_ERROR[e.code]! : failWords(e));
       // the order may have moved on (or a build is running): show what is true now
-      if (e instanceof OwnerError && ['busy', 'wrong_stage', 'not_building'].includes(e.code)) onChanged();
+      if (e instanceof OwnerError && ['busy', 'wrong_stage', 'not_building'].includes(e.code)) await onChanged();
     } finally {
       setBusy(false);
     }
@@ -91,6 +91,7 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         <div className="fl-build__state">
           <div className="fl-keys">
             {order.previewUrl && <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
+            <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>
             <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>
           </div>
           {sendingBack && (

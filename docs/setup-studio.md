@@ -200,7 +200,7 @@ Stripe is still in test mode, so this costs only the robot's Claude and Cloudfla
 
 4. Tap **Build**. The box says **Building**. (Otherwise it starts by itself after 6 hours. The phone then gets the tugboat
    sound at normal priority, titled "Auto-build started: #n plan".) Never use **Re-run** in the Actions tab; tap **Build again** on the Floor.
-5. **Wait.** A first build usually takes 10 to 30 minutes. Expect it within the hour: Pushover rings **Preview ready**
+5. **Wait.** A first build usually takes 10 to 30 minutes. Expect it within the hour: Pushover rings **Build ready**
    (the bugle). Tap the alert to open the order.
 6. Tap **Open preview**. The app opens at its own web address. Check it on the phone: the button counts. (If the sample
    plan made an installable app, it should also work in airplane mode after the first load; skip this check if not.)
@@ -213,6 +213,118 @@ never client details.
 
 When the trial works, the build robot is ready. The test order can stay until you go live; then it is cleared with
 the others (setup.md §11, step 4, "Clear the test orders").
+
+---
+
+## Plan 3a-2: the order path
+
+Plan 3a-2 adds rounds of changes, the handover and Cancel and refund. Two things are new for you to check. Do them
+after both pull requests are merged and deployed (the studio pull request merges first).
+
+### Check that the Cloudflare token can delete Pages projects
+
+Delete test order, Cancel and refund and the end of hosting all remove a client's preview from Cloudflare. The
+token from step 3 needs permission to do that.
+
+1. On your phone, open `https://dash.cloudflare.com` and sign in. Tap the picture (top right), then **My Profile**,
+   then **API Tokens**.
+2. Find `ninthwindow-studio` and tap **Edit** (or the three dots, then **Edit**).
+3. Under **Permissions**, look for one line: **Account**, **Cloudflare Pages**, **Edit**. That permission covers
+   deleting a project.
+4. If the line is there, you are done. If it is not, add it: tap **Add more**, choose **Account**, then **Cloudflare
+   Pages**, then **Edit**. Tap **Continue to summary**, then **Save**. The token value stays the same, so nothing
+   else changes.
+
+Check it worked: the token shows **Cloudflare Pages: Edit**. The real proof is Trial 2, step 17: the test order's
+preview address stops working after Delete test order.
+
+### The studio build now blocks outbound network
+
+The robot's build job used to be able to reach any website. Now it uses a guard (harden-runner) that allows only a
+short list of hosts: Claude, the package registry, GitHub and the few others a build needs. This stops a hostile brief
+from sending anything out.
+
+The list could only be tested for real by a real build. So the first real build (your Trial 2) is the check.
+
+- If the build works, nothing to do.
+- If the build fails and the run's log says a host was blocked, **tell Claude the host name**. Claude adds it to the
+  list. Do not add anything yourself.
+
+---
+
+## Trial 2: the whole order path on your phone
+
+Stripe is in test mode, so this costs only the robot's use of Claude and Cloudflare. You need two phones or one phone
+and a laptop: your own phone (as the owner) and the same phone, or another, as the client. Android Chrome is the one
+that must be tested for the talk-through. Use your own email as the client's email. Keep the Floor and the client's
+order page in separate tabs or apps.
+
+**Part A: a full order, start to finish (test order 1)**
+
+1. **Order.** On `https://ninthwindow.app/` place an order with a Stripe test card (setup.md step 10), on the
+   2 weeks plan. You should see the Thank you page and get the order email.
+2. **Brief.** In the Floor, open the order and tap **Send brief**. The order moves to **Brief**. As the client, open
+   the order page from the email and approve the brief. The Floor now shows **Approved**.
+3. **Build.** In **Build plan**, paste the small sample plan from step 8 above and tap **Save plan**, then **Build**.
+   The box says **Building**. Wait for the **Build ready** alert (10 to 30 minutes). This is the first real build
+   with the new network guard. If it fails with a blocked host, tell Claude the host name (see above). Keep the
+   harden-runner report from this run (Actions, the run, then the **Harden Runner** insights). Claude uses it to
+   tighten the list later.
+4. **Check the preview.** Tap **Open preview** and try the app. The order is now at **Testing**.
+5. **Deliver.** Back on the order, tap **Deliver**. The deliver job runs for a minute or two. Then the Floor shows
+   **Delivered** in teal, and the client gets the "Your app is ready" email with a link to their order page.
+6. **Install.** As the client, open the order page. You should see **Your app is ready** and an **Install** button.
+   Tap it, open the app on the phone and add it to the Home Screen. Check it opens by itself and works with the
+   phone in airplane mode.
+7. **Connect.** On the order page, tap **Connect my app**. You should see a code of six characters. Open the
+   installed app and tap the **Notes** tab. The first time it opens, three tutorial cards show (**Talk it through**,
+   **Check the list**, **Send when ready**). Tap **Next** through them, then enter the code and tap **Connect**. The
+   panel shows **Rounds left: 14 of 14** and the date the plan ends.
+8. **Talk it through.** On Android Chrome, in the Notes panel, tap **Talk** and say three changes in your own words,
+   in one breath, for example: "make the button bigger and the count blue, and add a second screen for history".
+   Tap **Stop**. Your words become lines in the list.
+9. **Check the split and flags.** Tap **Check & send**. You should see your words split into separate lines, one
+   change each, with a note such as "This had 3 changes, so it counts as 3." Look for a line marked "May be outside a
+   revision" (say something large, like "add a login with accounts", to see one). Fix a line, remove one, add one.
+   Tap **Photo** on one line and add a picture from your phone (this tests the photo path, so use a real one). You
+   should see "Photo added".
+10. **Send.** Tap **Send**. You should see "Sent. Round 1 is on its way." and the panel show **Rounds left: 13 of 14**.
+    On the Floor, the owner's phone rings **Round received** and the order shows a round, with your photo on its
+    line.
+11. **Rule on flags, then build the round.** On the Floor, open the round. For any flagged line, tap **Let through**
+    or **Strike** (Strike needs a reason, which the client sees). Tap **Build the changes**. When the **Build ready**
+    alert comes, tap **Open preview** and check the changes. To test Send back, tap **Send back**, type one more
+    change, and tap **Build again**. Wait for **Build ready** again.
+12. **Deliver the round.** Tap **Deliver the changes**. The client gets the "Your changes are in your app" email.
+    Open the installed app; it should show the changes after it updates (close and open it once).
+13. **I'm happy.** As the client, on the order page, tap **I'm happy: finish my app** and confirm. You should see
+    "We're finishing your app." The Floor shows the order closing.
+14. **Handover ready.** Wait for the **Handover ready** alert. The Floor shows **Send to client** with the handover
+    details. (If you wait, it sends by itself after 6 hours, with a reminder an hour before.) Tap **Send to client**.
+    The order moves to **Complete**. The client gets the "Your app is finished" email.
+15. **Download.** As the client, open the order page and tap **Download your app**. You should get a zip file with
+    `HANDOVER.md` inside. Open `HANDOVER.md` and check it reads clearly.
+
+**Part B: Cancel and refund (test order 2)**
+
+16. Place a second test order, send the brief and approve it (steps 1 and 2). At **Approved**, open the order in the
+    Floor and tap **Cancel and refund**. It asks you to type the order number. Type it and confirm. You should see
+    the order become **Declined** and the client get a refund email. In the Stripe dashboard (test mode) the
+    payment shows as refunded.
+
+**Part C: Delete test order (test order 1, then test order 3)**
+
+17. Go back to test order 1 (it is complete and has a Cloudflare Pages project, so it tests the clean-up). First
+    note its preview address, `https://<slug>.pages.dev` (the app address in the Floor's order). On the Floor, open
+    the order and tap **Delete test order** (it appears only on test orders). Confirm. The order disappears from the
+    Floor. A minute or two later, check that the preview address no longer opens, and in the Cloudflare dashboard
+    (Workers & Pages) that the project is gone. In the Floor's alerts there should be no **Clean-up failed**. If
+    there is one, the token is missing the delete permission (see the Cloudflare section above). Tell Claude.
+18. Place a third test order and leave it **New**. Delete it the same way. It has no preview, so it only checks that
+    the order itself goes away.
+
+**If anything fails:** the Floor shows what failed. Tell Claude what you saw and on which step number. Claude fixes it
+on a new branch and asks you to merge it.
 
 ---
 

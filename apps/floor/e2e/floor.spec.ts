@@ -8,7 +8,7 @@ const inH = (h: number) => new Date(Date.now() + h * 3_600_000 - 60_000).toISOSt
 const floorView = () => ({
   briefsOwed: 3,
   nextDue: { orderId: ORDER_A, number: 12, firstName: 'Maria', dueAt: inH(19) },
-  line: { submitted: 3, brief: 2, approved: 1, declined: 4 },
+  line: { submitted: 3, brief: 2, approved: 1, building: 0, testing: 2, delivered: 0, complete: 0, declined: 4 },
   needsYou: [
     { id: 7, kind: 'refund_needed', orderId: ORDER_B, number: 9, title: 'Refund needed · #9 · starter', createdAt: new Date().toISOString(), priority: 2 },
     { id: 8, kind: 'new_order', orderId: ORDER_A, number: 12, title: 'New order #12 · two_weeks', createdAt: new Date().toISOString(), priority: 0 },
@@ -42,11 +42,16 @@ test('the Floor shows briefs owed, the line and what needs the owner; Done dismi
   await expect(page.getByRole('img', { name: '3 briefs owed, 1 due within 12 hours' })).toBeVisible();
   await expect(page.getByText('Next due: Maria · #12 in 19 h')).toBeVisible();
   const line = page.locator('.fl-line');
-  await expect(line.getByText('New')).toBeVisible();
-  await expect(line).toContainText('New3');
-  await expect(line).toContainText('Brief2');
-  await expect(line).toContainText('Approved1');
-  await expect(line.getByText('Declined 4')).toBeVisible();
+  // every stage with orders (and New, Brief, Approved always) is a link to its filtered list
+  const stageLinks = line.getByRole('link');
+  await expect(stageLinks).toHaveCount(5);
+  for (const [stage, word, n] of [['submitted', 'New', 3], ['brief', 'Brief', 2], ['approved', 'Approved', 1], ['testing', 'Testing', 2], ['declined', 'Declined', 4]] as const) {
+    const link = line.locator(`a[href="#orders-${stage}"]`);
+    await expect(link).toHaveAttribute('href', `#orders-${stage}`);
+    await expect(link).toContainText(word);
+    await expect(link).toContainText(String(n));
+  }
+  await expect(line.locator('a[href="#orders-building"]')).toHaveCount(0);
 
   const needs = page.getByRole('list', { name: 'Needs you' });
   await expect(needs.getByRole('listitem')).toHaveCount(3);
@@ -84,35 +89,60 @@ test('the gear opens Settings, and the bottom bar has Floor and Orders only', as
   await expect(page.getByRole('heading', { name: 'Orders' })).toBeVisible();
 });
 
-test('the Orders list filters by stage', async ({ page }) => {
+test('the Orders list filters by stage with the fold-out filter', async ({ page }) => {
   await mockAuth(page);
   const fns = await mockFunctions(page, {
-    'owner-order': (b) => {
-      const stage = (b as { stage?: string }).stage;
-      return { json: { orders: stage ? ORDERS.filter((o) => o.stage === stage) : ORDERS } };
-    },
+    'owner-order': () => ({ json: { orders: ORDERS } }),
   });
   await signIn(page, '#orders');
   const list = page.getByRole('list', { name: 'Orders' });
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(list.getByRole('listitem').nth(0)).toContainText('#12 · Maria');
-  await expect(list.getByRole('listitem').nth(0)).toContainText('2 weeks · New · held');
+  await expect(list.getByRole('listitem').nth(0)).toContainText('2 weeks');
+  await expect(list.getByRole('listitem').nth(0).locator('.fl-stage')).toHaveText('New');
+  await expect(list.getByRole('listitem').nth(0)).toContainText('held');
   await expect(list.getByRole('listitem').nth(0)).toContainText('Brief due in 19 h');
   await expect(list.getByRole('listitem').nth(1)).toContainText('Hold ends');
+  // the list is fetched once, for every stage; the filter works on the client
   expect(fns.filter((c) => c.path === 'owner-order').at(-1)?.body).toEqual({ list: true });
 
-  await page.getByRole('button', { name: 'Brief', exact: true }).click();
+  const toggle = page.locator('.fl-filter__toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('All');
+  const pick = (word: string) => page.locator('.fl-choice', { hasText: new RegExp(`^${word}`) });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.fl-choice')).toHaveCount(9);
+  await expect(pick('Brief')).toContainText('1');
+  await expect(pick('All')).toContainText('2');
+  await pick('Brief').click();
+  await expect(page).toHaveURL(/#orders-brief$/);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('Brief');
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await expect(list).toContainText('#9 · Devon');
-  expect(fns.filter((c) => c.path === 'owner-order').at(-1)?.body).toEqual({ list: true, stage: 'brief' });
-  await expect(page.getByRole('button', { name: 'Brief', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(fns.filter((c) => c.path === 'owner-order')).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Declined' }).click();
+  await toggle.click();
+  await expect(pick('Brief')).toHaveAttribute('aria-pressed', 'true');
+  await pick('Declined').click();
   await expect(page.getByText('No orders here.')).toBeVisible();
-  await page.getByRole('button', { name: 'All' }).click();
+  await toggle.click();
+  await pick('All').click();
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await list.getByRole('link', { name: /#9 · Devon/ }).click();
   await expect(page).toHaveURL(new RegExp(`#order-${ORDER_B}$`));
+});
+
+test('an On the line link arrives on that stage, folded', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: { orders: ORDERS } }) });
+  await signIn(page, '#orders-brief');
+  const list = page.getByRole('list', { name: 'Orders' });
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(page.locator('.fl-filter__toggle')).toContainText('Brief');
+  await expect(page.locator('.fl-filter__toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.fl-choice:visible')).toHaveCount(0);
 });
 
 test('Settings: a Test key raises a test alert of that kind, and a sound saves the whole map', async ({ page }) => {
@@ -239,4 +269,68 @@ test('a key date that fails to save says so on its row', async ({ page }) => {
   await row.getByRole('button', { name: 'Save' }).click();
   await expect(row.getByRole('alert')).toHaveText("Couldn't reach the server. Try again in a moment.");
   await expect(row.getByLabel('New expiry date')).toHaveValue('2027-12-10');
+});
+
+test('Idle: 5 minutes without a touch asks "Still there?"; I\'m here keeps the session; 30 more seconds signs out', async ({ page }) => {
+  await page.clock.install();
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-settings': () => ({ json: { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 72, idleMinutes: 5 } }) });
+  await signIn(page, '#settings');
+  await expect(page.getByRole('combobox', { name: 'Sign out when idle' })).toHaveValue('5');
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  const sheet = page.getByRole('dialog', { name: 'Still there?' });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("You'll be signed out in 30 seconds.");
+  await sheet.getByRole('button', { name: "I'm here" }).click();
+  await expect(sheet).toHaveCount(0);
+  await page.clock.fastForward(4 * 60_000);
+  await expect(sheet).toHaveCount(0);
+
+  await page.clock.fastForward(60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await page.clock.fastForward(31_000);
+  await expect(page.getByRole('button', { name: 'Sign in with your fingerprint' })).toBeVisible();
+  await expect(page.getByText('Signed out after 5 minutes without activity.')).toBeVisible();
+});
+
+test('Settings: the idle choice saves', async ({ page }) => {
+  await mockAuth(page);
+  let settings = { smsEnabled: false, keyDates: [] as unknown[], alertSounds: {}, briefHours: 72, idleMinutes: 5 };
+  const fns = await mockFunctions(page, { 'owner-settings': (b) => { if (b) settings = { ...settings, ...(b as object) }; return { json: settings }; } });
+  await signIn(page, '#settings');
+  await page.getByRole('combobox', { name: 'Sign out when idle' }).selectOption('15');
+  await expect.poll(() => fns.filter((c) => c.path === 'owner-settings' && c.body).at(-1)?.body).toEqual({ idleMinutes: 15 });
+});
+
+test('Idle: tapping "I\'m here" or the backdrop dismisses "Still there?" without touching what is underneath', async ({ page }) => {
+  await page.clock.install();
+  await mockAuth(page);
+  await mockFunctions(page, {
+    'owner-floor': () => ({ json: floorView() }),
+    'owner-settings': () => ({ json: { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 72, idleMinutes: 5 } }),
+  });
+  await signIn(page);
+  const sheet = page.getByRole('dialog', { name: 'Still there?' });
+  // "All orders" sits at the backdrop's top-left area, under the sheet's dimmed backdrop.
+  const link = page.getByRole('link', { name: 'All orders' });
+  await expect(link).toBeVisible();
+  const box = (await link.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: "I'm here" }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(new URL(page.url()).hash).not.toBe('#orders');
+
+  await page.clock.fastForward(5 * 60_000 + 1000);
+  await expect(sheet).toBeVisible();
+  await page.mouse.move(at.x, at.y); // the backdrop is over the link
+  await page.mouse.down();
+  await expect(sheet).toBeVisible(); // the press alone must not unmount it, or the tap's click lands on the link
+  await page.mouse.up();
+  await expect(sheet).toHaveCount(0);
+  expect(new URL(page.url()).hash).not.toBe('#orders');
+  await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
 });

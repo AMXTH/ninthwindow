@@ -4,11 +4,13 @@ import { useProbe } from './probe.ts';
 import { REVIEWS } from './reviews.ts';
 import { GADGETS } from './ratings.ts';
 import { parseRoute, redactedHref } from '../router.ts';
+import { apiConfig } from '../api.ts';
 
 /** The client site, as the panel sees it. */
 const clientApp: DevApp = {
   here: () => redactedHref(parseRoute(location.hash)),
   useCtx: () => useProbe((s) => s.ctx),
+  functionsUrl: apiConfig.functionsUrl,
   reviews: REVIEWS,
   gadgets: GADGETS,
   // a question route rates "Questions", and so on

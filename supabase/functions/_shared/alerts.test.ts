@@ -42,8 +42,19 @@ Deno.test('build alert kinds: styles, push-only and resolution', () => {
   assertEquals(ALERT_STYLE.build_failed, { sound: 'falling', priority: 1 });
   assertEquals(ALERT_STYLE.build_auto, { sound: 'tugboat', priority: 0 });
   assert(PUSH_ONLY.has('build_auto') && !PUSH_ONLY.has('build_ready') && !PUSH_ONLY.has('build_failed'));
-  assertEquals(RESOLVED_BY.build_started, ['build_ready', 'build_failed']);
+  assertEquals(RESOLVED_BY.build_started, ['build_ready', 'build_failed', 'round_received']);
   assertEquals(alertTitle('build_ready', { number: 12, plan: null }), 'Build ready · #12');
+});
+
+Deno.test('order path alert kinds: a missed promise is an emergency; reminders and auto-sends only ring the phone', () => {
+  assertEquals(ALERT_STYLE.promise_missed, { sound: 'siren', priority: 2 });
+  for (const k of ['round_received', 'handover_ready', 'handover_soon', 'handover_auto_sent', 'cleanup_failed'] as const) {
+    assert(ALERT_STYLE[k].priority < 2, k);
+  }
+  assert(PUSH_ONLY.has('handover_soon') && PUSH_ONLY.has('handover_auto_sent'));
+  assert(!PUSH_ONLY.has('round_received') && !PUSH_ONLY.has('promise_missed') && !PUSH_ONLY.has('cleanup_failed') && !PUSH_ONLY.has('handover_ready'));
+  assertEquals(RESOLVED_BY.handover_sent, ['handover_ready', 'handover_soon', 'build_failed']);
+  assertEquals(alertTitle('round_received', { number: 7, plan: 'starter' }, 'Round 2'), 'Round received · #7 · starter · Round 2');
 });
 
 Deno.test('raiseAlert posts the exact Pushover form and marks sent', async () => {

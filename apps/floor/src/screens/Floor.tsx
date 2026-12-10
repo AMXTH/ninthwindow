@@ -2,7 +2,11 @@ import { useId, useState } from 'react';
 import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, type FloorView, type OrderRow, type OwnerSettings } from '../api.ts';
-import { Chevron, failWords, GearIcon, hoursUntil, Loading, longDay, titleWords, useOwner } from './parts.tsx';
+import { autoWords, Chevron, dueWords, failWords, GearIcon, hoursUntil, Loading, longDay, roundBadge, StagePill, titleWords, useOwner } from './parts.tsx';
+import { STAGES, STAGE_WORDS } from './stages.ts';
+
+/** On the line always lists these, even at 0; the other stages only when an order sits there. */
+const ALWAYS_SHOWN = ['submitted', 'brief', 'approved'];
 
 /** Segments in the briefs-owed meter, and how close a due brief turns its segment amber. */
 const SEGMENTS = 8;
@@ -102,13 +106,19 @@ export function Floor() {
 
           <Card className="fl-line">
             <h2>On the line</h2>
-            <dl className="fl-line__counts">
-              <div><dt>New</dt><dd>{v.line.submitted}</dd></div>
-              <div><dt>Brief</dt><dd>{v.line.brief}</dd></div>
-              <div><dt>Approved</dt><dd>{v.line.approved}</dd></div>
-            </dl>
-            <p className="nw-sm fl-line__fine">Declined {v.line.declined}</p>
+            <ul className="fl-line__counts" aria-label="Orders by stage">
+              {STAGES.filter((st) => v.line[st] > 0 || ALWAYS_SHOWN.includes(st)).map((st) => (
+                <li key={st}>
+                  <a href={`#orders-${st}`} aria-label={`${STAGE_WORDS[st]}: ${v.line[st]}`}>
+                    <b>{v.line[st]}</b>
+                    <StagePill stage={st} />
+                  </a>
+                </li>
+              ))}
+            </ul>
           </Card>
+
+          <Queues queues={v.queues} />
 
           <div className="fl-head"><h2>Needs you</h2><a href="#orders" className="fl-link">All orders</a></div>
           {doneError && <p className="nw-error" role="alert">{doneError}</p>}
@@ -183,5 +193,52 @@ function KeyRow({ k, onSaved }: { k: FloorView['keys'][number]; onSaved: () => v
       )}
       {error && <p className="nw-error fl-renew__error" role="alert">{error}</p>}
     </li>
+  );
+}
+
+/** Builds (approved orders waiting for their first build) and Changes (open rounds, oldest due first); an empty queue is not shown. */
+function Queues({ queues }: { queues: FloorView['queues'] }) {
+  const builds = queues?.builds ?? [];
+  const changes = queues?.changes ?? [];
+  return (
+    <>
+      {builds.length > 0 && <Card className="fl-queue" data-testid="queue-builds">
+        <h2>Builds</h2>
+        <ul className="fl-plain" aria-label="Builds">
+          {builds.map((b) => (
+            <li key={b.orderId}>
+              <a className="fl-queue__row" href={`#order-${b.orderId}`}>
+                <span className="nw-grow fl-need__text">
+                  <b>#{b.number} · {b.firstName || 'Client'}</b>
+                  <span className="nw-sm">
+                    {b.dueAt ? dueWords(b.dueAt) : 'no promise date'}{b.autoStartsAt ? ` · ${autoWords(b.autoStartsAt)}` : ''}
+                  </span>
+                </span>
+                <Chevron />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </Card>}
+      {changes.length > 0 && <Card className="fl-queue" data-testid="queue-changes">
+        <h2>Changes</h2>
+        <ul className="fl-plain" aria-label="Changes">
+          {changes.map((c) => (
+            <li key={`${c.orderId}-${c.round}`}>
+              <a className="fl-queue__row" href={`#order-${c.orderId}`}>
+                <span className="nw-grow fl-need__text">
+                  <b>#{c.number} · {c.firstName || 'Client'}</b>
+                  <span className="nw-sm">{roundBadge(c.round, c.status)}</span>
+                  <span className="nw-sm">
+                    {c.dueAt ? dueWords(c.dueAt) : ''}{c.autoStartsAt ? `${c.dueAt ? ' · ' : ''}${autoWords(c.autoStartsAt)}` : ''}
+                  </span>
+                </span>
+                <Chevron />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </Card>}
+    </>
   );
 }

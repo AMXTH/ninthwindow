@@ -127,6 +127,17 @@ test('brief as a PDF only: a Read your brief link, no text', async ({ page }) =>
   await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
 });
 
+test('the brief card: a PDF-only brief shows the summary line, a Markdown brief shows its text', async ({ page }) => {
+  let brief: View['brief'] = { markdown: null, pdfUrl: BRIEF_URL };
+  await openOrder(page, () => ({ ...VIEW, brief, briefGist: null }));
+  const line = page.locator('.nw-order__gist');
+  await expect(line).toHaveText('A plant-care tracker that reminds me when each houseplant needs water.');
+  brief = { markdown: MD, pdfUrl: BRIEF_URL };
+  await page.reload();
+  await expect(page.getByText('A plan for', { exact: false })).toBeVisible();
+  await expect(line).toHaveCount(0);
+});
+
 test('Hold to approve calls order-approve once and the belt moves to Building', async ({ page }) => {
   let view: View = VIEW;
   const mock = await openOrder(page, () => view);
@@ -296,13 +307,19 @@ test('declined: the brief is kept, a quiet belt, no approve', async ({ page }) =
 });
 
 test('approved and later: we are building your app', async ({ page }) => {
-  for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4'], ['delivered', 'Delivered, step 5']]) {
+  for (const [stage, light] of [['approved', 'Building, step 3'], ['testing', 'Testing, step 4']]) {
     await openOrder(page, () => ({ ...VIEW, stage, paymentState: 'captured' }));
     await page.reload(); // the same link: a hash change alone would not load it again
     await expect(page.getByText("We're building your app.", { exact: true })).toBeVisible();
     await expect(belt(page)).toHaveAttribute('aria-label', `Order progress: ${light} of 5`);
     await expect(approveKey(page)).toHaveCount(0);
   }
+});
+
+test('delivered: the belt is at Delivered, and the page no longer says we are building (order-app.spec covers the cards)', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'delivered', paymentState: 'captured' }));
+  await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Delivered, step 5 of 5');
+  await expect(page.getByText("We're building your app.", { exact: true })).toHaveCount(0);
 });
 
 test('hold_failed: Confirm your card runs hold-confirm, Stripe.js confirmCardPayment, then polls straight away', async ({ page }) => {

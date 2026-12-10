@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { ownerFetch, OwnerError } from '../api.ts';
 import type { Route } from '../router.ts';
+import { STAGE_STYLE, STAGE_WORDS } from './stages.ts';
+
+export { STAGE_WORDS };
 
 /** '$15', '$84.50' (amounts always come from the order). */
 export const dollars = (cents: number) => `$${cents % 100 === 0 ? cents / 100 : (cents / 100).toFixed(2)}`;
@@ -25,8 +28,38 @@ export const stamp = (iso: string) => {
   const p = parts(iso, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
   return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ET`;
 };
+/** '4:05 pm ET' when `iso` is still today (Eastern), else 'Fri 11 Dec, 4:05 pm ET': for a time that is soon. */
+export const soonStamp = (iso: string, now = Date.now()) => {
+  const day = (t: number | string) => parts(new Date(t).toISOString(), { year: 'numeric', month: 'numeric', day: 'numeric' });
+  const a = day(iso), b = day(now);
+  if (a.year === b.year && a.month === b.month && a.day === b.day) {
+    const p = parts(iso, { hour: 'numeric', minute: '2-digit', hour12: true });
+    return `${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ET`;
+  }
+  return stamp(iso);
+};
 /** Whole hours from now to `iso`, rounded up (negative once past). */
 export const hoursUntil = (iso: string, now = Date.now()) => Math.ceil((Date.parse(iso) - now) / 3_600_000);
+
+/** A countdown to a promise: 'due in 5 h', 'due within the hour', 'overdue'. */
+export const dueWords = (iso: string, now = Date.now()) => {
+  const ms = Date.parse(iso) - now;
+  if (ms <= 0) return 'overdue';
+  return ms < 3_600_000 ? 'due within the hour' : `due in ${hoursUntil(iso, now)} h`;
+};
+/** 'auto-starts in 3 h', 'auto-starts within the hour', 'auto-start is due' (the hourly job starts it next). */
+export const autoWords = (iso: string, now = Date.now()) => {
+  const ms = Date.parse(iso) - now;
+  if (ms <= 0) return 'auto-start is due';
+  return ms < 3_600_000 ? 'auto-starts within the hour' : `auto-starts in ${hoursUntil(iso, now)} h`;
+};
+
+/** A round's status in the owner's words. */
+export const ROUND_WORDS: Record<string, string> = {
+  queued: 'in the queue', building: 'building', testing: 'check it', delivered: 'delivered', returned: 'returned',
+};
+/** 'Round 2 · building' */
+export const roundBadge = (number: number, status: string) => `Round ${number} · ${ROUND_WORDS[status] ?? status}`;
 
 /** What an owner call's failure says to the owner. A 401/403 has already signed out, so it says nothing. */
 export function failWords(e: unknown): string | null {
@@ -36,7 +69,8 @@ export function failWords(e: unknown): string | null {
 }
 
 type State<T> = { data: T | null; error: string | null; errorCode: string | null; loading: boolean };
-type Load<T> = State<T> & { reload: () => void };
+/** `reload()` answers when the new answer (or its failure) has landed, so a caller can hold `busy` until then. */
+type Load<T> = State<T> & { reload: () => Promise<void> };
 
 /**
  * Calls an owner function on mount (and when `key` changes) and on `reload()`. The last good answer stays on screen
@@ -45,6 +79,7 @@ type Load<T> = State<T> & { reload: () => void };
 export function useOwner<T>(path: string, body: unknown, key: string, init: RequestInit = {}): Load<T> {
   const [state, setState] = useState<State<T>>({ data: null, error: null, errorCode: null, loading: true });
   const [tick, setTick] = useState(0);
+  const waiters = useRef<(() => void)[]>([]);
   const bodyRef = useRef(body);
   bodyRef.current = body;
   const initRef = useRef(init);
@@ -52,15 +87,46 @@ export function useOwner<T>(path: string, body: unknown, key: string, init: Requ
   useEffect(() => {
     let live = true;
     setState((s) => ({ ...s, loading: true }));
+    const settle = () => { if (live) waiters.current.splice(0).forEach((w) => w()); };
     ownerFetch<T>(path, { ...initRef.current, ...(initRef.current.method === 'GET' ? {} : { body: JSON.stringify(bodyRef.current) }) })
       .then((data) => live && setState({ data, error: null, errorCode: null, loading: false }))
       .catch((e: unknown) => live && setState((s) => ({
         ...s, error: failWords(e), errorCode: e instanceof OwnerError ? e.code : null, loading: false,
-      })));
+      })))
+      .finally(settle);
     return () => { live = false; };
   }, [path, key, tick]);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => new Promise<void>((done) => { waiters.current.push(done); setTick((t) => t + 1); }), []);
   return { ...state, reload };
+}
+
+/**
+ * One owner-build call at a time for an order: `call(body, after?)` posts { orderId, ...body }, says a failure in plain
+ * words (BUILD_ERROR, else failWords) and reloads the order afterwards; `busy` is true meanwhile. When the order has
+ * moved on under the owner (busy, wrong_stage, ...) the reload shows what is true now. Answers the reply, or null.
+ */
+export function useBuildCall(orderId: string, onChanged: () => void | Promise<void>) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const call = async <T = unknown,>(body: Record<string, unknown>, after?: (r: T) => void): Promise<T | null> => {
+    if (busy) return null;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await ownerFetch<T>('owner-build', { body: JSON.stringify({ orderId, ...body }) });
+      after?.(r);
+      await onChanged(); // busy holds until the order has reloaded, so a second tap can't hit the old screen
+      return r;
+    } catch (e) {
+      const sent = body.action === 'send_handover' && e instanceof OwnerError && e.code === 'wrong_stage';
+      setError(sent ? "This handover was already sent, or isn't ready." : e instanceof OwnerError && BUILD_ERROR[e.code] ? BUILD_ERROR[e.code]! : failWords(e));
+      if (e instanceof OwnerError && e.status === 409) await onChanged();
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, setError, call };
 }
 
 export function Loading({ error, loading }: { error: string | null; loading: boolean }) {
@@ -104,11 +170,7 @@ export function BottomBar({ route }: { route: Route }) {
 /** An alert title with its plan id as the plan's name ("New order #12 · two_weeks" -> "New order #12 · 2 weeks"). */
 export const titleWords = (title: string) => title.replace(/\b(starter|two_weeks|thirty_days)\b/, (p) => PLAN_NAME[p as PlanId]);
 
-/** Stage and payment state in plain words. */
-export const STAGE_WORDS: Record<string, string> = {
-  submitted: 'New', brief: 'Brief', approved: 'Approved', building: 'Building', testing: 'Testing', delivered: 'Delivered',
-  complete: 'Complete', declined: 'Declined',
-};
+/** Payment state in plain words. */
 export const PAYMENT_WORDS: Record<string, string> = {
   fee_paid: 'fee paid', held: 'held', hold_failed: 'hold failed', capturing: 'capturing',
   captured: 'captured', releasing: 'releasing', released: 'released', hold_expired: 'hold expired',
@@ -121,6 +183,12 @@ export const BUILD_ERROR: Record<string, string> = {
   wrong_stage: "This order can't be built now.",
   dispatch_failed: "The build robot didn't start. Check the studio token in Settings → Key dates, then try again.",
   not_building: 'Nothing is building.',
+  use_send_handover: 'The handover is ready: use Send to client.',
+  unruled: 'Strike or let through the flagged lines first.',
+  round_closed: 'That round has been delivered, so its lines can no longer be ruled on.',
+  rounds_open: 'A round is still open: deliver it first.',
+  no_rounds: 'There are no rounds to build.',
+  nothing_to_deliver: 'There is nothing to deliver yet.',
 };
 /** Why a build ended without a result, after "Last build failed:" / "stopped:". */
 export const BUILD_WORDS: Record<string, string> = {
@@ -142,4 +210,15 @@ export function buildEndWords(status: string, summary: string | null): string {
   const job = /^failed in job: (\w+)$/.exec(s.trim());
   if (job && JOB_WORDS[job[1]!]) return JOB_WORDS[job[1]!]!;
   return summary ?? (status === 'stopped' ? BUILD_WORDS.stopped! : 'no reason was given');
+}
+
+/** A stage as a coloured pill: dot and word, always together. */
+export function StagePill({ stage }: { stage: string }) {
+  const st = (STAGE_STYLE as Record<string, { dot: string; pill: string; ink: string } | undefined>)[stage];
+  return (
+    <span className="fl-stage" style={st ? { background: st.pill, color: st.ink } : undefined}>
+      <span className="fl-stage__dot" style={st ? { background: st.dot } : undefined} aria-hidden="true" />
+      {STAGE_WORDS[stage] ?? stage}
+    </span>
+  );
 }

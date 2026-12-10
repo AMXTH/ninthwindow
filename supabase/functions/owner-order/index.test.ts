@@ -1,6 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { ownerReq, seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
+import { captureLogs, ownerReq, seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
 import { makeHandler } from './index.ts';
+import { makeHandler as studioReport } from '../studio-report/index.ts';
 
 const call = (s: ReturnType<typeof setupOwner>, body: unknown) => makeHandler(s.deps)(ownerReq(body));
 
@@ -58,7 +59,7 @@ Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a t
   assertEquals(body.order, {
     id: o.id, number: 1001, firstName: 'Ann', plan: 'two_weeks', stage: 'brief', paymentState: 'held', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', dueAt: '2026-12-09T10:00:00.000Z',
-    briefVersion: 2, briefChanges: 1, secondChanceUntil: null,
+    briefVersion: 2, briefChanges: 1, secondChanceUntil: null, hasFeeIntent: true,
   });
   // the second chance's window, once open (0018)
   o.second_chance_until = '2026-12-09T10:00:00.000Z';
@@ -147,4 +148,430 @@ Deno.test('owner-order: previewUrl is the last good preview, kept when the lates
   assertEquals(body.build.status, 'failed');
   assertEquals(body.build.previewUrl, null);
   assertEquals(body.previewUrl, 'https://p.example.test/a');
+});
+
+Deno.test('owner-order: rounds with their notes, rulings, photos and raw words; rounds left, keys, test and the plan dates', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, {
+    stage: 'delivered', payment_state: 'captured', app_slug: 'nw-abcdefghij', delivered_at: '2026-12-05T10:00:00.000Z',
+    plan_ends_at: '2026-12-19T10:00:00.000Z', rounds_max: 14, paused_at: '2026-12-06T09:00:00.000Z', test: true,
+  });
+  s.db.rounds.push({
+    id: 4, order_id: o.id, number: 1, status: 'queued', sent_at: '2026-12-06T09:00:00.000Z', due_at: '2026-12-07T09:00:00.000Z',
+    delivered_at: null, counted: true, raw_words: 'make it blue and add a map',
+  });
+  const note = { round_id: 4, order_id: o.id, kind: 'change' as const, tag: 'style' as const, ruling_reason: null };
+  s.db.notes.push(
+    { ...note, id: 1, position: 1, text: 'Make it blue', flagged: false, flag_reason: null, ruling: null, photo_path: `${o.id}/a.jpg` },
+    { ...note, id: 2, position: 2, text: 'Add a map', tag: 'feature', flagged: true, flag_reason: 'A new feature', ruling: 'struck', ruling_reason: 'Not in the brief', photo_path: 'other/b.jpg' },
+  );
+  s.db.notesKeys.push(
+    { id: 1, order_id: o.id, key_hash: 'a', created_at: 'x', last_used_at: null, revoked_at: null, last_check: null },
+    { id: 2, order_id: o.id, key_hash: 'b', created_at: 'x', last_used_at: null, revoked_at: 'y', last_check: null },
+  );
+  const body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.rounds, [{
+    id: 4, number: 1, status: 'queued', sentAt: '2026-12-06T09:00:00.000Z', dueAt: '2026-12-07T09:00:00.000Z', deliveredAt: null,
+    rawWords: 'make it blue and add a map',
+    notes: [
+      { id: 1, text: 'Make it blue', kind: 'change', tag: 'style', flagged: false, reason: null, ruling: null, rulingReason: null,
+        photoUrl: `https://signed.test/note-photos/${o.id}/a.jpg?expiresIn=300` },
+      { id: 2, text: 'Add a map', kind: 'change', tag: 'feature', flagged: true, reason: 'A new feature', ruling: 'struck', rulingReason: 'Not in the brief', photoUrl: null },
+    ],
+  }]);
+  assertEquals(body.roundsLeft, { left: 13, perDay: false, open: true, reason: null });
+  assertEquals([body.keysActive, body.test, body.planEndsAt, body.pausedAt, body.closingAt, body.handover],
+    [1, true, '2026-12-19T10:00:00.000Z', '2026-12-06T09:00:00.000Z', null, null]);
+  const early = await (await call(s, { orderId: (await seedOrder(s.db, { number: 2 })).id })).json();
+  assertEquals([early.rounds, early.keysActive, early.test, early.handover, early.roundsLeft.open], [[], 0, false, null, false]);
+});
+
+Deno.test('owner-order: hasFeeIntent tells whether the brief fee has its own payment; delivered list rows carry the open round', async () => {
+  const s = setupOwner();
+  const withFee = await seedOrder(s.db, { number: 1 });
+  const noFee = await seedOrder(s.db, { number: 2, fee_intent: null });
+  assertEquals((await (await call(s, { orderId: withFee.id })).json()).order.hasFeeIntent, true);
+  assertEquals((await (await call(s, { orderId: noFee.id })).json()).order.hasFeeIntent, false);
+  const d = await seedOrder(s.db, { number: 3, stage: 'delivered', payment_state: 'captured' });
+  const plain = await seedOrder(s.db, { number: 4, stage: 'delivered', payment_state: 'captured' });
+  const push = (id: number, order: string, number: number, status: 'queued' | 'building' | 'testing' | 'delivered') =>
+    s.db.rounds.push({ id, order_id: order, number, status, sent_at: 'x', due_at: null, delivered_at: null, counted: true, raw_words: null });
+  push(1, d.id, 1, 'delivered');
+  push(2, d.id, 2, 'queued');
+  push(3, d.id, 3, 'testing');
+  push(4, plain.id, 1, 'delivered');
+  const rows = (await (await call(s, { list: true })).json()).orders as { number: number; round?: unknown }[];
+  assertEquals(rows.find((o) => o.number === 3)!.round, { number: 3, status: 'testing' });
+  assertEquals('round' in rows.find((o) => o.number === 4)!, false);
+  assertEquals('round' in rows.find((o) => o.number === 1)!, false);
+});
+
+Deno.test('owner-order: handover is null until ready; then readyAt, the auto-send time, the zip and the final address', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, {
+    stage: 'delivered', payment_state: 'captured', build_plan: 'p', app_slug: 'nw-abcdefghij', delivered_at: '2026-12-01T10:00:00.000Z', rounds_max: 3,
+  });
+  assertEquals((await (await call(s, { orderId: o.id })).json()).handover, null);
+  // the zip's contents: the first build (ok, id 1) and delivered round 1 (its last ok round build, id 3; id 2 was a failed try)
+  const build = (id: number, kind: 'build' | 'round', status: 'ok' | 'failed', round_ids: number[]) => ({
+    id, order_id: o.id, kind, from_stage: 'delivered', started_by: 'owner' as const, status, run_id: null, note: null, preview_url: null,
+    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null,
+  });
+  s.db.builds.push(build(1, 'build', 'ok', []), build(2, 'round', 'failed', [7]), build(3, 'round', 'ok', [7]));
+  s.db.rounds.push(
+    { id: 7, order_id: o.id, number: 1, status: 'delivered', sent_at: 'x', due_at: null, delivered_at: '2026-12-03T10:00:00.000Z', counted: true, raw_words: null },
+    { id: 8, order_id: o.id, number: 2, status: 'delivered', sent_at: 'x', due_at: null, delivered_at: '2026-12-04T10:00:00.000Z', counted: true, raw_words: null },
+  );
+  s.db.builds.push(build(4, 'round', 'ok', [8]));
+  await s.db.closeJob(o.id, 'owner');
+  await s.db.startBuild(o.id, 'handover', 'owner', null);
+  await s.db.finishBuild(5, { ok: true, previewUrl: 'https://handover.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  s.db.settings.handover_auto_hours = 8;
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.handover, {
+    readyAt: '2026-12-06T10:00:00.000Z', autoSendAt: '2026-12-06T18:00:00.000Z', sentAt: null, zipPath: 'nw-abcdefghij/handover-b5.zip',
+    finalUrl: 'https://handover.nw-abcdefghij.pages.dev',
+    versions: [
+      { tag: 'nw-abcdefghij-b1', kind: 'first', round: null, deliveredAt: '2026-12-01T10:00:00.000Z' },
+      { tag: 'nw-abcdefghij-b3', kind: 'round', round: 1, deliveredAt: '2026-12-03T10:00:00.000Z' },
+      { tag: 'nw-abcdefghij-b4', kind: 'round', round: 2, deliveredAt: '2026-12-04T10:00:00.000Z' },
+    ],
+  });
+  assertEquals(body.closingAt, '2026-12-06T10:00:00.000Z');
+  o.handover_sent_at = '2026-12-06T12:00:00.000Z';
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.handover.autoSendAt, body.handover.sentAt], [null, '2026-12-06T12:00:00.000Z']);
+});
+
+// ---------- Task 16: Cancel and refund; Delete test order ----------
+
+interface Refunded { intent: string; amount: string | null; key: string | null }
+/** One of Stripe's refunds on an intent: made through the API (a successful POST) or by hand in the dashboard. */
+interface StripeRefund { payment_intent: string; amount: number; status: string }
+/** Answers a POST /v1/refunds; `ok(status?)` records the refund in Stripe's list and answers it. */
+type RefundReply = (intent: string, amount: number, ok: (status?: string) => Response) => Response;
+/** The owner kit with a fake Stripe (POST and GET /v1/refunds, with Stripe's own list of refunds), GitHub (dispatches) and Resend. */
+function money(opts: { refund?: RefundReply; github?: number } = {}) {
+  const refunds: Refunded[] = [];
+  const ledger: StripeRefund[] = [];
+  const lists: string[] = [];
+  let listFails = false;
+  const dispatches: string[] = [];
+  const mail: { to: string; subject: string; text: string }[] = [];
+  let refund: RefundReply = opts.refund ?? ((_i, _a, ok) => ok());
+  let github = opts.github ?? 204;
+  const byHand = (intent: string, amount: number, status = 'succeeded') => ledger.push({ payment_intent: intent, amount, status });
+  const s = setupOwner({
+    env: { STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', RESEND_API_KEY: 're_k', EMAIL_FROM: 'NinthWindow <hi@ninthwindow.app>' },
+    other: (url, init) => {
+      if (url === 'https://api.stripe.com/v1/refunds') {
+        const p = new URLSearchParams(String(init?.body));
+        const intent = p.get('payment_intent') ?? '';
+        const amount = Number(p.get('amount') ?? 0);
+        refunds.push({ intent, amount: p.get('amount'), key: (init?.headers as Record<string, string>)['idempotency-key'] ?? null });
+        return refund(intent, amount, (status = 'succeeded') => {
+          byHand(intent, amount, status);
+          return Response.json({ id: `re_${ledger.length}`, status, amount });
+        });
+      }
+      if (url.startsWith('https://api.stripe.com/v1/refunds?')) {
+        const intent = new URL(url).searchParams.get('payment_intent') ?? '';
+        lists.push(intent);
+        if (listFails) return Response.json({ error: { type: 'api_error' } }, { status: 500 });
+        const data = ledger.filter((r) => r.payment_intent === intent).map((r, i) => ({ id: `re_l${i}`, ...r }));
+        return Response.json({ object: 'list', data, has_more: false });
+      }
+      if (url.startsWith('https://api.github.com/repos/acme/studio/actions/')) {
+        dispatches.push(String(init?.body));
+        return new Response(null, { status: github });
+      }
+      if (url === 'https://api.resend.com/emails') {
+        const b = JSON.parse(String(init?.body));
+        mail.push({ to: b.to, subject: b.subject, text: b.text });
+        return Response.json({ id: 'em_1' });
+      }
+      return undefined;
+    },
+  });
+  return {
+    s, refunds, ledger, lists, dispatches, mail, byHand,
+    setRefund: (f: RefundReply) => (refund = f), setGithub: (n: number) => (github = n), setListFails: (b: boolean) => (listFails = b),
+  };
+}
+const stripe500 = () => Response.json({ error: { type: 'api_error' } }, { status: 500 });
+const stripe400 = (code: string) => Response.json({ error: { type: 'invalid_request_error', code } }, { status: 400 });
+const PAID = { stage: 'testing', payment_state: 'captured', app_slug: 'nw-abcdefghij', build_plan: 'p', total_cents: 9900, fee_cents: 1500, hold_cents: 8400 } as const;
+
+Deno.test('cancel_refund: a wrong confirm (not the order number) is 400 confirm and nothing is refunded or changed', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, PAID);
+  for (const confirm of ['1002', '', 'yes', 1002, null, undefined, '1001x']) {
+    const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm, feeToo: false });
+    assertEquals([res.status, await res.json()], [400, { error: 'confirm' }], String(confirm));
+  }
+  assertEquals([o.stage, o.payment_state, m.refunds.length, m.s.db.orderEvents.length], ['testing', 'captured', 0, 0]);
+  for (const body of [{ orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: 'yes' }, { orderId: o.id, action: 'cancel_refund', confirm: '1001' },
+    { orderId: o.id, action: 'nope', confirm: '1001' }, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false, reveal: true }]) {
+    assertEquals((await call(m.s, body)).status, 400, JSON.stringify(body));
+  }
+  assertEquals(m.refunds.length, 0);
+});
+
+Deno.test('cancel_refund without feeToo refunds the hold (total - fee), declines, emails the client and dispatches the clean-up', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, PAID);
+  await m.s.db.startBuild(o.id, 'build', 'owner', null); // the first build, long finished
+  await m.s.db.finishBuild(1, { ok: true, previewUrl: 'https://b1.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, await res.json()],
+    [200, { stage: 'declined', paymentState: 'refunded', refundedCents: 8400, feeToo: false, cleanup: 'dispatched' }]);
+  assertEquals(m.refunds, [{ intent: 'pi_hold_1', amount: '8400', key: `refund:${o.id}:pi_hold_1:1` }]);
+  assertEquals(m.lists, ['pi_hold_1'], 'looked first');
+  assertEquals([o.stage, o.payment_state], ['declined', 'refunded']);
+  assertEquals(m.s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind).filter((k) => /refund/.test(k)),
+    ['refund_started', 'cancel_refund', 'email_order_refunded']);
+  assertEquals(m.mail.length, 1);
+  assertEquals([m.mail[0].to, m.mail[0].subject], ['ann@example.com', 'Your NinthWindow order is refunded']);
+  assert(m.mail[0].text.includes('refunded $84.00') && m.mail[0].text.includes('The brief fee ($15.00) isn\'t refunded'), m.mail[0].text);
+  assertEquals(m.dispatches, [JSON.stringify({ ref: 'main', inputs: { cleanup_id: '1' } })]);
+  assertEquals(m.s.db.cleanups.map((c) => [c.slug, c.reason, c.status, c.attempts]), [['nw-abcdefghij', 'refunded', 'running', 1]]);
+  // a second tap: nothing to refund again, no second email
+  const again = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([again.status, await again.json()], [409, { error: 'wrong_stage' }]);
+  assertEquals([m.refunds.length, m.mail.length], [1, 1]);
+});
+
+Deno.test('cancel_refund with feeToo also refunds the fee intent: the total, and the email says so', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, { ...PAID, stage: 'approved', app_slug: null });
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: 1001, feeToo: true });
+  assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'refunded', refundedCents: 9900, feeToo: true, cleanup: 'none' }]);
+  assertEquals(m.refunds, [
+    { intent: 'pi_hold_1', amount: '8400', key: `refund:${o.id}:pi_hold_1:1` },
+    { intent: 'pi_fee_1', amount: '1500', key: `refund:${o.id}:pi_fee_1:1` },
+  ]);
+  assertEquals(m.refunds.reduce((n, r) => n + Number(r.amount), 0), o.total_cents);
+  assert(m.mail[0].text.includes('refunded $99.00') && !m.mail[0].text.includes('brief fee'), m.mail[0].text);
+  assertEquals(m.s.db.orderEvents.find((e) => e.kind === 'cancel_refund')?.detail, { fee_too: true });
+  assertEquals([m.dispatches.length, m.s.db.cleanups.length], [0, 0], 'no app was ever built: nothing to clean up');
+});
+
+Deno.test('cancel_refund: a Stripe failure leaves the order refunding with one refund_needed; each retry has its own keys and looks first', async () => {
+  const m = money({ refund: (intent, _a, ok) => (intent === 'pi_fee_1' ? stripe500() : ok()) });
+  const o = await seedOrder(m.s.db, PAID);
+  let res = new Response();
+  const logs = await captureLogs(async () => {
+    res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  });
+  assertEquals([res.status, await res.json()], [502, { error: 'refund_failed' }]);
+  assert(logs.includes('refund_failed stripe_500') && !logs.includes(o.id) && !logs.includes('pi_'), logs);
+  assertEquals([o.stage, o.payment_state, m.mail.length, m.dispatches.length], ['testing', 'refunding', 0, 0]);
+  const alerts = () => m.s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed');
+  assertEquals(alerts().map((a) => [a.dedupe_key, a.title, a.priority]), [[`refund_needed:${o.id}`, 'Refund needed · #1001 · two_weeks', 2]]);
+  // the second try: the hold is already refunded (the lookup sees it), so only the fee is tried, with a new key
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals(res.status, 502);
+  assertEquals(alerts().length, 1, 'deduped per order');
+  // the order is frozen meanwhile: no build can start
+  assertEquals((await m.s.db.startBuild(o.id, 'build', 'owner', null)).outcome, 'busy');
+  // the owner refunds the fee by hand in the dashboard; the third try sees it and makes no new refund
+  m.byHand('pi_fee_1', 1500);
+  m.setRefund(() => {
+    throw new Error('no refund expected');
+  });
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 9900]);
+  assertEquals(m.refunds.map((r) => [r.intent, r.amount, r.key]), [
+    ['pi_hold_1', '8400', `refund:${o.id}:pi_hold_1:1`], ['pi_fee_1', '1500', `refund:${o.id}:pi_fee_1:1`],
+    ['pi_fee_1', '1500', `refund:${o.id}:pi_fee_1:2`],
+  ]);
+  assertEquals(m.ledger.filter((r) => r.status === 'succeeded').reduce((n, r) => n + r.amount, 0), 9900, 'refunded once: the total');
+  assertEquals(m.s.db.orderEvents.filter((e) => e.kind === 'refund_retry').length, 2);
+  assertEquals([o.stage, o.payment_state, m.mail.length], ['declined', 'refunded', 1]);
+  assert(alerts()[0].dismissed_at, 'refund_needed settled once refunded');
+});
+
+Deno.test('cancel_refund: a success dismisses only its own refund_needed; a duplicate payment\'s stays open', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, PAID);
+  await m.s.db.addOwnerAlert({ orderId: o.id, kind: 'refund_needed', dedupeKey: 'event:5', priority: 2, title: 'Refund needed · #1001 · two_weeks' });
+  await m.s.db.addOwnerAlert({ orderId: o.id, kind: 'refund_needed', dedupeKey: `refund_needed:${o.id}`, priority: 2, title: 'Refund needed · #1001 · two_weeks' });
+  assertEquals((await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false })).status, 200);
+  assertEquals(m.s.db.ownerAlerts.map((a) => [a.dedupe_key, !!a.dismissed_at]), [['event:5', false], [`refund_needed:${o.id}`, true]]);
+});
+
+Deno.test('cancel_refund: refunds only what is missing; pending counts as refunded, failed does not; amount_too_large looks again', async () => {
+  // a partial refund by hand: only the rest is refunded
+  let m = money();
+  let o = await seedOrder(m.s.db, PAID);
+  m.byHand('pi_hold_1', 4000);
+  m.byHand('pi_hold_1', 900, 'failed');
+  let res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 8400]);
+  assertEquals(m.refunds, [{ intent: 'pi_hold_1', amount: '4400', key: `refund:${o.id}:pi_hold_1:1` }]);
+  // a pending refund covers it: nothing new
+  m = money();
+  o = await seedOrder(m.s.db, PAID);
+  m.byHand('pi_hold_1', 8400, 'pending');
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, m.refunds.length, o.payment_state], [200, 0, 'refunded']);
+  // amount_too_large because a refund landed between the lookup and the create: looked again, done
+  m = money({ refund: (intent, amount) => (m.byHand(intent, amount), stripe400('amount_too_large')) });
+  o = await seedOrder(m.s.db, PAID);
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, m.lists, o.payment_state], [200, ['pi_hold_1', 'pi_hold_1'], 'refunded']);
+  // amount_too_large and still short: a failure
+  m = money({ refund: () => stripe400('amount_too_large') });
+  o = await seedOrder(m.s.db, PAID);
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, await res.json(), o.payment_state], [502, { error: 'refund_failed' }, 'refunding']);
+  // the lookup fails: nothing is refunded blind
+  m = money();
+  o = await seedOrder(m.s.db, PAID);
+  m.setListFails(true);
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, m.refunds.length, o.payment_state], [502, 0, 'refunding']);
+  assertEquals(m.s.db.ownerAlerts.map((a) => a.dedupe_key), [`refund_needed:${o.id}`]);
+});
+
+Deno.test('cancel_refund: a database failure after Stripe refunded raises refund_needed (502); the retry completes without refunding again', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, PAID);
+  const real = m.s.db.completeCancelRefund.bind(m.s.db);
+  m.s.db.completeCancelRefund = () => Promise.reject(new Error('db_error'));
+  let res = new Response();
+  const logs = await captureLogs(async () => {
+    res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  });
+  assertEquals([res.status, await res.json()], [502, { error: 'refund_failed' }]);
+  assert(logs.includes('refund_complete_failed') && !logs.includes(o.id), logs);
+  assertEquals([o.stage, o.payment_state, m.mail.length, m.refunds.length], ['testing', 'refunding', 0, 2]);
+  assertEquals(m.s.db.ownerAlerts.map((a) => [a.dedupe_key, !!a.dismissed_at]), [[`refund_needed:${o.id}`, false]]);
+  m.s.db.completeCancelRefund = real;
+  res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 9900]);
+  assertEquals([o.stage, o.payment_state, m.mail.length, m.refunds.length], ['declined', 'refunded', 1, 2]);
+  assertEquals(m.s.db.ownerAlerts.map((a) => [a.dedupe_key, !!a.dismissed_at]), [[`refund_needed:${o.id}`, true]]);
+});
+
+Deno.test('cancel_refund and delete_test: 401 without a session, 403 for another account; nothing changes', async () => {
+  for (const [user, status] of [[null, 401], ['someone-else', 403]] as const) {
+    const s = setupOwner({ user });
+    const o = await seedOrder(s.db, { ...PAID, test: true });
+    for (const body of [{ orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true }, { orderId: o.id, action: 'delete_test', confirm: '1001' }]) {
+      assertEquals((await call(s, body)).status, status, `${body.action} ${status}`);
+    }
+    assertEquals([s.db.orders.length, o.stage, o.payment_state, s.db.orderEvents.length], [1, 'testing', 'captured', 0]);
+  }
+});
+
+Deno.test('cancel_refund: charge_already_refunded (refunded by hand, or by an earlier try) counts as refunded', async () => {
+  const m = money({ refund: () => Response.json({ error: { type: 'invalid_request_error', code: 'charge_already_refunded' } }, { status: 400 }) });
+  const o = await seedOrder(m.s.db, PAID);
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals(res.status, 200);
+  assertEquals([o.stage, o.payment_state, m.s.db.ownerAlerts.length], ['declined', 'refunded', 0]);
+});
+
+Deno.test('cancel_refund: refused while a build is open (busy), once delivered or before approval (wrong_stage), or unpaid (not_paid)', async () => {
+  const m = money();
+  const building = await seedOrder(m.s.db, { ...PAID, stage: 'approved' });
+  await m.s.db.startBuild(building.id, 'build', 'owner', null);
+  const delivered = await seedOrder(m.s.db, { ...PAID, number: 1002, stage: 'delivered', delivered_at: '2026-12-05T10:00:00.000Z' });
+  const brief = await seedOrder(m.s.db, { number: 1003, stage: 'brief', payment_state: 'held' });
+  const released = await seedOrder(m.s.db, { ...PAID, number: 1004, payment_state: 'released' });
+  for (const [o, error] of [[building, 'busy'], [delivered, 'wrong_stage'], [brief, 'wrong_stage'], [released, 'not_paid']] as const) {
+    const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: String(o.number), feeToo: false });
+    assertEquals([res.status, await res.json()], [409, { error }], error);
+  }
+  assertEquals([building.stage, building.payment_state, m.refunds.length, m.mail.length], ['building', 'captured', 0, 0]);
+  assertEquals((await call(m.s, { orderId: crypto.randomUUID(), action: 'cancel_refund', confirm: '1001', feeToo: false })).status, 404);
+});
+
+Deno.test('cancel_refund: a build report that lands after the cancel changes nothing and raises no preview ready (Review Focus 4)', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, PAID);
+  // a build that slipped in while Stripe was refunding (start_build refuses a refunding order: this is the safety net)
+  m.setRefund((_intent, _amount, ok) => {
+    m.s.db.builds.push({
+      id: 7, order_id: o.id, kind: 'build', from_stage: 'testing', started_by: 'owner', status: 'running', run_id: 70, note: null,
+      preview_url: null, commit_sha: null, summary: null, started_at: '2026-12-06T09:00:00.000Z', finished_at: null, round_ids: [], purpose: null,
+    });
+    return ok();
+  });
+  assertEquals((await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false })).status, 200);
+  assertEquals(m.s.db.builds[0].status, 'stopped');
+  const KEY = 'studio-key-abcdefghijklmnopqrstuvwxyz0123456';
+  const report = studioReport({ ...m.s.deps, env: (k: string) => (k === 'STUDIO_KEY' ? KEY : m.s.deps.env(k)) });
+  const res = await report(new Request('https://x/fn', {
+    method: 'POST', headers: { authorization: `Bearer ${KEY}` },
+    body: JSON.stringify({ buildId: 7, event: 'finished', ok: true, previewUrl: 'https://b7.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: 'done' }),
+  }));
+  assertEquals([res.status, await res.json()], [200, { already: true }]);
+  assertEquals([o.stage, o.payment_state, o.preview_url], ['declined', 'refunded', undefined]);
+  assertEquals(m.s.db.ownerAlerts.length, 0, 'no new owner alerts: no build_ready, no refund_needed');
+  assertEquals(m.mail.map((x) => x.subject), ['Your NinthWindow order is refunded'], 'exactly one email: the refund email');
+});
+
+Deno.test('delete_test: removes the storage objects, then the order, lowers the paid count and dispatches the clean-up', async () => {
+  const m = money();
+  const o = await seedOrder(m.s.db, { ...PAID, stage: 'declined', payment_state: 'refunded', test: true });
+  const other = await seedOrder(m.s.db, { number: 1002, test: true });
+  m.s.db.settings.paid_orders_count = 4;
+  const mine = [`orders/${o.id}/0.jpg`, `orders/${o.id}/1.jpg`];
+  for (const p of [...mine, `orders/${other.id}/0.jpg`]) m.s.db.objects.add(p);
+  m.s.db.briefObjects.set(`${o.id}/v1-x.pdf`, new Uint8Array(1));
+  m.s.db.briefObjects.set(`${other.id}/v1-y.pdf`, new Uint8Array(1));
+  m.s.db.notePhotos.add(`${o.id}/a.jpg`);
+  m.s.db.notePhotos.add(`${other.id}/b.jpg`);
+  m.s.db.handoverZips.add('nw-abcdefghij/handover-b3.zip');
+  m.s.db.handoverZips.add('nw-zzzzzzzzzz/handover-b4.zip');
+  const res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
+  assertEquals([res.status, await res.json()], [200, { deleted: true, cleanup: 'dispatched' }]);
+  assertEquals([...m.s.db.objects], [`orders/${other.id}/0.jpg`]);
+  assertEquals([...m.s.db.briefObjects.keys()], [`${other.id}/v1-y.pdf`]);
+  assertEquals([...m.s.db.notePhotos], [`${other.id}/b.jpg`]);
+  assertEquals([...m.s.db.handoverZips], ['nw-zzzzzzzzzz/handover-b4.zip']);
+  assertEquals(m.s.db.orders.map((x) => x.id), [other.id]);
+  assertEquals(m.s.db.settings.paid_orders_count, 3);
+  assertEquals(m.s.db.cleanups.map((c) => [c.slug, c.reason, c.status]), [['nw-abcdefghij', 'deleted', 'running']]);
+  assertEquals(m.dispatches, [JSON.stringify({ ref: 'main', inputs: { cleanup_id: '1' } })]);
+  assertEquals((await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' })).status, 404);
+});
+
+Deno.test('delete_test: a live order is refused (not_test) and keeps every object; a wrong confirm is 400 confirm', async () => {
+  const m = money();
+  const live = await seedOrder(m.s.db, { ...PAID, test: false });
+  m.s.db.objects.add(`orders/${live.id}/0.jpg`);
+  m.s.db.handoverZips.add('nw-abcdefghij/handover-b3.zip');
+  let res = await call(m.s, { orderId: live.id, action: 'delete_test', confirm: '1001' });
+  assertEquals([res.status, await res.json()], [409, { error: 'not_test' }]);
+  const test = await seedOrder(m.s.db, { number: 1002, test: true });
+  m.s.db.objects.add(`orders/${test.id}/0.jpg`);
+  for (const confirm of ['1001', '', 1001, undefined]) {
+    res = await call(m.s, { orderId: test.id, action: 'delete_test', confirm });
+    assertEquals([res.status, await res.json()], [400, { error: 'confirm' }]);
+  }
+  assertEquals([m.s.db.orders.length, m.s.db.objects.size, m.s.db.handoverZips.size, m.s.db.cleanups.length], [2, 2, 1, 0]);
+});
+
+Deno.test('delete_test: busy while a build is open (nothing removed); a storage failure keeps the order; a refused dispatch is left to the hourly job', async () => {
+  const m = money({ github: 500 });
+  const o = await seedOrder(m.s.db, { ...PAID, stage: 'approved', test: true });
+  m.s.db.objects.add(`orders/${o.id}/0.jpg`);
+  await m.s.db.startBuild(o.id, 'build', 'owner', null);
+  let res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
+  assertEquals([res.status, await res.json()], [409, { error: 'busy' }]);
+  assertEquals([m.s.db.orders.length, m.s.db.objects.size], [1, 1]);
+  await m.s.db.stopBuild(o.id);
+  const real = m.s.db.removeOrderObjects.bind(m.s.db);
+  m.s.db.removeOrderObjects = () => Promise.reject(new Error('storage_error'));
+  res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
+  assertEquals([res.status, await res.json()], [502, { error: 'storage_failed' }]);
+  assertEquals(m.s.db.orders.length, 1);
+  m.s.db.removeOrderObjects = real;
+  res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
+  assertEquals([res.status, await res.json()], [200, { deleted: true, cleanup: 'later' }]);
+  assertEquals([m.s.db.orders.length, m.s.db.objects.size], [0, 0]);
+  assertEquals(m.s.db.cleanups.map((c) => [c.status, c.attempts]), [['failed', 1]], 'the hourly job retries it within the hour');
 });

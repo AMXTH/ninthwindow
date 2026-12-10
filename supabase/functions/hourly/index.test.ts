@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { createFakeDb } from '../_shared/db.ts';
+import { type CleanupRow, createFakeDb, type NoteRow, type RoundRow } from '../_shared/db.ts';
 import { captureLogs, seedOrder } from '../_shared/orderTestKit.ts';
 import { makeHandler as hourly } from './index.ts';
 
@@ -23,6 +23,9 @@ function setup(opts: {
   const mailText: string[] = [];
   const stripeCalls: string[] = [];
   const ghCalls: string[] = [];
+  /** Each dispatch's workflow file and inputs, e.g. 'ops.yml {"cleanup_id":"1"}'. */
+  const ghDispatches: string[] = [];
+  let github = opts.github ?? 204;
   let pushover = opts.pushover ?? 'ok';
   let resend = opts.resend ?? 'ok';
   const mailHtml: string[] = [];
@@ -41,7 +44,9 @@ function setup(opts: {
     }
     if (url.startsWith('https://api.github.com/')) {
       ghCalls.push(url);
-      return Promise.resolve(new Response(null, { status: opts.github ?? 204 }));
+      const wf = /\/workflows\/([\w.]+)\/dispatches$/.exec(url)?.[1];
+      if (wf) ghDispatches.push(`${wf} ${JSON.stringify(JSON.parse(String(init.body)).inputs)}`);
+      return Promise.resolve(new Response(null, { status: github }));
     }
     const pi = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/(\w+)(\/cancel)?$/.exec(url);
     if (pi && opts.stripe?.[pi[1]]) {
@@ -56,7 +61,7 @@ function setup(opts: {
     ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, ghCalls, pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, ghCalls, ghDispatches, setGithub: (n: number) => (github = n), pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -480,4 +485,346 @@ Deno.test('staleBuilds: a build with no report after 3 h is failed and alerted o
   assertEquals([s.db.builds[0].status, s.db.builds[0].summary, s.db.builds[1].status], ['failed', 'no_report', 'starting']);
   assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', `Build failed: #1001 ${old.plan} (no report)`]]);
   assertEquals((await run(s)).body.steps.staleBuilds.due, 0);
+});
+
+Deno.test('staleBuilds: a stale build whose order moved on (cancelled) is failed quietly: no build_failed alert', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO());
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  s.db.builds[0].started_at = ago(4);
+  o.stage = 'declined'; // Cancel and refund landed while the build ran
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds, { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals([s.db.builds[0].status, s.db.builds[0].summary], ['failed', 'stage_changed']);
+  assertEquals(s.db.ownerAlerts.length, 0);
+});
+
+// ---------- Task 15: rounds, handover, promises, clean-ups ----------
+
+let roundSeq = 100;
+/** A delivered order (the plan running), as finish_build leaves it after the first delivery. */
+const DELIVERED = (over = {}) => ({
+  stage: 'delivered', payment_state: 'captured', approved_at: ago(100), build_plan: 'Make it blue', app_slug: 'nw-abcdefghij',
+  delivered_at: ago(60), plan_ends_at: ahead(200), rounds_max: 14, ...over,
+});
+function addRound(s: ReturnType<typeof setup>, orderId: string, over: Partial<RoundRow> = {}): RoundRow {
+  const n = s.db.rounds.filter((r) => r.order_id === orderId).length + 1;
+  const sent = over.sent_at ?? ago(7);
+  const r: RoundRow = {
+    id: ++roundSeq, order_id: orderId, number: n, status: 'queued', sent_at: sent,
+    due_at: new Date(new Date(sent).getTime() + 24 * H).toISOString(), delivered_at: null, counted: true, raw_words: null, ...over,
+  };
+  s.db.rounds.push(r);
+  return r;
+}
+function addNote(s: ReturnType<typeof setup>, r: RoundRow, over: Partial<NoteRow> = {}): NoteRow {
+  const n: NoteRow = {
+    id: s.db.notes.length + 1, round_id: r.id, order_id: r.order_id, position: s.db.notes.filter((x) => x.round_id === r.id).length + 1,
+    text: 'Make the button bigger', kind: 'change', tag: 'layout', flagged: false, flag_reason: null, ruling: null, ruling_reason: null,
+    photo_path: null, ...over,
+  };
+  s.db.notes.push(n);
+  return n;
+}
+const alertsOf = (s: ReturnType<typeof setup>, kind: string) => s.db.ownerAlerts.filter((a) => a.kind === kind);
+
+Deno.test('autoRounds: a queued round auto_build_hours old starts a round build (auto), once, with a build_auto alert; round_received settled', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, DELIVERED());
+  const r1 = addRound(s, o.id, { sent_at: ago(7) });
+  const r2 = addRound(s, o.id, { sent_at: ago(1) });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'round_received', dedupeKey: `round_received:${r1.id}`, priority: 0, title: 'Round received' });
+  const r = await run(s);
+  assertEquals(r.body.steps.autoRounds, { started: 1, failed: 0, skipped: 0 });
+  assertEquals(s.ghDispatches, ['build.yml {"build_id":"1"}']);
+  const [b] = s.db.builds;
+  assertEquals([b.kind, b.started_by, b.round_ids], ['round', 'auto', [r1.id, r2.id]], 'the queued rounds go together');
+  assertEquals([r1.status, r2.status], ['building', 'building']);
+  assertEquals(alertsOf(s, 'build_auto').map((a) => [a.dedupe_key, a.title]), [['build_auto:1', `Round auto-build started: #${o.number} ${o.plan}`]]);
+  assert(alertsOf(s, 'round_received')[0].dismissed_at, 'the round is being built: round_received settled, as the owner\'s Start does');
+  const again = await run(s);
+  assertEquals(again.body.steps.autoRounds, { started: 0, failed: 0, skipped: 0 });
+  assertEquals(s.ghDispatches.length, 1);
+});
+
+Deno.test('autoRounds: not too early, not with auto-build off, not while a round is in testing, not with a flagged note unruled', async () => {
+  const s = setup();
+  const young = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1001 }));
+  addRound(s, young.id, { sent_at: ago(5) });
+  const checking = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1002 }));
+  const testing = addRound(s, checking.id, { sent_at: ago(20), status: 'testing' });
+  addRound(s, checking.id, { sent_at: ago(8) });
+  const flagged = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1003 }));
+  const fr = addRound(s, flagged.id, { sent_at: ago(8) });
+  addNote(s, fr);
+  const note = addNote(s, fr, { flagged: true, flag_reason: 'new feature', tag: 'feature' });
+  const r = await run(s);
+  assertEquals(r.body.steps.autoRounds, { started: 0, failed: 0, skipped: 0 });
+  assertEquals([s.db.builds.length, s.ghDispatches.length, alertsOf(s, 'build_auto').length], [0, 0, 0]);
+  assertEquals(testing.status, 'testing', 'the preview the owner is checking is not pulled back');
+
+  note.ruling = 'let_through'; // the owner rules
+  testing.status = 'delivered'; // and delivers the checked round
+  s.setClock(new Date(T0.getTime() + 1 * H));
+  const later = await run(s);
+  assertEquals(later.body.steps.autoRounds, { started: 3, failed: 0, skipped: 0 });
+
+  const off = setup();
+  off.db.settings.auto_build_hours = null;
+  const o = await seedOrder(off.db, DELIVERED());
+  addRound(off, o.id, { sent_at: ago(30) });
+  assertEquals((await run(off)).body.steps.autoRounds, { started: 0, failed: 0, skipped: 0 });
+});
+
+Deno.test('autoRounds: a refused dispatch re-queues the rounds and rings build_failed once; the next hour leaves them to the owner', async () => {
+  const s = setup({ github: 500 });
+  const o = await seedOrder(s.db, DELIVERED());
+  const rd = addRound(s, o.id);
+  const r = await run(s);
+  assertEquals(r.body.steps.autoRounds, { started: 0, failed: 1, skipped: 0 });
+  assertEquals(r.body.ok, false);
+  assertEquals([rd.status, s.db.builds[0].status, s.db.builds[0].summary], ['queued', 'failed', 'dispatch_failed']);
+  assertEquals(alertsOf(s, 'build_failed').map((a) => [a.dedupe_key, a.title]), [['build_failed:1', `Round build failed: #${o.number} ${o.plan}`]]);
+  s.setGithub(204);
+  const next = await run(s);
+  assertEquals(next.body.steps.autoRounds, { started: 0, failed: 0, skipped: 0 }, 'no hourly retry loop');
+  assertEquals(s.db.builds.length, 1);
+});
+
+Deno.test('autoRounds: the owner tapping Start first (an open build) is skipped, with no dispatch and no alert', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, DELIVERED());
+  addRound(s, o.id);
+  const real = s.db.autoRoundCandidates.bind(s.db);
+  s.db.autoRoundCandidates = async () => {
+    const c = await real();
+    await s.db.startBuild(o.id, 'round', 'owner', null);
+    return c;
+  };
+  const r = await run(s);
+  assertEquals(r.body.steps.autoRounds, { started: 0, failed: 0, skipped: 1 });
+  assertEquals([s.ghDispatches.length, alertsOf(s, 'build_auto').length], [0, 0]);
+});
+
+Deno.test('handovers: a closing order with no open round starts the handover build (auto) once; one with a queued round waits', async () => {
+  const s = setup();
+  const closing = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1001, closing_at: ago(1) }));
+  const ended = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1002, plan_ends_at: ago(1), app_slug: 'nw-bbbbbbbbbb' }));
+  const waiting = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1003, closing_at: ago(1), app_slug: 'nw-cccccccccc' }));
+  addRound(s, waiting.id, { sent_at: ago(2) });
+  const r = await run(s);
+  assertEquals(r.body.steps.handovers, { started: 2, failed: 0, skipped: 0 });
+  assertEquals(s.db.builds.filter((b) => b.kind === 'handover').map((b) => [b.order_id, b.started_by]).sort(),
+    [[closing.id, 'auto'], [ended.id, 'auto']].sort());
+  assertEquals(s.ghDispatches.filter((d) => d.startsWith('ops.yml')).length, 2);
+  assert(ended.closing_at, 'the plan\'s end closes the job');
+  assertEquals((await run(s)).body.steps.handovers, { started: 0, failed: 0, skipped: 0 }, 'not twice');
+});
+
+Deno.test('handovers: a refused dispatch rings build_failed (Handover failed) and is left to the owner', async () => {
+  const s = setup({ github: 500 });
+  const o = await seedOrder(s.db, DELIVERED({ closing_at: ago(1) }));
+  const r = await run(s);
+  assertEquals(r.body.steps.handovers, { started: 0, failed: 1, skipped: 0 });
+  assertEquals(alertsOf(s, 'build_failed').map((a) => a.title), [`Handover failed: #${o.number} ${o.plan}`]);
+  s.setGithub(204);
+  assertEquals((await run(s)).body.steps.handovers, { started: 0, failed: 0, skipped: 0 });
+});
+
+const READY = (readyHoursAgo: number, over = {}) =>
+  DELIVERED({ closing_at: ago(readyHoursAgo + 1), handover_ready_at: ago(readyHoursAgo), handover_zip_path: 'nw-abcdefghij/handover-b9.zip', ...over });
+
+Deno.test('handoverSend: handover_auto_hours after Handover ready, the final deliver starts (auto) with handover_auto_sent; the handover alerts are settled', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, READY(6));
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'handover_ready', dedupeKey: `handover_ready:${o.id}`, priority: 0, title: 'Handover ready' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'handover_soon', dedupeKey: `handover_soon:${o.id}`, priority: 0, title: 'soon' });
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverSend, { started: 1, failed: 0, skipped: 0 });
+  const [b] = s.db.builds;
+  assertEquals([b.kind, b.purpose, b.started_by], ['deliver', 'final', 'auto']);
+  assertEquals(s.ghDispatches, ['ops.yml {"build_id":"1"}']);
+  assertEquals(alertsOf(s, 'handover_auto_sent').map((a) => [a.dedupe_key, a.title, a.priority]),
+    [[`handover_auto_sent:${o.id}`, `Handover sent by itself: #${o.number} ${o.plan}`, 0]]);
+  assert(alertsOf(s, 'handover_ready')[0].dismissed_at && alertsOf(s, 'handover_soon')[0].dismissed_at, 'settled as Send to client settles them');
+  assertEquals(r.body.steps.handoverRemind.due, 0, 'no reminder after the send');
+  await s.db.finishBuild(b.id, { ok: true, previewUrl: null, commit: null, summary: null });
+  assertEquals(o.stage, 'complete');
+  const again = await run(s);
+  assertEquals(again.body.steps.handoverSend, { started: 0, failed: 0, skipped: 0 });
+  assertEquals(s.ghDispatches.length, 1);
+});
+
+Deno.test('handoverSend: never while a build is open on the order (a handover build re-running), and no reminder then either', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, READY(7));
+  s.db.builds.push({
+    id: 1, order_id: o.id, kind: 'handover', from_stage: 'delivered', started_by: 'owner', status: 'running', run_id: 5, note: null,
+    preview_url: null, commit_sha: null, summary: null, started_at: ago(1), finished_at: null, round_ids: [], purpose: null,
+  });
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverSend, { started: 0, failed: 0, skipped: 0 });
+  assertEquals(r.body.steps.handoverRemind.due, 0);
+  assertEquals([s.ghDispatches.length, alertsOf(s, 'handover_auto_sent').length, alertsOf(s, 'handover_soon').length], [0, 0, 0]);
+  assertEquals(o.stage, 'delivered');
+
+  // a build opened after the list was read (the owner taps Send to client): start_build answers busy, nothing is sent
+  const t = setup();
+  const p = await seedOrder(t.db, READY(7));
+  const real = t.db.handoverSendDue.bind(t.db);
+  t.db.handoverSendDue = async () => {
+    const c = await real();
+    await t.db.startBuild(p.id, 'deliver', 'owner', null);
+    return c;
+  };
+  const raced = await run(t);
+  assertEquals(raced.body.steps.handoverSend, { started: 0, failed: 0, skipped: 1 });
+  assertEquals([t.ghDispatches.length, alertsOf(t, 'handover_auto_sent').length], [0, 0]);
+});
+
+Deno.test('handoverSend: a refused dispatch rings build_failed (Deliver failed) and is not auto-sent again', async () => {
+  const s = setup({ github: 500 });
+  const o = await seedOrder(s.db, READY(6));
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverSend, { started: 0, failed: 1, skipped: 0 });
+  assertEquals(alertsOf(s, 'build_failed').map((a) => a.title), [`Deliver failed: #${o.number} ${o.plan}`]);
+  assertEquals(alertsOf(s, 'handover_auto_sent').length, 0);
+  s.setGithub(204);
+  s.setClock(new Date(T0.getTime() + H));
+  const next = await run(s);
+  assertEquals(next.body.steps.handoverSend, { started: 0, failed: 0, skipped: 0 }, 'a failed Send to client is the owner\'s');
+  assertEquals(next.body.steps.handoverRemind.due, 0);
+});
+
+Deno.test('handoverSend: an owner Send to client that failed after the list was read is not retried by the hourly job', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, READY(7));
+  const real = s.db.handoverSendDue.bind(s.db);
+  s.db.handoverSendDue = async () => {
+    const c = await real();
+    // the owner taps Send to client and it fails, between the list and the start
+    const { buildId } = await s.db.startBuild(o.id, 'deliver', 'owner', null);
+    await s.db.finishBuild(buildId!, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
+    return c;
+  };
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverSend, { started: 0, failed: 0, skipped: 1 });
+  assertEquals(s.db.builds.map((b) => [b.kind, b.purpose, b.started_by, b.status]), [['deliver', 'final', 'owner', 'failed']]);
+  assertEquals([s.ghDispatches.length, alertsOf(s, 'handover_auto_sent').length, o.stage], [0, 0, 'delivered']);
+});
+
+Deno.test('handoverRemind: one hour before the auto-send, "Handover sends in 1 h" is raised once', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, READY(5));
+  await seedOrder(s.db, READY(4, { id: crypto.randomUUID(), number: 1002 })); // not yet
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverRemind, { due: 1, raised: 1, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals(alertsOf(s, 'handover_soon').map((a) => [a.order_id, a.dedupe_key, a.title, a.priority]),
+    [[o.id, `handover_soon:${o.id}`, `Handover sends in 1 h: #${o.number} ${o.plan}`, 0]]);
+  assertEquals(r.body.steps.handoverSend.started, 0);
+  const pushes = s.pushes.length;
+  s.setClock(new Date(T0.getTime() + 20 * 60_000)); // the next run, still inside the hour
+  const again = await run(s);
+  assertEquals(again.body.steps.handoverRemind, { due: 1, raised: 0, duplicate: 1, failed: 0, deferred: 0 });
+  assertEquals([alertsOf(s, 'handover_soon').length, s.pushes.length], [1, pushes], 'raised once, rung once');
+});
+
+Deno.test('handoverRemind: follows settings.handover_auto_hours', async () => {
+  const s = setup();
+  s.db.settings.handover_auto_hours = 2;
+  const o = await seedOrder(s.db, READY(1));
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverRemind.raised, 1);
+  s.setClock(new Date(T0.getTime() + H));
+  const send = await run(s);
+  assertEquals(send.body.steps.handoverSend.started, 1);
+  assertEquals(alertsOf(s, 'handover_soon').map((a) => a.order_id), [o.id]);
+});
+
+Deno.test('promises: a first build past build_due_at and a round past due_at, not delivered, each raise one emergency promise_missed', async () => {
+  const s = setup();
+  const late = await seedOrder(s.db, AUTO({ id: crypto.randomUUID(), number: 1001, approved_at: ago(50), build_plan: null }));
+  await seedOrder(s.db, AUTO({ id: crypto.randomUUID(), number: 1002, approved_at: ago(10), build_plan: null })); // within 48 h
+  await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1003, approved_at: ago(100), delivered_at: ago(40) })); // delivered late
+  await seedOrder(s.db, AUTO({ id: crypto.randomUUID(), number: 1004, approved_at: ago(50), payment_state: 'refunding', build_plan: null }));
+  const d = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1005, app_slug: 'nw-dddddddddd' }));
+  addRound(s, d.id, { sent_at: ago(30), status: 'delivered', delivered_at: ago(10) }); // delivered past due: not open
+  const r2 = addRound(s, d.id, { sent_at: ago(25), status: 'testing' });
+  addRound(s, d.id, { sent_at: ago(3) });
+  const r = await run(s);
+  assertEquals(r.body.steps.promises, { due: 2, raised: 2, duplicate: 0, failed: 0, deferred: 0 });
+  assertEquals(alertsOf(s, 'promise_missed').map((a) => [a.order_id, a.dedupe_key, a.title, String(a.priority)]).sort(), [
+    [late.id, `promise_missed:${late.id}`, 'Promise missed: #1001 two_weeks (first build)', '2'],
+    [d.id, `promise_missed:round:${r2.id}`, 'Promise missed: #1005 two_weeks (round 2)', '2'],
+  ].sort());
+  assert(s.pushes.every((p) => p.get('priority') === '2' || !p.get('message')!.startsWith('Promise')));
+  const n = s.pushes.length;
+  const again = await run(s);
+  assertEquals(again.body.steps.promises, { due: 2, raised: 0, duplicate: 2, failed: 0, deferred: 0 });
+  assertEquals(s.pushes.length, n, 'one siren per missed promise');
+});
+
+const CLEAN = (over: Partial<CleanupRow> = {}): CleanupRow => ({
+  id: 1, slug: 'nw-zzzzzzzzzz', reason: 'expired', status: 'pending', attempts: 0, created_at: ago(1), tried_at: null, ...over,
+});
+
+Deno.test('cleanups: a pending clean-up is claimed and dispatched (ops.yml cleanup_id) and left running for the robot to finish', async () => {
+  const s = setup();
+  s.db.cleanups.push(CLEAN());
+  const r = await run(s);
+  assertEquals(r.body.steps.cleanups, { due: 1, dispatched: 1, skipped: 0, failed: 0, gaveUp: 0, deferred: 0 });
+  assertEquals(s.ghDispatches, ['ops.yml {"cleanup_id":"1"}']);
+  assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['running', 1]);
+  assertEquals((await run(s)).body.steps.cleanups.due, 0, 'running: not dispatched again within the hour');
+  assert(!r.text.includes('nw-zzzzzzzzzz'), 'counts only');
+});
+
+Deno.test('cleanups: a refused dispatch finishes the try as failed; the fifth failed try raises cleanup_failed once', async () => {
+  const s = setup({ github: 500 });
+  s.db.cleanups.push(CLEAN({ status: 'failed', attempts: 3, tried_at: ago(2) }));
+  const r = await run(s);
+  assertEquals(r.body.steps.cleanups, { due: 1, dispatched: 0, skipped: 0, failed: 1, gaveUp: 0, deferred: 0 });
+  assertEquals(r.body.ok, false);
+  assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['failed', 4]);
+  s.setClock(new Date(T0.getTime() + 2 * H));
+  const fifth = await run(s);
+  assertEquals(fifth.body.steps.cleanups, { due: 1, dispatched: 0, skipped: 0, failed: 1, gaveUp: 1, deferred: 0 });
+  assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['failed', 5]);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => [a.order_id, a.dedupe_key, a.title, a.priority]),
+    [[null, `cleanup_failed:1:${Math.floor(new Date(ago(1)).getTime() / 1000)}`, 'Clean-up failed: nw-zzzzzzzzzz (expired, 5 tries)', 1]]);
+  s.setClock(new Date(T0.getTime() + 4 * H));
+  const after = await run(s);
+  assertEquals(after.body.steps.cleanups, { due: 0, dispatched: 0, skipped: 0, failed: 0, gaveUp: 0, deferred: 0 });
+  assertEquals(alertsOf(s, 'cleanup_failed').length, 1, 'once');
+});
+
+Deno.test('cleanups: a slug queued again after giving up can ring cleanup_failed again (the key carries the row\'s created time)', async () => {
+  const s = setup();
+  s.db.cleanups.push(CLEAN({ status: 'failed', attempts: 5, tried_at: ago(2) }));
+  const epoch = Math.floor(new Date(ago(1)).getTime() / 1000);
+  await run(s);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${epoch}`]);
+  assertEquals((await run(s)).body.steps.cleanups.gaveUp, 0, 'once per queueing');
+  // a test order with that slug is deleted a day later: queue_cleanup opens the row again (tries and created time reset)
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  const o = await seedOrder(s.db, { test: true, app_slug: 'nw-zzzzzzzzzz', stage: 'declined', payment_state: 'released' });
+  assertEquals((await s.db.deleteTestOrder(o.id)).outcome, 'deleted');
+  assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['pending', 0]);
+  Object.assign(s.db.cleanups[0], { status: 'failed', attempts: 5, tried_at: new Date(T0.getTime() + 22 * H).toISOString() });
+  const r = await run(s);
+  assertEquals(r.body.steps.cleanups.gaveUp, 1);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key),
+    [`cleanup_failed:1:${epoch}`, `cleanup_failed:1:${Math.floor((T0.getTime() + 24 * H) / 1000)}`]);
+});
+
+Deno.test('cleanups: a fifth try the robot reported failed, or one stuck running, raises cleanup_failed', async () => {
+  const s = setup();
+  s.db.cleanups.push(CLEAN({ id: 1, status: 'failed', attempts: 5, tried_at: ago(2) }));
+  s.db.cleanups.push(CLEAN({ id: 2, slug: 'nw-yyyyyyyyyy', reason: 'deleted', status: 'running', attempts: 5, tried_at: ago(2) }));
+  s.db.cleanups.push(CLEAN({ id: 3, slug: 'nw-xxxxxxxxxx', status: 'running', attempts: 5, tried_at: ago(0.5) }));
+  const r = await run(s);
+  assertEquals(r.body.steps.cleanups, { due: 0, dispatched: 0, skipped: 0, failed: 0, gaveUp: 2, deferred: 0 });
+  const e = Math.floor(new Date(ago(1)).getTime() / 1000);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${e}`, `cleanup_failed:2:${e}`]);
+  assertEquals(s.ghDispatches.length, 0);
 });
