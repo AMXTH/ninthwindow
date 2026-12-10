@@ -264,3 +264,16 @@ Deno.test('order-view: before delivery, no app address, rounds or download even 
   const b = await viewOf(s);
   assertEquals([b.appUrl, b.rounds, b.roundsLeft, b.downloadUrl], [null, [], null, null]);
 });
+
+Deno.test('order-view: a failing rounds count or list hides those parts only, with a reason code', async () => {
+  const s = setupOrder();
+  await seedOrder(s.db, DELIVERED);
+  s.db.roundsLeft = () => Promise.reject(new Error('db_error'));
+  s.db.listRounds = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const res = await view(s.deps)(post({ orderToken: TOKEN }));
+    const b = await res.json();
+    assertEquals([res.status, b.roundsLeft, b.roundsMax, b.perDay, b.rounds, b.appUrl], [200, null, null, null, [], 'https://nw-abcdefghij.pages.dev']);
+  });
+  assertEquals(logs, 'rounds_left_failed\nrounds_list_failed');
+});

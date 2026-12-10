@@ -84,7 +84,19 @@ export function makeHandler(deps: Deps) {
         && (await deps.db.listOrderEvents(o.id).catch(() => [])).some((e) => e.kind === 'brief_only'),
     };
     const past = o.stage === 'delivered' || o.stage === 'complete';
-    const left = o.stage === 'delivered' ? await deps.db.roundsLeft(o.id) : null;
+    // a failure here hides these parts only, never the whole page
+    const left = o.stage === 'delivered'
+      ? await deps.db.roundsLeft(o.id).catch(() => {
+        console.warn('rounds_left_failed');
+        return null;
+      })
+      : null;
+    const rounds = past
+      ? await deps.db.listRounds(o.id).then((rs) => rs.map((r) => ({ number: r.number, status: r.status, dueAt: r.due_at }))).catch(() => {
+        console.warn('rounds_list_failed');
+        return [];
+      })
+      : [];
     const hostedUntil = o.hosted_until ?? null;
     Object.assign(body, {
       appUrl: past ? o.app_url ?? null : null,
@@ -94,7 +106,7 @@ export function makeHandler(deps: Deps) {
       planEndsAt: o.plan_ends_at ?? null,
       paused: !!o.paused_at,
       closing: !!(o.closing_at || o.handover_ready_at),
-      rounds: past ? (await deps.db.listRounds(o.id)).map((r) => ({ number: r.number, status: r.status, dueAt: r.due_at })) : [],
+      rounds,
       hostedUntil,
       // a storage hiccup hides only the download button
       downloadUrl: o.stage === 'complete' && o.handover_zip_path && hostedUntil && new Date(hostedUntil) > deps.now()

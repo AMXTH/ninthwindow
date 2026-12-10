@@ -230,11 +230,11 @@ Deno.test('round_delivered: one round, or several', () => {
 });
 
 Deno.test('app_handover: download, hosted until, and the handover_extra block only when set', () => {
-  const plain = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', extra: '' });
+  const plain = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', appUrl: 'https://nw-abcdefghij.pages.dev', extra: '' });
   assertEquals(plain.subject, 'Your app is finished');
   assertEquals(first(plain.text), "Your app for order #1007 is finished, and it's yours.");
   assertStringIncludes(plain.text, 'Download your app: https://ninthwindow.app/#order-t');
-  assertStringIncludes(plain.text, 'We keep it online for you until Tue 5 Jan 2027.');
+  assertStringIncludes(plain.text, "It's hosted by us until Tue 5 Jan 2027, at https://nw-abcdefghij.pages.dev.");
   const withExtra = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', extra: 'Loved it? <Leave> a review.\n\nSecond part.' });
   assertStringIncludes(withExtra.text, 'Loved it? <Leave> a review.\n\nSecond part.\n\n\n\nNinthWindow');
   assertStringIncludes(withExtra.html, 'Loved it? &lt;Leave&gt; a review.</p>');

@@ -13,6 +13,8 @@ const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as numbe
 
 /** True while a round the next round build would take (queued or testing) has a flagged note the owner hasn't ruled on. */
 async function unruled(deps: Deps, orderId: string): Promise<boolean> {
+  // The studio inputs drop flagged notes without a ruling, so a round sent between this check and the build's lock
+  // cannot leak an unruled one to the robot.
   const rounds = (await deps.db.listRounds(orderId)).filter((r) => r.status === 'queued' || r.status === 'testing');
   for (const r of rounds) {
     if ((await deps.db.listNotes(r.id)).some((n) => n.flagged && n.ruling === null)) return true;
@@ -34,7 +36,8 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       the queued and testing rounds (409 unruled while any of them has a flagged note without a ruling). Before the
  *       dispatch the order's build_ready, build_failed and round_received alerts are dismissed (RESOLVED_BY.build_started).
  *       200 { stage, buildId }.
- *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId }.
+ *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId };
+ *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts).
  *   'close'    close_job (Close job), then the handover build starts when no round is open. close_job's 'already' also
  *       tries the handover again (a failed or stopped handover is restarted from here). 409 wrong_stage unless delivered.
  *       200 { closing: true, handover: 'started' | 'rounds_open' | 'busy' | 'wrong_stage', buildId? } ('rounds_open':
@@ -43,7 +46,8 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       complete when the robot reports. Dismisses handover_ready, handover_soon and build_failed. 409 wrong_stage
  *       otherwise. 200 { stage, buildId }.
  *   'rule'  { noteId, ruling: 'struck' | 'let_through', reason? (up to 500) } the owner's call on one of this order's
- *       notes. 404 not_found for a note of another order. 200 { ruling }.
+ *       notes. 404 not_found for a note of another order; 409 round_closed unless its round is queued or testing. Striking
+ *       every note of a queued round returns it and settles round_received. 200 { ruling }.
  *   'revoke_keys'  disconnects every paired device of the order. 200 { revoked: <count> }.
  *   'stop'  stop_build, then the GitHub run is cancelled when there is one. 200 { stage, cancelled }; 409 not_building.
  *   'plan'  (+ text, up to 20 000 characters, trimmed; blank clears it) saves the build plan. 200 { saved: true }; 409 wrong_stage.
@@ -80,6 +84,9 @@ export function makeHandler(deps: Deps) {
     }
 
     if (b.action === 'deliver') {
+      // a ready, unsent handover goes out through send_handover, which also settles the handover alerts
+      const o = await deps.db.getOrder(orderId);
+      if (o && o.stage === 'delivered' && o.handover_ready_at && !o.handover_sent_at) return json({ error: 'use_send_handover' }, 409, origin);
       return run('deliver', null, dismiss(deps, orderId, RESOLVED_BY.build_started, 'build_started'), withStage);
     }
 
@@ -106,15 +113,19 @@ export function makeHandler(deps: Deps) {
       if (b.reason !== undefined && b.reason !== null && (typeof b.reason !== 'string' || b.reason.length > MAX_REASON)) return bad();
       const reason = typeof b.reason === 'string' && b.reason.trim() !== '' ? b.reason.trim() : null;
       const noteId = b.noteId;
-      const rounds = await deps.db.listRounds(orderId);
-      let mine = false;
-      for (const r of rounds) {
-        if ((await deps.db.listNotes(r.id)).some((n) => n.id === noteId)) {
-          mine = true;
-          break;
-        }
+      const note = await deps.db.getNote(noteId);
+      if (!note || note.order_id !== orderId) return json({ error: 'not_found' }, 404, origin);
+      // only rounds the next build would take (queued or testing) can still be ruled on
+      const round = (await deps.db.listRounds(orderId)).find((r) => r.id === note.round_id);
+      if (!round || (round.status !== 'queued' && round.status !== 'testing')) return json({ error: 'round_closed' }, 409, origin);
+      const wasQueued = round.status === 'queued'; // the stores may hand back live rows
+      if ((await deps.db.ruleNote(noteId, b.ruling as NoteRuling, reason)) === 'not_found') return json({ error: 'not_found' }, 404, origin);
+      // striking every note returns a queued round: its "round received" alert has nothing left to say
+      const after = await deps.db.listRounds(orderId);
+      if (wasQueued && after.find((r) => r.id === round.id)?.status === 'returned'
+        && !after.some((r) => r.status === 'queued')) {
+        await dismiss(deps, orderId, ['round_received'], 'round_returned')();
       }
-      if (!mine || (await deps.db.ruleNote(noteId, b.ruling as NoteRuling, reason)) === 'not_found') return json({ error: 'not_found' }, 404, origin);
       return json({ ruling: b.ruling }, 200, origin);
     }
 

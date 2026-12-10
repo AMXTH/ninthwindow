@@ -122,7 +122,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     lines: [
       `Your app for order #${v.number ?? ''} is finished, and it's yours.`,
       'Download it from your order page: the zip holds its code and a guide to hosting it yourself, free.',
-      ...(v.until ? [`We keep it online for you until ${v.until}.`] : []),
+      ...(v.until ? [`It's hosted by us until ${v.until}${v.appUrl ? `, at ${v.appUrl}` : ''}.`] : v.appUrl ? [`It's at ${v.appUrl}.`] : []),
     ],
     cta: { label: 'Download your app', urlVar: 'link' },
     ...(v.extra?.trim() ? { after: v.extra.split(/\n[ \t]*\n/).map((p) => p.trim()).filter(Boolean) } : {}),

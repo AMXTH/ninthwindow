@@ -68,7 +68,7 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
       await tellClient(deps, o, 'round_delivered', { rounds: listed(numbers) }, `email_round_delivered_b${build.id}`);
     } else {
       const extra = (await deps.db.getHandoverExtra().catch(() => '')).trim();
-      await tellClient(deps, o, 'app_handover', { until: dayLine(o.hosted_until), extra }, 'email_app_handover');
+      await tellClient(deps, o, 'app_handover', { until: dayLine(o.hosted_until), appUrl: o.app_url ?? '', extra }, 'email_app_handover');
     }
   } catch {
     console.warn('client_message_failed', result);

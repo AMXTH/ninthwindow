@@ -438,6 +438,8 @@ export interface Db {
   revokeNotesKeys(orderId: string): Promise<number>;
   /** The round's notes, in the order sent. */
   listNotes(roundId: number): Promise<NoteRow[]>;
+  /** One note by id (any order: the caller checks order_id), or null. */
+  getNote(noteId: number): Promise<NoteRow | null>;
   /** SQL mark_test_order (0025): the webhook saw livemode false. True when marked now; false when already, or unknown. */
   markTestOrder(orderId: string): Promise<boolean>;
   /** SQL claim_cancel_refund (0025), before Stripe refunds: approved or testing, never delivered, no open build (busy),
@@ -1017,6 +1019,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async listNotes(roundId) {
       return (must(await sb.from('notes').select(NOTE_COLS).eq('round_id', roundId).order('position')) as NoteRow[] | null) ?? [];
+    },
+    async getNote(noteId) {
+      return (must(await sb.from('notes').select(NOTE_COLS).eq('id', noteId).maybeSingle()) as NoteRow | null) ?? null;
     },
     async markTestOrder(orderId) {
       return must(await sb.rpc('mark_test_order', { p_order: orderId })) === true;
@@ -2019,6 +2024,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(active.length);
     },
     listNotes: (roundId) => Promise.resolve(notes.filter((x) => x.round_id === roundId).sort((a, b) => a.position - b.position)),
+    getNote: (noteId) => Promise.resolve(notes.find((x) => x.id === noteId) ?? null),
     markTestOrder(orderId) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || o.test) return Promise.resolve(false);

@@ -188,7 +188,7 @@ Deno.test('studio-report: handover -> handover_ready alert; the final deliver ->
     assertEquals(s.db.ownerAlerts.length, 1);
     const mail = sent[0] as { subject: string; text: string };
     assertEquals(mail.subject, 'Your app is finished');
-    assertStringIncludes(mail.text, 'until Tue 5 Jan 2027');
+    assertStringIncludes(mail.text, 'hosted by us until Tue 5 Jan 2027, at https://');
     assertEquals(mail.text.includes('Thanks for building with us!'), extra !== '');
     assertStringIncludes((sent[1] as { sms: string }).sms, 'your app is finished');
   }

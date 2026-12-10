@@ -17,7 +17,7 @@ const MINT_TRIES = 5; // a fresh code again when its hash collides with a live o
  *       409 wrong_stage unless the order is delivered and not closing; 429 rate_limited past 20 an hour per order.
  *   'finish'   I'm happy: finish my app. close_job (by 'client'), then the handover build starts when no round is open
  *       (the hourly job starts it later otherwise; a refused dispatch rings the owner's build_failed alert). Asking again
- *       retries the handover. 200 { closing: true }; 409 wrong_stage unless delivered.
+ *       starts nothing (the owner restarts a failed or stopped handover from the Floor). 200 { closing: true }; 409 wrong_stage unless delivered.
  * 400 bad_request otherwise. Logs reason codes only: never the token or a code.
  */
 export function makeHandler(deps: Deps) {
@@ -48,7 +48,10 @@ export function makeHandler(deps: Deps) {
     }
 
     if (body?.action === 'finish') {
-      if ((await deps.db.closeJob(o.id, 'client')) === 'wrong_stage') return json({ error: 'wrong_stage' }, 409, origin);
+      const closed = await deps.db.closeJob(o.id, 'client');
+      if (closed === 'wrong_stage') return json({ error: 'wrong_stage' }, 409, origin);
+      // Already closing: nothing starts here. The owner restarts a failed or stopped handover from the Floor.
+      if (closed === 'already') return json({ closing: true }, 200, origin);
       const { outcome } = await startAndDispatch(deps, o.id, 'handover', 'auto', null);
       if (outcome !== 'dispatched') console.warn('finish_handover', outcome);
       return json({ closing: true }, 200, origin);

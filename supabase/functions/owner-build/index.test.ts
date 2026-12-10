@@ -273,7 +273,7 @@ Deno.test('owner-build: rule strikes or lets through this order\'s notes only, w
   const res = await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 1, ruling: 'struck', reason: '  A new screen is a new app.  ' }));
   assertEquals([res.status, await res.json()], [200, { ruling: 'struck' }]);
   assertEquals([s.db.notes[0].ruling, s.db.notes[0].ruling_reason, s.db.rounds[0].status], ['struck', 'A new screen is a new app.', 'returned']);
-  assertEquals((await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 1, ruling: 'let_through', reason: 'x'.repeat(500) }))).status, 200);
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 1, ruling: 'let_through', reason: 'x'.repeat(500) }))).status, 409, 'a returned round is closed');
 });
 
 Deno.test('owner-build: revoke_keys disconnects every paired device of the order', async () => {
@@ -287,4 +287,62 @@ Deno.test('owner-build: revoke_keys disconnects every paired device of the order
   assertEquals([res.status, await res.json(), s.db.notesKeys.every((k) => k.revoked_at)], [200, { revoked: 2 }, true]);
   assertEquals(await (await h(ownerReq({ orderId: o.id, action: 'revoke_keys' }))).json(), { revoked: 0 });
   assertEquals((await h(ownerReq({ orderId: crypto.randomUUID(), action: 'revoke_keys' }))).status, 404);
+});
+
+Deno.test('owner-build: deliver of a ready, unsent handover is 409 use_send_handover and starts nothing', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await delivered(s, { closing_at: '2026-12-06T08:00:00Z', handover_ready_at: '2026-12-06T09:00:00Z', handover_zip_path: 'z.zip' });
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id, action: 'deliver' }));
+  assertEquals([res.status, await res.json(), s.db.builds.length, ghCalls(s).length], [409, { error: 'use_send_handover' }, 0, 0]);
+});
+
+Deno.test('owner-build: rule only on queued or testing rounds (409 round_closed otherwise), one note lookup', async () => {
+  const s = setupOwner({ env: ENV });
+  const h = makeHandler(s.deps);
+  const o = await delivered(s);
+  addRound(s, o.id, 'delivered', [{ flagged: true }]);
+  addRound(s, o.id, 'building', [{ flagged: true }]);
+  addRound(s, o.id, 'testing', [{ flagged: true }]);
+  for (const noteId of [1, 2]) {
+    const res = await h(ownerReq({ orderId: o.id, action: 'rule', noteId, ruling: 'let_through' }));
+    assertEquals([res.status, await res.json(), s.db.notes[noteId - 1].ruling], [409, { error: 'round_closed' }, null]);
+  }
+  let lists = 0;
+  const real = s.db.listNotes.bind(s.db);
+  s.db.listNotes = (id) => (lists++, real(id));
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 3, ruling: 'let_through' }))).status, 200);
+  assertEquals(lists, 0, 'notes are not listed per round');
+});
+
+Deno.test('owner-build: striking every note of a round returns it and settles its round_received alert', async () => {
+  const s = setupOwner({ env: ENV });
+  const h = makeHandler(s.deps);
+  const o = await delivered(s);
+  addRound(s, o.id, 'queued', [{ flagged: true }, { flagged: true }]);
+  s.db.ownerAlerts.push(kindAlert(o.id, 'round_received', 1));
+  await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 1, ruling: 'struck' }));
+  assertEquals([s.db.rounds[0].status, s.db.ownerAlerts[0].dismissed_at], ['queued', null]);
+  await h(ownerReq({ orderId: o.id, action: 'rule', noteId: 2, ruling: 'struck' }));
+  assertEquals([s.db.rounds[0].status, s.db.ownerAlerts[0].dismissed_at !== null], ['returned', true]);
+});
+
+Deno.test('owner-build: stop on a round build puts the rounds back to queued; deliver and handover builds stop with the stage unchanged', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const h = makeHandler(s.deps);
+  const o = await delivered(s);
+  addRound(s, o.id, 'queued');
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'start' }))).status, 200);
+  assertEquals(s.db.rounds[0].status, 'building');
+  let res = await h(ownerReq({ orderId: o.id, action: 'stop' }));
+  assertEquals([res.status, (await res.json()).stage, s.db.rounds[0].status], [200, 'delivered', 'queued']);
+  // a deliver build of the tested rounds
+  s.db.rounds[0].status = 'testing';
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'deliver' }))).status, 200);
+  res = await h(ownerReq({ orderId: o.id, action: 'stop' }));
+  assertEquals([res.status, (await res.json()).stage, s.db.builds.at(-1)!.kind], [200, 'delivered', 'deliver']);
+  // a handover build
+  s.db.rounds[0].status = 'delivered';
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'close' }))).status, 200);
+  res = await h(ownerReq({ orderId: o.id, action: 'stop' }));
+  assertEquals([res.status, (await res.json()).stage, s.db.builds.at(-1)!.kind], [200, 'delivered', 'handover']);
 });
