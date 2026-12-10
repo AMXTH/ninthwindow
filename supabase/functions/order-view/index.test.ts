@@ -60,6 +60,20 @@ Deno.test('order-view: briefGist is the first paragraph of the latest brief, pla
   assertEquals(await gist(), null, 'a PDF-only brief');
 });
 
+Deno.test('order-view: briefGist drops link syntax and cuts on code points', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const send = (expectedVersion: number, markdown: string | null, v: number) =>
+    s.db.sendBrief({ orderId: o.id, expectedVersion, markdown, pdfPath: `${o.id}/v${v}-x.pdf`, force: false });
+  const gist = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).briefGist;
+  await send(0, 'See [the **site**](https://example.com/a) and <https://example.org/b> now.', 1);
+  assertEquals(await gist(), 'See the site and https://example.org/b now.');
+  await send(1, `${'a'.repeat(198)}😀 tail`, 2);
+  const cut = await gist();
+  assertEquals(Array.from(cut).length, 200);
+  assertEquals(cut, `${'a'.repeat(198)}😀…`, 'the emoji at the cut stays whole');
+});
+
 Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', async () => {
   const s = setupOrder();
   const o = await seedOrder(s.db);

@@ -127,14 +127,15 @@ test('brief as a PDF only: a Read your brief link, no text', async ({ page }) =>
   await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
 });
 
-test('the brief card line comes from the owner\'s brief, else from the summary', async ({ page }) => {
-  let gist: string | null = 'One screen to count glasses.';
-  await openOrder(page, () => ({ ...VIEW, briefGist: gist }));
+test('the brief card: a PDF-only brief shows the summary line, a Markdown brief shows its text', async ({ page }) => {
+  let brief: View['brief'] = { markdown: null, pdfUrl: BRIEF_URL };
+  await openOrder(page, () => ({ ...VIEW, brief, briefGist: null }));
   const line = page.locator('.nw-order__gist');
-  await expect(line).toHaveText('One screen to count glasses.');
-  gist = null;
-  await page.reload();
   await expect(line).toHaveText('A plant-care tracker that reminds me when each houseplant needs water.');
+  brief = { markdown: MD, pdfUrl: BRIEF_URL };
+  await page.reload();
+  await expect(page.getByText('A plan for', { exact: false })).toBeVisible();
+  await expect(line).toHaveCount(0);
 });
 
 test('Hold to approve calls order-approve once and the belt moves to Building', async ({ page }) => {

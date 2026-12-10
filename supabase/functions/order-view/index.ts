@@ -35,12 +35,18 @@ const photoCount = (uploads: unknown) =>
 
 const GIST_MAX = 200;
 
-/** The first paragraph of a brief's Markdown as plain text, cut at 200 characters with "…"; null when there is none. */
+/** The first paragraph of a brief's Markdown as plain text, cut at 200 code points with "…"; null when there is none. */
 function gistOf(markdown: string | null | undefined): string | null {
   const p = parseMarkdown(markdown ?? '').find((b) => b.t === 'p');
-  const text = p && p.t === 'p' ? p.inl.map((i) => i.text).join('').replace(/\s+/g, ' ').trim() : '';
+  const text = p && p.t === 'p'
+    ? p.inl.map((i) => i.text).join('')
+      .replace(/\[([^\]]*)\]\([^)\s]*\)/g, '$1') // [t](u) -> t
+      .replace(/<(https?:\/\/[^>\s]+)>/g, '$1') // <url> -> url
+      .replace(/\s+/g, ' ').trim()
+    : '';
   if (!text) return null;
-  return text.length > GIST_MAX ? `${text.slice(0, GIST_MAX - 1).trimEnd()}…` : text;
+  const chars = Array.from(text); // code points, so a cut never splits a surrogate pair
+  return chars.length > GIST_MAX ? `${chars.slice(0, GIST_MAX - 1).join('').trimEnd()}…` : text;
 }
 
 /**
@@ -74,18 +80,18 @@ export function makeHandler(deps: Deps) {
         && (await deps.db.listOrderEvents(o.id).catch(() => [])).some((e) => e.kind === 'brief_only'),
     };
     if (o.brief_path) {
+      // the current version's text; a PDF-only brief (or an order from before versions) has none
+      const version = o.brief_version ?? 0;
+      const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => {
+        console.warn('brief_text_failed'); // the page still shows the brief's PDF link
+        return [];
+      })).find((r) => r.version === version) : undefined;
+      body.briefGist = gistOf(row?.markdown); // from the text alone: a failed signed URL does not hide it
       // a storage hiccup must not hide the order: the page shows it without the download link
       const url = await deps.db.createBriefUrl(o.brief_path).catch(() => null);
       if (url) {
         body.briefUrl = url; // kept for one release: pages cached before `brief` read it
-        // the current version's text; a PDF-only brief (or an order from before versions) has none
-        const version = o.brief_version ?? 0;
-        const row = version > 0 ? (await deps.db.listBriefs(o.id).catch(() => {
-          console.warn('brief_text_failed'); // the page still shows the brief's PDF link
-          return [];
-        })).find((r) => r.version === version) : undefined;
         body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
-        body.briefGist = gistOf(row?.markdown);
       } else console.warn('brief_url_failed');
     }
     return json(body, 200, origin);
