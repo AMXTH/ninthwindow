@@ -34,6 +34,11 @@ const dueAt = (o: OrderRow, briefHours: number) =>
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
  *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
+ *                              The order path (Plan 3a-2): rounds, oldest first, each with its notes (flag reason, the
+ *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
+ *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
+ *                              handover (null until Handover ready): readyAt, autoSendAt (ready + handover_auto_hours,
+ *                              null once sent), sentAt, zipPath and finalUrl (the checked handover build's address).
  * 400 bad_request, 404 not_found. Logs nothing about the order.
  */
 export function makeHandler(deps: Deps) {
@@ -66,13 +71,35 @@ export function makeHandler(deps: Deps) {
     if (!o) return json({ error: 'not_found' }, 404, origin);
     if (b.reveal === true) await deps.db.addOrderEvent(o.id, 'contact_revealed', {});
 
-    const [photos, briefRows, events, build, autoBuildHours] = await Promise.all([
+    const [photos, briefRows, events, build, autoBuildHours, roundRows, roundsLeft, keysActive, builds] = await Promise.all([
       Promise.all(photoPaths(o).map((p) => deps.db.createUploadUrl(p).then((url) => ({ url }), () => null))),
       deps.db.listBriefs(o.id),
       deps.db.listOrderEvents(o.id),
       deps.db.latestBuild(o.id),
       deps.db.getAutoBuildHours(),
+      deps.db.listRounds(o.id),
+      deps.db.roundsLeft(o.id),
+      deps.db.activeNotesKeys(o.id),
+      o.handover_ready_at ? deps.db.listBuilds(o.id) : Promise.resolve([]),
     ]);
+    const rounds = await Promise.all(roundRows.map(async (r) => ({
+      id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
+      notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({
+        id: n.id, text: n.text, kind: n.kind, tag: n.tag, flagged: n.flagged, reason: n.flag_reason, ruling: n.ruling, rulingReason: n.ruling_reason,
+        // only the order's own folder (as client-notes stores them); a signing failure hides the photo, not the note
+        photoUrl: n.photo_path && n.photo_path.startsWith(`${o.id}/`) ? await deps.db.createNotePhotoUrl(n.photo_path).catch(() => null) : null,
+      }))),
+    })));
+    const handoverBuild = builds.filter((x) => x.kind === 'handover' && x.status === 'ok').at(-1);
+    const handover = o.handover_ready_at
+      ? {
+        readyAt: o.handover_ready_at,
+        autoSendAt: o.handover_sent_at ? null : new Date(new Date(o.handover_ready_at).getTime() + settings.handoverAutoHours * HOUR).toISOString(),
+        sentAt: o.handover_sent_at ?? null,
+        zipPath: o.handover_zip_path ?? null,
+        finalUrl: handoverBuild?.preview_url ?? null,
+      }
+      : null;
     const briefs = await Promise.all(briefRows.map(async (r) => ({
       version: r.version, markdown: r.markdown, pdfUrl: await deps.db.createBriefUrl(r.pdf_path).catch(() => null),
       counted: r.counted, createdAt: r.created_at,
@@ -105,6 +132,15 @@ export function makeHandler(deps: Deps) {
       buildDueAt: o.build_due_at ?? null,
       approvedAt: o.approved_at ?? null,
       autoBuildHours,
+      // the order path (Plan 3a-2)
+      rounds,
+      roundsLeft,
+      planEndsAt: o.plan_ends_at ?? null,
+      pausedAt: o.paused_at ?? null,
+      closingAt: o.closing_at ?? null,
+      keysActive,
+      test: o.test === true,
+      handover,
     };
     if (b.reveal === true) body.contact = { email: o.client_email, phone: o.phone ?? null };
     return json(body, 200, origin);

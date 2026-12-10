@@ -27,7 +27,13 @@ async function setup(over: Partial<OrderRow> = {}) {
   await db.mintPairCode(o.id, 'seed');
   await db.redeemPairCode('seed', await hashToken(KEY));
   const claude = { tidy: null as Reply | null, check: null as Reply | null, calls: [] as Body[] };
+  const emails: { to: string; subject: string; text: string }[] = [];
   const f = ((url: string, init?: RequestInit) => {
+    if (url === 'https://api.resend.com/emails') {
+      const m = JSON.parse(init!.body as string);
+      emails.push({ to: m.to, subject: m.subject, text: m.text });
+      return Promise.resolve(Response.json({ id: 'e1' }));
+    }
     if (url !== 'https://api.anthropic.com/v1/messages') throw new Error(`unexpected ${url}`);
     const b = JSON.parse(init!.body as string) as Body;
     claude.calls.push(b);
@@ -35,9 +41,9 @@ async function setup(over: Partial<OrderRow> = {}) {
     if (!reply) return Promise.resolve(new Response('{}', { status: 500 }));
     return Promise.resolve(Response.json({ content: [{ type: 'tool_use', name: 'submit_cards', input: reply(b.messages[0].content) }] }));
   }) as unknown as typeof fetch;
-  const env = (k: string) => (k === 'ANTHROPIC_API_KEY' ? 'sk-test' : undefined);
-  const h = makeHandler({ db, fetch: f, now: () => t, env });
-  return { db, o, claude, h, setNow: (iso: string) => (t = new Date(iso)) };
+  const ENV: Record<string, string> = { ANTHROPIC_API_KEY: 'sk-test', ORDER_TOKEN_SECRET: 's'.repeat(32) };
+  const h = makeHandler({ db, fetch: f, now: () => t, env: (k) => ENV[k] });
+  return { db, o, claude, h, emails, setNow: (iso: string) => (t = new Date(iso)) };
 }
 
 const post = (body: unknown, origin: string | null = ORIGIN, ip = '1.2.3.4') => {
@@ -385,4 +391,37 @@ Deno.test('client-notes check: a malformed model answer (flagged not boolean, ki
     const r = await call(h, { action: 'check', key: KEY, items: [{ text: 'Make it blue', kind: 'change' }] });
     assertEquals([r.status, r.body], [502, { error: 'check_failed' }], JSON.stringify(bad));
   }
+});
+
+Deno.test('client-notes send: the owner gets one round_received alert and the client the "We\'ve got your round" email', async () => {
+  const { db, h, claude, emails } = await setup();
+  claude.check = () => ({
+    lines: [
+      { index: 0, from: 'Make it blue', text: 'Make it blue', kind: 'change', tag: 'style', flagged: false, reason: '' },
+      { index: 1, from: 'Add a map', text: 'Add a map', kind: 'change', tag: 'feature', flagged: true, reason: 'New feature.' },
+    ],
+  });
+  const sent = await call(h, { action: 'send', key: KEY, items: [{ text: 'Make it blue', kind: 'change' }, { text: 'Add a map', kind: 'change' }] });
+  assertEquals(sent.status, 200);
+  assertEquals(db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['round_received', 'round_received:1', 'Round received · #1001 · starter · Round 1 · 1 flagged']]);
+  assertEquals(emails.map((m) => [m.to, m.subject]), [['ann@example.com', "We've got your round"]]);
+  assert(emails[0].text.startsWith("We've got round 1 for order #1001.\n\nIt comes back by Thu 10 Dec, 10:00 am ET."));
+  assert(emails[0].text.includes('Open your order page: https://ninthwindow.app/#order-'));
+  assert(!emails[0].text.includes('Make it blue'), 'the email never repeats the notes');
+});
+
+Deno.test('client-notes send: no client email sends no email; a failing email or alert never changes the answer', async () => {
+  const { db, h, claude, emails } = await setup({ client_email: null });
+  claude.check = echoCheck;
+  assertEquals((await call(h, { action: 'send', key: KEY, items: lines(1) })).status, 200);
+  assertEquals([emails.length, db.ownerAlerts.length], [0, 1]);
+  const failing = await setup();
+  failing.claude.check = echoCheck;
+  failing.db.addOwnerAlert = () => Promise.reject(new Error('db_error'));
+  failing.db.listRounds = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const r = await call(failing.h, { action: 'send', key: KEY, items: lines(1) });
+    assertEquals([r.status, r.body.number], [200, 1]);
+  });
+  assertEquals(logs, 'alert_failed round_received\nclient_email_failed round_received error');
 });

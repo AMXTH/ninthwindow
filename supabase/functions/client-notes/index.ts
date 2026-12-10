@@ -14,7 +14,10 @@ import { hashToken, newToken } from '../_shared/tokens.ts';
 import { hashPairCode, normalizePairCode } from '../_shared/pairCode.ts';
 import { type CheckedItem, checkItems, type Item, MAX_SPLIT, NOTE_TAGS, tidyWords } from '../_shared/notesAi.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
-import { TIME_ZONE } from '../_shared/orders.ts';
+import { deadline, orderLink, TIME_ZONE } from '../_shared/orders.ts';
+import { raiseAlert } from '../_shared/alerts.ts';
+import { sendEmail } from '../_shared/email.ts';
+import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 
 const MAX_LINES = 25;
 const MAX_LINE = 2000;
@@ -43,6 +46,30 @@ function etDay(now: Date): { day: string; start: Date } {
   const start = [4, 5].map((h) => new Date(`${day}T0${h}:00:00Z`)).find((d) => fmt(d) === day && hour(d) === '00')
     ?? new Date(`${day}T05:00:00Z`);
   return { day, start };
+}
+
+/**
+ * After a sent round: the owner's round_received alert (Changes queue; dedupe per round) and the client's "We've got
+ * your round" email (Plan 3 design §5), when the order has an email. Neither ever changes Send's answer; logs reason
+ * codes only.
+ */
+async function roundReceived(deps: Deps, orderId: string, roundId: number, number: number, flagged: number) {
+  const o = await deps.db.getOrder(orderId).catch(() => null);
+  if (!o) return;
+  const extra = `Round ${number}${flagged ? ` · ${flagged} flagged` : ''}`;
+  await raiseAlert(deps, { orderId, kind: 'round_received', dedupeKey: `round_received:${roundId}`, order: { number: o.number, plan: o.plan }, extra })
+    .catch(() => console.warn('alert_failed', 'round_received'));
+  if (!o.client_email) return;
+  try {
+    const due = (await deps.db.listRounds(orderId)).find((r) => r.id === roundId)?.due_at ?? null;
+    const secret = deps.env('ORDER_TOKEN_SECRET');
+    const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
+    await sendEmail(o.client_email, 'round_received', { link, number: String(o.number), round: String(number), due: deadline(due) },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed);
+  } catch (e) {
+    console.warn('client_email_failed', 'round_received', e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error');
+  }
 }
 
 /** One more use of a per-key, per-ET-day allowance; false once over `max`. */
@@ -244,6 +271,7 @@ export function makeHandler(deps: Deps) {
         const r = await deps.db.submitRound(keyHash, final, raw);
         if (r.outcome === 'sent') {
           await deps.db.saveLastCheck(keyHash, []).catch(() => console.warn('last_check_clear_failed'));
+          if (r.roundId !== null && r.number !== null) await roundReceived(deps, k.orderId, r.roundId, r.number, final.filter((n) => n.flagged).length);
           return answer({ round: String(r.roundId), number: r.number });
         }
         if (r.outcome === 'closed' || r.outcome === 'none_left') return answer({ error: r.outcome }, 409);

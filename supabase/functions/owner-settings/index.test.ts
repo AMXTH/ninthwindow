@@ -18,7 +18,7 @@ Deno.test('owner-settings: GET and POST reject non-owners', async () => {
 Deno.test('owner-settings: GET returns the settings', async () => {
   const s = setupOwner();
   const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
-  assertEquals(await res.json(), JSON.parse(JSON.stringify(s.db.ownerSettings)));
+  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 6, handoverExtra: '' });
 });
 
 Deno.test('owner-settings: POST changes only the fields given and answers with all of them', async () => {
@@ -96,4 +96,22 @@ Deno.test('owner-settings: idleMinutes is one of 1, 5, 10, 15, 30', async () => 
   assertEquals((await (await post(s, { idleMinutes: 10 })).json()).idleMinutes, 10);
   for (const n of [7, 0, 60, 5.5, '10', null]) assertEquals((await post(s, { idleMinutes: n })).status, 400, String(n));
   assertEquals(s.db.ownerSettings.idleMinutes, 10);
+});
+
+Deno.test('owner-settings: handoverAutoHours is a whole number from 1 to 47', async () => {
+  const s = setupOwner();
+  for (const n of [1, 6, 47]) assertEquals((await post(s, { handoverAutoHours: n })).status, 200, String(n));
+  assertEquals((await (await post(s, { handoverAutoHours: 12 })).json()).handoverAutoHours, 12);
+  for (const n of [0, 48, 2.5, '6', null]) assertEquals((await post(s, { handoverAutoHours: n })).status, 400, String(n));
+  assertEquals(s.db.settings.handover_auto_hours, 12);
+});
+
+Deno.test('owner-settings: handoverExtra is trimmed text up to 2,000 characters; blank clears it', async () => {
+  const s = setupOwner();
+  const res = await post(s, { handoverExtra: '  Leave us a review?  ' });
+  assertEquals([res.status, (await res.json()).handoverExtra, s.db.settings.handover_extra], [200, 'Leave us a review?', 'Leave us a review?']);
+  assertEquals((await post(s, { handoverExtra: '😀'.repeat(2000) })).status, 200, '2,000 code points');
+  for (const v of ['x'.repeat(2001), 5, null]) assertEquals((await post(s, { handoverExtra: v })).status, 400);
+  assertEquals((await post(s, { handoverExtra: '   ' })).status, 200);
+  assertEquals(s.db.settings.handover_extra, '');
 });

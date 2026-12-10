@@ -1,7 +1,7 @@
 export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
   | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed'
-  // Plan 3a-2 Task 12: studio-report sends these; Task 14 writes their final copy.
-  | 'app_delivered' | 'round_delivered' | 'app_handover';
+  // Plan 3a-2: the order path
+  | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded';
 /** A file sent with the email (Resend takes the content as base64). */
 export type EmailAttachment = { filename: string; content: Uint8Array };
 
@@ -26,6 +26,8 @@ interface Copy {
   cta?: { label: string; urlVar: string };
   /** Lines after the button. */
   after?: string[];
+  /** Plain links after those lines (a var that is empty leaves its link out). */
+  links?: { label: string; urlVar: string }[];
   /** Internal emails (to the owner) have no cube and no reply-to. */
   internal?: boolean;
 }
@@ -33,6 +35,11 @@ interface Copy {
 // Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
 // brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
 // until (the second chance's last day, spec §13: Confirm your card becomes the button); hold_lapsed: until.
+
+/** Plan 3 design §5: how rounds work, in the delivery email and each "We've got your round". */
+export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
+/** Plan 3a-2 spec §2: the talk-through surprise, in the delivery email and on the order page. */
+export const TALK_LINE = 'New: you can just talk your changes through. Tap the mic in your app.';
 
 /** spec §6: the client's brief, with the changes left (or the final wording) and the approve-by date. */
 function briefCopy(subject: string, intro: string, v: Record<string, string>): Copy {
@@ -73,34 +80,70 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     ],
     cta: { label: 'Read your brief', urlVar: 'link' },
   }),
-  // Plan 3a-2 (studio-report). Placeholder copy: Task 14 writes the final wording (Install, the talk-through line, How
-  // it works). Vars: link (order page), number, app (the app's address), rounds ('2' or '2 and 3'), until (hosted
-  // until, a day), extra (settings.handover_extra, the owner's own block).
+  // Plan 3a-2: the order path (studio-report, client-notes, the daily job, Cancel and refund). Vars: link (the order
+  // page), how (the order page opening on How it works), number, until (a client deadline or day, in the order page's
+  // style), round (one round's number), due (when it comes back), rounds ('2' or '2 and 3'), extra
+  // (settings.handover_extra, the owner's own block: paragraphs split on blank lines), amount and fee (refunds).
   app_delivered: (v) => ({
     subject: 'Your app is ready',
     lines: [
-      `Your app for order #${v.number ?? ''} is ready.`,
-      ...(v.app ? [`Open it on your phone: ${v.app}`] : []),
-      "Want something changed? Open your app's notes, say or type what you'd like, and send it as a round.",
+      `Your app for order #${v.number ?? ''} is ready to install.`,
+      'Tap Install on your order page and it opens on your phone. The page shows how to add it to your Home Screen on Android and iPhone.',
+      ...(v.until ? [`Your plan runs until ${v.until}.`] : []),
     ],
-    cta: { label: 'Open your order page', urlVar: 'link' },
+    cta: { label: 'Install your app', urlVar: 'link' },
+    after: [ROUNDS_LINE, TALK_LINE],
+    links: [{ label: 'How it works', urlVar: 'how' }],
   }),
-  round_delivered: (v) => ({
-    subject: 'Your changes are in your app',
+  round_received: (v) => ({
+    subject: "We've got your round",
     lines: [
-      v.rounds ? `Round ${v.rounds} for order #${v.number ?? ''} is in your app now.` : `Your changes for order #${v.number ?? ''} are in your app now.`,
-      'Open your app to see them.',
+      `We've got round ${v.round ?? ''} for order #${v.number ?? ''}.`,
+      ...(v.due ? [`It comes back by ${v.due}.`] : []),
+      ROUNDS_LINE,
     ],
     cta: { label: 'Open your order page', urlVar: 'link' },
   }),
+  round_delivered: (v) => {
+    const many = /,| and /.test(v.rounds ?? '');
+    return {
+      subject: 'Your changes are in your app',
+      lines: [
+        v.rounds
+          ? `${many ? 'Rounds' : 'Round'} ${v.rounds} for order #${v.number ?? ''} ${many ? 'are' : 'is'} in your app now.`
+          : `Your changes for order #${v.number ?? ''} are in your app now.`,
+        'Open your app to see them. If it still shows the old version, close it and open it again.',
+      ],
+      cta: { label: 'Open your order page', urlVar: 'link' },
+    };
+  },
   app_handover: (v) => ({
     subject: 'Your app is finished',
     lines: [
-      `Your app for order #${v.number ?? ''} is finished. Download it, with its code, from your order page.`,
+      `Your app for order #${v.number ?? ''} is finished, and it's yours.`,
+      'Download it from your order page: the zip holds its code and a guide to hosting it yourself, free.',
       ...(v.until ? [`We keep it online for you until ${v.until}.`] : []),
     ],
     cta: { label: 'Download your app', urlVar: 'link' },
-    ...(v.extra ? { after: [v.extra] } : {}),
+    ...(v.extra?.trim() ? { after: v.extra.split(/\n[ \t]*\n/).map((p) => p.trim()).filter(Boolean) } : {}),
+  }),
+  hosting_ending: (v) => ({
+    subject: 'Your app goes offline soon',
+    lines: [
+      `We host your app for order #${v.number ?? ''} until ${v.until || 'soon'}.`,
+      'After that its address stops working and the download is removed. Download your app and its code from your order page before then: the guide inside shows how to host it yourself, free.',
+    ],
+    cta: { label: 'Download your app', urlVar: 'link' },
+  }),
+  order_refunded: (v) => ({
+    subject: 'Your NinthWindow order is refunded',
+    lines: [
+      `We've cancelled order #${v.number ?? ''} and refunded ${v.amount || 'your payment'} to your card.`,
+      'It usually shows on your statement within 5 to 10 business days.',
+      ...(v.fee ? [`The brief fee (${v.fee}) isn't refunded. Your brief is yours to keep.`] : []),
+    ],
+    cta: { label: 'View your order', urlVar: 'link' },
+    after: ["We're sorry we couldn't build this one. Questions? Just reply to this email."],
   }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
@@ -164,6 +207,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     ? cards.slice(0, MAX_CARDS).map((k) => ({ title: k.title.trim(), text: cut(k.text.trim()) })).filter((k) => k.text)
     : [];
   const after = c.after ?? [];
+  const links = (c.links ?? []).flatMap((l) => (vars[l.urlVar] ? [{ label: l.label, url: vars[l.urlVar] }] : []));
 
   const text = [
     ...c.lines,
@@ -171,6 +215,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     ...(c.cta && url ? [`${c.cta.label}: ${url}`] : []),
     ...(shown.length ? [c.cardsHeading!, ...shown.map((k) => `${k.title}\n${k.text}`)] : []),
     ...after,
+    ...links.map((l) => `${l.label}: ${l.url}`),
     '', 'NinthWindow',
   ].join('\n\n');
 
@@ -194,6 +239,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
           + `<p style="margin:0;line-height:1.5;white-space:pre-wrap">${esc(k.text)}</p></div>`).join('')
       : '')
     + after.map((l) => `<p style="margin:16px 0 0;line-height:1.5">${esc(l)}</p>`).join('')
+    + links.map((l) => `<p style="margin:16px 0 0;line-height:1.5"><a href="${esc(l.url)}" style="color:#141518">${esc(l.label)}</a></p>`).join('')
     + `<p style="margin:16px 0 0;color:#5b6068">NinthWindow</p></div></div>`;
   return { subject: c.subject, html, text, internal: !!c.internal };
 }

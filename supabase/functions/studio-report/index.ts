@@ -6,7 +6,7 @@ import { raiseAlert } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
-import { dayLine, orderLink } from '../_shared/orders.ts';
+import { dayLine, deadline, orderHowLink, orderLink } from '../_shared/orders.ts';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const MAX_SUMMARY = 200;
@@ -27,16 +27,22 @@ function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string]
 const listed = (ns: number[]) => (ns.length < 2 ? ns.join('') : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`);
 
 /**
- * Tells the client by email and text (each when it can: an email address; a link, a number, consent and texts on).
- * Never throws and never changes the report's answer; logs reason codes only.
+ * Tells the client by email and text (each when it can: an email address; a link, a number, consent and texts on), at
+ * most once per `claim` (an email_* claim, as the webhook's order emails: a report that comes back with the same effect
+ * sends nothing more). Never throws and never changes the report's answer; logs reason codes only.
  */
-async function tellClient(deps: Deps, o: OrderRow, kind: 'app_delivered' | 'round_delivered' | 'app_handover', vars: Record<string, string>) {
+async function tellClient(
+  deps: Deps, o: OrderRow, kind: 'app_delivered' | 'round_delivered' | 'app_handover', vars: Record<string, string>, claim: string,
+) {
+  // A failing claim (the database) still sends: a lost "your app is ready" is worse than a rare second one.
+  if (!(await deps.db.claimOrderEmail(o.id, claim).catch(() => true))) return;
   const secret = deps.env('ORDER_TOKEN_SECRET');
-  const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+  const token = hasTokenSecret(secret) && o.stripe_session_id ? await orderToken(secret, o.stripe_session_id) : '';
+  const link = token ? orderLink(token) : '';
   if (o.client_email) {
     // 10 s, as the alert emails: a hung Resend must not hold the robot's report.
     const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
-    await sendEmail(o.client_email, kind, { link, number: String(o.number), ...vars },
+    await sendEmail(o.client_email, kind, { link, how: token ? orderHowLink(token) : '', number: String(o.number), ...vars },
       { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed)
       .catch((e) => console.warn('client_email_failed', kind, e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error'));
   }
@@ -44,23 +50,25 @@ async function tellClient(deps: Deps, o: OrderRow, kind: 'app_delivered' | 'roun
     await sendText(deps, { orderId: o.id, phone: o.phone ?? null, consentAt: o.sms_consent_at ?? null, optedOutAt: o.sms_opted_out_at ?? null },
       textBody(kind, link));
   }
+  // Kept even when a send failed: nothing retries these, and the claim is what stops a second send.
+  await deps.db.markOrderEmailSent(o.id, claim).catch(() => console.warn('email_mark_failed', kind));
 }
 
 /** The client's side of a finish_build result: delivered, round_delivered and complete each send an email and a text. */
 async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, build: BuildRow) {
   if (result !== 'delivered' && result !== 'round_delivered' && result !== 'complete') return;
   try {
-    const o = await deps.db.getOrder(orderId); // after finish_build: app_url, hosted_until
+    const o = await deps.db.getOrder(orderId); // after finish_build: app_url, plan_ends_at, hosted_until
     if (!o) return;
     if (result === 'delivered') {
-      await tellClient(deps, o, 'app_delivered', { app: o.app_url ?? '' });
+      await tellClient(deps, o, 'app_delivered', { until: deadline(o.plan_ends_at) }, 'email_app_delivered');
     } else if (result === 'round_delivered') {
       const ids = new Set(build.round_ids.map(Number));
       const numbers = (await deps.db.listRounds(o.id)).filter((r) => ids.has(r.id)).map((r) => r.number).sort((a, b) => a - b);
-      await tellClient(deps, o, 'round_delivered', { rounds: listed(numbers) });
+      await tellClient(deps, o, 'round_delivered', { rounds: listed(numbers) }, `email_round_delivered_b${build.id}`);
     } else {
       const extra = (await deps.db.getHandoverExtra().catch(() => '')).trim();
-      await tellClient(deps, o, 'app_handover', { until: dayLine(o.hosted_until), extra });
+      await tellClient(deps, o, 'app_handover', { until: dayLine(o.hosted_until), extra }, 'email_app_handover');
     }
   } catch {
     console.warn('client_message_failed', result);

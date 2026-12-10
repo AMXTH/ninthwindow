@@ -53,6 +53,10 @@ function gistOf(markdown: string | null | undefined): string | null {
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
  * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * The order path (Plan 3a-2), past Approved: appUrl (delivered or complete); roundsLeft, roundsMax and perDay (delivered,
+ * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
+ * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and
+ * downloadUrl, a 10-minute signed URL for the handover zip, only when complete and before hostedUntil.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -79,6 +83,27 @@ export function makeHandler(deps: Deps) {
       closedBriefOnly: o.stage === 'declined'
         && (await deps.db.listOrderEvents(o.id).catch(() => [])).some((e) => e.kind === 'brief_only'),
     };
+    const past = o.stage === 'delivered' || o.stage === 'complete';
+    const left = o.stage === 'delivered' ? await deps.db.roundsLeft(o.id) : null;
+    const hostedUntil = o.hosted_until ?? null;
+    Object.assign(body, {
+      appUrl: past ? o.app_url ?? null : null,
+      roundsLeft: left ? left.left : null,
+      roundsMax: left ? (left.perDay ? o.rounds_per_day : o.rounds_max) ?? null : null,
+      perDay: left ? left.perDay : null,
+      planEndsAt: o.plan_ends_at ?? null,
+      paused: !!o.paused_at,
+      closing: !!(o.closing_at || o.handover_ready_at),
+      rounds: past ? (await deps.db.listRounds(o.id)).map((r) => ({ number: r.number, status: r.status, dueAt: r.due_at })) : [],
+      hostedUntil,
+      // a storage hiccup hides only the download button
+      downloadUrl: o.stage === 'complete' && o.handover_zip_path && hostedUntil && new Date(hostedUntil) > deps.now()
+        ? await deps.db.createHandoverUrl(o.handover_zip_path).catch(() => {
+          console.warn('handover_url_failed');
+          return null;
+        })
+        : null,
+    });
     if (o.brief_path) {
       // the current version's text; a PDF-only brief (or an order from before versions) has none
       const version = o.brief_version ?? 0;

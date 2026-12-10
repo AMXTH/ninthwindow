@@ -121,4 +121,8 @@ export type BriefAnswer = { outcome: 'sent' | 'updated'; version: number; change
 
 export type KeyDate = { key: string; label: string; expires: string; doc: string };
 /** owner-settings */
-export type OwnerSettings = { smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number; idleMinutes?: number };
+export type OwnerSettings = {
+  smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number; idleMinutes?: number;
+  /** Plan 3a-2: hours before a checked handover sends by itself (1-47), and the handover email's optional block. */
+  handoverAutoHours?: number; handoverExtra?: string;
+};

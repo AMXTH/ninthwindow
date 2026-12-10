@@ -148,3 +148,60 @@ Deno.test('owner-order: previewUrl is the last good preview, kept when the lates
   assertEquals(body.build.previewUrl, null);
   assertEquals(body.previewUrl, 'https://p.example.test/a');
 });
+
+Deno.test('owner-order: rounds with their notes, rulings, photos and raw words; rounds left, keys, test and the plan dates', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, {
+    stage: 'delivered', payment_state: 'captured', app_slug: 'nw-abcdefghij', delivered_at: '2026-12-05T10:00:00.000Z',
+    plan_ends_at: '2026-12-19T10:00:00.000Z', rounds_max: 14, paused_at: '2026-12-06T09:00:00.000Z', test: true,
+  });
+  s.db.rounds.push({
+    id: 4, order_id: o.id, number: 1, status: 'queued', sent_at: '2026-12-06T09:00:00.000Z', due_at: '2026-12-07T09:00:00.000Z',
+    delivered_at: null, counted: true, raw_words: 'make it blue and add a map',
+  });
+  const note = { round_id: 4, order_id: o.id, kind: 'change' as const, tag: 'style' as const, ruling_reason: null };
+  s.db.notes.push(
+    { ...note, id: 1, position: 1, text: 'Make it blue', flagged: false, flag_reason: null, ruling: null, photo_path: `${o.id}/a.jpg` },
+    { ...note, id: 2, position: 2, text: 'Add a map', tag: 'feature', flagged: true, flag_reason: 'A new feature', ruling: 'struck', ruling_reason: 'Not in the brief', photo_path: 'other/b.jpg' },
+  );
+  s.db.notesKeys.push(
+    { id: 1, order_id: o.id, key_hash: 'a', created_at: 'x', last_used_at: null, revoked_at: null, last_check: null },
+    { id: 2, order_id: o.id, key_hash: 'b', created_at: 'x', last_used_at: null, revoked_at: 'y', last_check: null },
+  );
+  const body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.rounds, [{
+    id: 4, number: 1, status: 'queued', sentAt: '2026-12-06T09:00:00.000Z', dueAt: '2026-12-07T09:00:00.000Z', deliveredAt: null,
+    rawWords: 'make it blue and add a map',
+    notes: [
+      { id: 1, text: 'Make it blue', kind: 'change', tag: 'style', flagged: false, reason: null, ruling: null, rulingReason: null,
+        photoUrl: `https://signed.test/note-photos/${o.id}/a.jpg?expiresIn=300` },
+      { id: 2, text: 'Add a map', kind: 'change', tag: 'feature', flagged: true, reason: 'A new feature', ruling: 'struck', rulingReason: 'Not in the brief', photoUrl: null },
+    ],
+  }]);
+  assertEquals(body.roundsLeft, { left: 13, perDay: false, open: true, reason: null });
+  assertEquals([body.keysActive, body.test, body.planEndsAt, body.pausedAt, body.closingAt, body.handover],
+    [1, true, '2026-12-19T10:00:00.000Z', '2026-12-06T09:00:00.000Z', null, null]);
+  const early = await (await call(s, { orderId: (await seedOrder(s.db, { number: 2 })).id })).json();
+  assertEquals([early.rounds, early.keysActive, early.test, early.handover, early.roundsLeft.open], [[], 0, false, null, false]);
+});
+
+Deno.test('owner-order: handover is null until ready; then readyAt, the auto-send time, the zip and the final address', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, {
+    stage: 'delivered', payment_state: 'captured', build_plan: 'p', app_slug: 'nw-abcdefghij', delivered_at: '2026-12-01T10:00:00.000Z', rounds_max: 3,
+  });
+  assertEquals((await (await call(s, { orderId: o.id })).json()).handover, null);
+  await s.db.closeJob(o.id, 'owner');
+  await s.db.startBuild(o.id, 'handover', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://handover.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  s.db.settings.handover_auto_hours = 8;
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.handover, {
+    readyAt: '2026-12-06T10:00:00.000Z', autoSendAt: '2026-12-06T18:00:00.000Z', sentAt: null, zipPath: 'nw-abcdefghij/handover-b1.zip',
+    finalUrl: 'https://handover.nw-abcdefghij.pages.dev',
+  });
+  assertEquals(body.closingAt, '2026-12-06T10:00:00.000Z');
+  o.handover_sent_at = '2026-12-06T12:00:00.000Z';
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.handover.autoSendAt, body.handover.sentAt], [null, '2026-12-06T12:00:00.000Z']);
+});

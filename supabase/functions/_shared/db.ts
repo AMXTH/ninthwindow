@@ -457,6 +457,10 @@ export interface Db {
   finishCleanup(id: number, ok: boolean): Promise<boolean>;
   /** One clean-up row, or null. */
   getCleanup(id: number): Promise<CleanupRow | null>;
+  /** A 10-minute signed download URL for the handover zip (the private `handovers` bucket). */
+  createHandoverUrl(path: string): Promise<string>;
+  /** How many of the order's notes keys (paired devices) are active (not revoked). */
+  activeNotesKeys(orderId: string): Promise<number>;
   /** settings.handover_extra (0023): the owner's optional block for the handover email ('' when not set). */
   getHandoverExtra(): Promise<string>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
@@ -479,7 +483,8 @@ export interface AlertableEvent {
   repeatOf: number | null;
 }
 
-export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready' | 'test';
+export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
+  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -500,6 +505,10 @@ export interface OwnerSettings {
   briefHours: number;
   /** Minutes without activity before the Floor signs the owner out: 1, 5, 10, 15 or 30 (0022). */
   idleMinutes: number;
+  /** Hours after Handover ready before the hourly job sends the handover by itself: 1 to 47 (0023, default 6). */
+  handoverAutoHours: number;
+  /** The owner's optional block for the handover email, at most 2,000 characters ('' is none) (0023). */
+  handoverExtra: string;
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
@@ -873,9 +882,15 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,idle_minutes').eq('id', 1).single()) as
-        { sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; idle_minutes: number };
-      return { smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, idleMinutes: r.idle_minutes };
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,idle_minutes,handover_auto_hours,handover_extra')
+        .eq('id', 1).single()) as {
+          sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; idle_minutes: number;
+          handover_auto_hours: number; handover_extra: string | null;
+        };
+      return {
+        smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, idleMinutes: r.idle_minutes,
+        handoverAutoHours: r.handover_auto_hours, handoverExtra: r.handover_extra ?? '',
+      };
     },
     async updateOwnerSettings(p) {
       const row: Record<string, unknown> = {};
@@ -884,6 +899,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
       if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
       if (p.idleMinutes !== undefined) row.idle_minutes = p.idleMinutes;
+      if (p.handoverAutoHours !== undefined) row.handover_auto_hours = p.handoverAutoHours;
+      if (p.handoverExtra !== undefined) row.handover_extra = p.handoverExtra;
       if (Object.keys(row).length === 0) return;
       must(await sb.from('settings').update(row).eq('id', 1));
     },
@@ -1029,6 +1046,15 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async getCleanup(id) {
       return must(await sb.from('studio_cleanups').select('id,slug,reason,status,attempts,created_at,tried_at').eq('id', id).maybeSingle()) as CleanupRow | null;
     },
+    async createHandoverUrl(path) {
+      const r = await sb.storage.from('handovers').createSignedUrl(path, 600);
+      return must(r)!.signedUrl;
+    },
+    async activeNotesKeys(orderId) {
+      const r = await sb.from('notes_keys').select('id', { count: 'exact', head: true }).eq('order_id', orderId).is('revoked_at', null);
+      if (r.error) throw new Error('db_error');
+      return r.count ?? 0;
+    },
     async getHandoverExtra() {
       const r = must(await sb.from('settings').select('handover_extra').eq('id', 1).single()) as { handover_extra: string | null };
       return r.handover_extra ?? '';
@@ -1057,7 +1083,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number; handover_extra: string };
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
-  ownerSettings: OwnerSettings;
+  /** The owner's settings, but for handoverAutoHours and handoverExtra (in `settings`). */
+  ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'>;
   briefs: (BriefRow & { order_id: string })[];
   /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
   briefObjects: Map<string, Uint8Array>;
@@ -1089,7 +1116,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const cleanups: CleanupRow[] = [];
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
-  const ownerSettings: OwnerSettings = {
+  const ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'> = {
     smsEnabled: false,
     keyDates: [
       { key: 'supabase_token', label: 'Supabase access token', expires: '2027-03-07', doc: 'setup.md §3.6 and §8d' },
@@ -1761,9 +1788,17 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'sms_opt_out_recorded', {});
       return Promise.resolve(true);
     },
-    getOwnerSettings: () => Promise.resolve(structuredClone(ownerSettings)),
+    // handoverAutoHours and handoverExtra live in `settings` (as in SQL), where the hourly fakes read them
+    getOwnerSettings: () => Promise.resolve({
+      ...structuredClone(ownerSettings), handoverAutoHours: settings.handover_auto_hours, handoverExtra: settings.handover_extra,
+    }),
     updateOwnerSettings(p) {
-      for (const [k, v] of Object.entries(p)) if (v !== undefined) (ownerSettings as unknown as Record<string, unknown>)[k] = structuredClone(v);
+      for (const [k, v] of Object.entries(p)) {
+        if (v === undefined) continue;
+        if (k === 'handoverAutoHours') settings.handover_auto_hours = v as number;
+        else if (k === 'handoverExtra') settings.handover_extra = v as string;
+        else (ownerSettings as unknown as Record<string, unknown>)[k] = structuredClone(v);
+      }
       return Promise.resolve();
     },
     startBuild(orderId, kind, by, note) {
@@ -2074,6 +2109,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(true);
     },
     getCleanup: (id) => Promise.resolve(cleanups.find((x) => x.id === id) ?? null),
+    createHandoverUrl: (path) => Promise.resolve(`https://signed.test/handovers/${path}?expiresIn=600`),
+    activeNotesKeys: (orderId) => Promise.resolve(notesKeys.filter((k) => k.order_id === orderId && !k.revoked_at).length),
     getHandoverExtra: () => Promise.resolve(settings.handover_extra),
     ping: () => Promise.resolve(),
   };

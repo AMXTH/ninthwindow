@@ -192,3 +192,62 @@ Deno.test('base64 of a large attachment matches btoa', async () => {
   for (const b of big) bin += String.fromCharCode(b);
   assertEquals(body.attachments?.[0]?.content, btoa(bin));
 });
+
+// Plan 3a-2: the order path's client emails, subject and first line each.
+const V = { link: 'https://ninthwindow.app/#order-t', how: 'https://ninthwindow.app/?how=1#order-t', number: '1007' };
+const first = (t: string) => t.split('\n\n')[0];
+
+Deno.test('app_delivered: Your app is ready, Install, the rounds wording, the talk-through line and How it works', () => {
+  const { subject, text, html } = renderEmail('app_delivered', { ...V, until: 'Thu 24 Dec, 4:00 pm ET' });
+  assertEquals(subject, 'Your app is ready');
+  assertEquals(first(text), 'Your app for order #1007 is ready to install.');
+  assertStringIncludes(text, 'Install your app: https://ninthwindow.app/#order-t');
+  assertStringIncludes(text, 'Your plan runs until Thu 24 Dec, 4:00 pm ET.');
+  assertStringIncludes(text, "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.");
+  assertStringIncludes(text, 'New: you can just talk your changes through. Tap the mic in your app.');
+  assertStringIncludes(text, 'How it works: https://ninthwindow.app/?how=1#order-t');
+  assertStringIncludes(html, 'New: you can just talk your changes through. Tap the mic in your app.');
+  assertStringIncludes(html, '<a href="https://ninthwindow.app/?how=1#order-t" style="color:#141518">How it works</a>');
+  // no how link: the line is left out; no until: no plan line
+  const bare = renderEmail('app_delivered', { link: V.link, number: '1007' }).text;
+  assert(!bare.includes('How it works') && !bare.includes('plan runs'));
+});
+
+Deno.test('round_received: the queue wording from Plan 3 §5 and when it comes back', () => {
+  const { subject, text } = renderEmail('round_received', { ...V, round: '2', due: 'Fri 11 Dec, 4:00 pm ET' });
+  assertEquals(subject, "We've got your round");
+  assertEquals(first(text), "We've got round 2 for order #1007.");
+  assertStringIncludes(text, 'It comes back by Fri 11 Dec, 4:00 pm ET.');
+  assertStringIncludes(text, "Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.");
+});
+
+Deno.test('round_delivered: one round, or several', () => {
+  const one = renderEmail('round_delivered', { ...V, rounds: '2' });
+  assertEquals(one.subject, 'Your changes are in your app');
+  assertEquals(first(one.text), 'Round 2 for order #1007 is in your app now.');
+  assertEquals(first(renderEmail('round_delivered', { ...V, rounds: '2 and 3' }).text), 'Rounds 2 and 3 for order #1007 are in your app now.');
+  assertEquals(first(renderEmail('round_delivered', { ...V, rounds: '1, 2 and 3' }).text), 'Rounds 1, 2 and 3 for order #1007 are in your app now.');
+});
+
+Deno.test('app_handover: download, hosted until, and the handover_extra block only when set', () => {
+  const plain = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', extra: '' });
+  assertEquals(plain.subject, 'Your app is finished');
+  assertEquals(first(plain.text), "Your app for order #1007 is finished, and it's yours.");
+  assertStringIncludes(plain.text, 'Download your app: https://ninthwindow.app/#order-t');
+  assertStringIncludes(plain.text, 'We keep it online for you until Tue 5 Jan 2027.');
+  const withExtra = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', extra: 'Loved it? <Leave> a review.\n\nSecond part.' });
+  assertStringIncludes(withExtra.text, 'Loved it? <Leave> a review.\n\nSecond part.\n\n\n\nNinthWindow');
+  assertStringIncludes(withExtra.html, 'Loved it? &lt;Leave&gt; a review.</p>');
+  assertEquals(withExtra.html.split('Second part.').length, 2);
+  assert(!plain.html.includes('review') && plain.text.split('\n\n').at(-3)!.startsWith('Download your app'));
+  assertEquals(renderEmail('app_handover', { ...V, extra: '  \n ' }).text, renderEmail('app_handover', V).text, 'blank extra is no block');
+});
+
+Deno.test('hosting_ending and order_refunded: subject and first line', () => {
+  const h = renderEmail('hosting_ending', { ...V, until: 'Tue 5 Jan 2027' });
+  assertEquals([h.subject, first(h.text)], ['Your app goes offline soon', 'We host your app for order #1007 until Tue 5 Jan 2027.']);
+  const r = renderEmail('order_refunded', { ...V, amount: '$84.00', fee: '$15.00' });
+  assertEquals([r.subject, first(r.text)], ['Your NinthWindow order is refunded', "We've cancelled order #1007 and refunded $84.00 to your card."]);
+  assertStringIncludes(r.text, "The brief fee ($15.00) isn't refunded.");
+  assert(!renderEmail('order_refunded', { ...V, amount: '$99.00' }).text.includes('brief fee'));
+});

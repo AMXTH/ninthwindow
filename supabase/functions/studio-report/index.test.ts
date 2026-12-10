@@ -141,8 +141,10 @@ Deno.test('studio-report: deliver first -> delivered, the app_delivered email an
   assertEquals(sent.length, 2);
   const mail = sent[0] as { to: string; subject: string; text: string };
   assertEquals([mail.to, mail.subject], ['ann@example.com', 'Your app is ready']);
-  assertStringIncludes(mail.text, 'https://nw-abcdefghij.pages.dev');
-  assertStringIncludes(mail.text, 'https://ninthwindow.app/#order-');
+  assertStringIncludes(mail.text, 'Install your app: https://ninthwindow.app/#order-');
+  assertStringIncludes(mail.text, 'How it works: https://ninthwindow.app/?how=1#order-');
+  assertStringIncludes(mail.text, 'New: you can just talk your changes through. Tap the mic in your app.');
+  assertStringIncludes(mail.text, 'Your plan runs until ');
   assertStringIncludes((sent[1] as { sms: string }).sms, 'your app is ready');
 });
 
@@ -164,7 +166,7 @@ Deno.test('studio-report: a round build -> round_testing and one build_ready; de
   assertEquals(s.db.rounds.map((r) => r.status), ['delivered', 'delivered']);
   assertEquals(s.db.ownerAlerts.length, 1);
   assertEquals((sent[0] as { subject: string }).subject, 'Your changes are in your app');
-  assertStringIncludes((sent[0] as { text: string }).text, 'Round 1 and 2 for order #1001');
+  assertStringIncludes((sent[0] as { text: string }).text, 'Rounds 1 and 2 for order #1001 are in your app now.');
   assertStringIncludes((sent[1] as { sms: string }).sms, 'your changes are in your app');
 });
 
@@ -259,4 +261,30 @@ Deno.test('studio-report: a delivered report sent twice sends one email and one 
   assertEquals([again.status, await again.json()], [200, { already: true }]);
   assertEquals(sent.length, 2);
   assertEquals(sent.filter((m) => 'sms' in m).length, 1);
+});
+
+Deno.test('studio-report: the same client effect reported twice (a re-run) sends each email and text once, per round build', async () => {
+  const { s, o, sent, h } = await deliveredPath();
+  const realFinish = s.db.finishBuild.bind(s.db);
+  await h(finished(2, 'https://nw-abcdefghij.pages.dev'));
+  assertEquals(sent.length, 2);
+  // a second open deliver whose finish says 'delivered' again sends nothing more
+  s.db.builds.push({ ...s.db.builds[1], id: 3, status: 'running' });
+  s.db.finishBuild = (id, r) => (id === 3 ? Promise.resolve('delivered') : realFinish(id, r));
+  assertEquals((await h(finished(3, 'https://nw-abcdefghij.pages.dev'))).status, 200);
+  assertEquals(sent.length, 2);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'email_app_delivered').length, 1);
+  assert(s.db.orderEvents.find((e) => e.kind === 'email_app_delivered')!.detail.sent_at);
+  // each round delivery has its own claim: two deliveries, two emails
+  for (const n of [1, 2]) {
+    s.db.rounds.push({ id: n, order_id: o.id, number: n, status: 'testing', sent_at: 'x', due_at: null, delivered_at: null, counted: true, raw_words: null });
+    s.db.builds.push({ ...s.db.builds[1], id: 3 + n, kind: 'deliver', purpose: 'rounds', round_ids: [n], status: 'running' });
+  }
+  s.db.finishBuild = (id) => Promise.resolve(id >= 4 ? 'round_delivered' : 'already');
+  await h(finished(4, 'https://nw-abcdefghij.pages.dev'));
+  await h(finished(5, 'https://nw-abcdefghij.pages.dev'));
+  s.db.builds.find((b) => b.id === 5)!.status = 'running';
+  await h(finished(5, 'https://nw-abcdefghij.pages.dev'));
+  assertEquals(sent.filter((m) => 'subject' in m && m.subject === 'Your changes are in your app').length, 2);
+  assertEquals(sent.filter((m) => 'sms' in m).length, 3);
 });

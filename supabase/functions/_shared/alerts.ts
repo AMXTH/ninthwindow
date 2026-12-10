@@ -17,6 +17,11 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   build_failed: { sound: 'falling', priority: 1 },
   build_auto: { sound: 'tugboat', priority: 0 },
   handover_ready: { sound: 'intermission', priority: 0 },
+  round_received: { sound: 'incoming', priority: 0 },
+  handover_soon: { sound: 'echo', priority: 0 },
+  handover_auto_sent: { sound: 'cosmic', priority: 0 },
+  promise_missed: { sound: 'siren', priority: 2 },
+  cleanup_failed: { sound: 'falling', priority: 1 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -30,16 +35,18 @@ export const PUSHOVER_SOUNDS = [
  * Alerts that only ring the phone (spec §3): news, not work. They are never listed under Needs you, so nothing there
  * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
  */
-export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'test']);
+export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'test']);
 
-/** Which alerts an order event settles, so the floor can dismiss them. */
-export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started', AlertKind[]> = {
+/** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
+ * build or Deliver (the preview was checked); handover_sent: Send to client. */
+export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started' | 'handover_sent', AlertKind[]> = {
   brief_sent: ['new_order', 'brief_due'],
   approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   hold_confirmed: ['hold_ending', 'hold_lapsed'],
-  build_started: ['build_ready', 'build_failed'],
+  build_started: ['build_ready', 'build_failed', 'round_received'],
+  handover_sent: ['handover_ready', 'handover_soon', 'build_failed'],
 };
 
 const LABEL: Record<AlertKind, string> = {
@@ -55,6 +62,11 @@ const LABEL: Record<AlertKind, string> = {
   build_failed: 'Build failed',
   build_auto: 'Build started',
   handover_ready: 'Handover ready',
+  round_received: 'Round received',
+  handover_soon: 'Handover sends in 1 h',
+  handover_auto_sent: 'Handover sent by itself',
+  promise_missed: 'Promise missed',
+  cleanup_failed: 'Clean-up failed',
   test: 'Test alert',
 };
 

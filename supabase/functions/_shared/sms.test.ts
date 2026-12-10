@@ -15,10 +15,13 @@ function setup(reply: () => Response = () => Response.json({ sid: 'SM1' }, { sta
 }
 const kinds = (db: ReturnType<typeof createFakeDb>) => db.orderEvents.map((e) => e.kind);
 
-Deno.test('textBody: the three messages', () => {
+Deno.test('textBody: every message', () => {
   assertEquals(textBody('brief_ready', 'https://x/o'), 'NinthWindow: your brief is ready. Read and approve it here: https://x/o');
   assertEquals(textBody('brief_updated', 'https://x/o'), 'NinthWindow: your brief was updated. Read it here: https://x/o');
   assertEquals(textBody('hold_lapsed', 'https://x/o'), 'NinthWindow: your card hold ran out. Confirm your card to keep your order: https://x/o');
+  assertEquals(textBody('app_delivered', 'https://x/o'), 'NinthWindow: your app is ready. Tap Install on your order page: https://x/o');
+  assertEquals(textBody('round_delivered', 'https://x/o'), 'NinthWindow: your changes are in your app. Open it to see them. Your order page: https://x/o');
+  assertEquals(textBody('app_handover', 'https://x/o'), "NinthWindow: your app is finished and it's yours. Download it and its code here: https://x/o");
 });
 
 Deno.test('sendText: skipped when texts are off, no phone, no consent; nothing is sent', async () => {

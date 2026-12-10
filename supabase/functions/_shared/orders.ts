@@ -8,6 +8,8 @@ export const isTier = (v: unknown): v is (typeof TIERS)[number] => v === 'foundi
 
 export const SITE = 'https://ninthwindow.app';
 export const orderLink = (token: string) => `${SITE}/#order-${token}`;
+/** The order page opening on How it works (the talk-through tutorial cards): the delivery email's second link. */
+export const orderHowLink = (token: string) => `${SITE}/?how=1#order-${token}`;
 /** The draft resume link (draft_saved email and the day-5 draft_reminder). */
 export const resumeLink = (token: string) => `${SITE}/#resume-${token}`;
 export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
