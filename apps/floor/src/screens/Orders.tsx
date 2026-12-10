@@ -1,16 +1,9 @@
-import { useState } from 'react';
-import { Key } from '@nw/ui/Key.tsx';
+import { useMemo } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
-import type { OrderRow } from '../api.ts';
+import type { OrderRow, Stage } from '../api.ts';
+import { go, useRoute } from '../router.ts';
+import { StageFilter } from './StageFilter.tsx';
 import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, shortDate, StagePill, useOwner } from './parts.tsx';
-
-const FILTERS = [
-  { label: 'All', stage: undefined },
-  { label: 'New', stage: 'submitted' },
-  { label: 'Brief', stage: 'brief' },
-  { label: 'Approved', stage: 'approved' },
-  { label: 'Declined', stage: 'declined' },
-] as const;
 
 function deadline(d: OrderRow['nextDeadline']): string | null {
   if (!d?.at) return null;
@@ -23,18 +16,22 @@ function deadline(d: OrderRow['nextDeadline']): string | null {
 
 /** Every order, newest first (at most 200), filtered by stage. A working list: each row opens its order. */
 export function Orders() {
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>(FILTERS[0]);
-  const list = useOwner<{ orders?: OrderRow[] }>('owner-order', filter.stage ? { list: true, stage: filter.stage } : { list: true }, filter.label);
-  const orders = list.data?.orders ?? [];
+  const route = useRoute();
+  const stage = route.name === 'orders' ? (route.stage ?? null) : null;
+  // the whole list once; the stage filter and its counts are worked out here
+  const list = useOwner<{ orders?: OrderRow[] }>('owner-order', { list: true }, 'all');
+  const all = list.data?.orders ?? [];
+  const counts = useMemo(() => {
+    const c: Partial<Record<Stage, number>> = {};
+    for (const o of all) c[o.stage] = (c[o.stage] ?? 0) + 1;
+    return c;
+  }, [all]);
+  const orders = stage ? all.filter((o) => o.stage === stage) : all;
 
   return (
     <section className="nw-screen">
       <h1 className="fl-title">Orders</h1>
-      <div className="fl-filter" role="group" aria-label="Stage">
-        {FILTERS.map((f) => (
-          <Key key={f.label} tone={f === filter ? 'dark' : 'light'} aria-pressed={f === filter} onPress={() => setFilter(f)}>{f.label}</Key>
-        ))}
-      </div>
+      <StageFilter value={stage} counts={counts} onPick={(s) => go(s ? { name: 'orders', stage: s } : { name: 'orders' }, { replace: true })} />
       <Loading error={list.error} loading={list.loading} />
       {!list.loading && !list.error && orders.length === 0 && <p className="nw-sm">No orders here.</p>}
       <ul className="fl-orders" aria-label="Orders" aria-busy={list.loading}>

@@ -11,6 +11,16 @@ describe('floor routes', () => {
     expect(parseRoute(`#order-${ID}`)).toEqual({ name: 'order', id: ID });
   });
 
+  it('reads #orders-<stage> as the Orders screen on that stage; an unknown stage is plain Orders', () => {
+    expect(parseRoute('#orders-testing')).toEqual({ name: 'orders', stage: 'testing' });
+    expect(parseRoute('#orders-submitted')).toEqual({ name: 'orders', stage: 'submitted' });
+    expect(parseRoute('#orders-nope')).toEqual({ name: 'orders' });
+    expect(parseRoute('#orders-')).toEqual({ name: 'orders' });
+    expect(hrefOf({ name: 'orders', stage: 'brief' })).toBe('#orders-brief');
+    expect(hrefOf({ name: 'orders' })).toBe('#orders');
+    expect(canonicalHash('#orders-nope')).toBe('#orders');
+  });
+
   it('anything else is the Floor', () => {
     for (const h of ['', '#', '#home', '#order-', '#order-not-an-id', '#order-../x', '#access_token=abc&type=magiclink']) {
       expect(parseRoute(h), h).toEqual({ name: 'floor' });
@@ -18,7 +28,7 @@ describe('floor routes', () => {
   });
 
   it('writes each route back the same way', () => {
-    for (const h of ['#floor', '#orders', '#settings', `#order-${ID}`]) expect(hrefOf(parseRoute(h))).toBe(h);
+    for (const h of ['#floor', '#orders', '#orders-brief', '#settings', `#order-${ID}`]) expect(hrefOf(parseRoute(h))).toBe(h);
   });
 
   it('says when the address should be tidied, but never while it still holds a sign-in link', () => {

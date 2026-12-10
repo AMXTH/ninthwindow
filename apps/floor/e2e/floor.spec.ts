@@ -89,13 +89,10 @@ test('the gear opens Settings, and the bottom bar has Floor and Orders only', as
   await expect(page.getByRole('heading', { name: 'Orders' })).toBeVisible();
 });
 
-test('the Orders list filters by stage', async ({ page }) => {
+test('the Orders list filters by stage with the fold-out filter', async ({ page }) => {
   await mockAuth(page);
   const fns = await mockFunctions(page, {
-    'owner-order': (b) => {
-      const stage = (b as { stage?: string }).stage;
-      return { json: { orders: stage ? ORDERS.filter((o) => o.stage === stage) : ORDERS } };
-    },
+    'owner-order': () => ({ json: { orders: ORDERS } }),
   });
   await signIn(page, '#orders');
   const list = page.getByRole('list', { name: 'Orders' });
@@ -106,20 +103,46 @@ test('the Orders list filters by stage', async ({ page }) => {
   await expect(list.getByRole('listitem').nth(0)).toContainText('held');
   await expect(list.getByRole('listitem').nth(0)).toContainText('Brief due in 19 h');
   await expect(list.getByRole('listitem').nth(1)).toContainText('Hold ends');
+  // the list is fetched once, for every stage; the filter works on the client
   expect(fns.filter((c) => c.path === 'owner-order').at(-1)?.body).toEqual({ list: true });
 
-  await page.getByRole('button', { name: 'Brief', exact: true }).click();
+  const toggle = page.locator('.fl-filter__toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('All');
+  const pick = (word: string) => page.locator('.fl-choice', { hasText: new RegExp(`^${word}`) });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.fl-choice')).toHaveCount(9);
+  await expect(pick('Brief')).toContainText('1');
+  await expect(pick('All')).toContainText('2');
+  await pick('Brief').click();
+  await expect(page).toHaveURL(/#orders-brief$/);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('Brief');
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await expect(list).toContainText('#9 · Devon');
-  expect(fns.filter((c) => c.path === 'owner-order').at(-1)?.body).toEqual({ list: true, stage: 'brief' });
-  await expect(page.getByRole('button', { name: 'Brief', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(fns.filter((c) => c.path === 'owner-order')).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Declined' }).click();
+  await toggle.click();
+  await expect(pick('Brief')).toHaveAttribute('aria-pressed', 'true');
+  await pick('Declined').click();
   await expect(page.getByText('No orders here.')).toBeVisible();
-  await page.getByRole('button', { name: 'All' }).click();
+  await toggle.click();
+  await pick('All').click();
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await list.getByRole('link', { name: /#9 · Devon/ }).click();
   await expect(page).toHaveURL(new RegExp(`#order-${ORDER_B}$`));
+});
+
+test('an On the line link arrives on that stage, folded', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: { orders: ORDERS } }) });
+  await signIn(page, '#orders-brief');
+  const list = page.getByRole('list', { name: 'Orders' });
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(page.locator('.fl-filter__toggle')).toContainText('Brief');
+  await expect(page.locator('.fl-filter__toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.fl-choice:visible')).toHaveCount(0);
 });
 
 test('Settings: a Test key raises a test alert of that kind, and a sound saves the whole map', async ({ page }) => {
