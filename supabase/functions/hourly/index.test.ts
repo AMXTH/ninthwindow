@@ -696,6 +696,23 @@ Deno.test('handoverSend: a refused dispatch rings build_failed (Deliver failed) 
   assertEquals(next.body.steps.handoverRemind.due, 0);
 });
 
+Deno.test('handoverSend: an owner Send to client that failed after the list was read is not retried by the hourly job', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, READY(7));
+  const real = s.db.handoverSendDue.bind(s.db);
+  s.db.handoverSendDue = async () => {
+    const c = await real();
+    // the owner taps Send to client and it fails, between the list and the start
+    const { buildId } = await s.db.startBuild(o.id, 'deliver', 'owner', null);
+    await s.db.finishBuild(buildId!, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
+    return c;
+  };
+  const r = await run(s);
+  assertEquals(r.body.steps.handoverSend, { started: 0, failed: 0, skipped: 1 });
+  assertEquals(s.db.builds.map((b) => [b.kind, b.purpose, b.started_by, b.status]), [['deliver', 'final', 'owner', 'failed']]);
+  assertEquals([s.ghDispatches.length, alertsOf(s, 'handover_auto_sent').length, o.stage], [0, 0, 'delivered']);
+});
+
 Deno.test('handoverRemind: one hour before the auto-send, "Handover sends in 1 h" is raised once', async () => {
   const s = setup();
   const o = await seedOrder(s.db, READY(5));
@@ -774,11 +791,30 @@ Deno.test('cleanups: a refused dispatch finishes the try as failed; the fifth fa
   assertEquals(fifth.body.steps.cleanups, { due: 1, dispatched: 0, skipped: 0, failed: 1, gaveUp: 1, deferred: 0 });
   assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['failed', 5]);
   assertEquals(alertsOf(s, 'cleanup_failed').map((a) => [a.order_id, a.dedupe_key, a.title, a.priority]),
-    [[null, 'cleanup_failed:1', 'Clean-up failed: nw-zzzzzzzzzz (expired, 5 tries)', 1]]);
+    [[null, `cleanup_failed:1:${Math.floor(new Date(ago(1)).getTime() / 1000)}`, 'Clean-up failed: nw-zzzzzzzzzz (expired, 5 tries)', 1]]);
   s.setClock(new Date(T0.getTime() + 4 * H));
   const after = await run(s);
   assertEquals(after.body.steps.cleanups, { due: 0, dispatched: 0, skipped: 0, failed: 0, gaveUp: 0, deferred: 0 });
   assertEquals(alertsOf(s, 'cleanup_failed').length, 1, 'once');
+});
+
+Deno.test('cleanups: a slug queued again after giving up can ring cleanup_failed again (the key carries the row\'s created time)', async () => {
+  const s = setup();
+  s.db.cleanups.push(CLEAN({ status: 'failed', attempts: 5, tried_at: ago(2) }));
+  const epoch = Math.floor(new Date(ago(1)).getTime() / 1000);
+  await run(s);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${epoch}`]);
+  assertEquals((await run(s)).body.steps.cleanups.gaveUp, 0, 'once per queueing');
+  // a test order with that slug is deleted a day later: queue_cleanup opens the row again (tries and created time reset)
+  s.setClock(new Date(T0.getTime() + 24 * H));
+  const o = await seedOrder(s.db, { test: true, app_slug: 'nw-zzzzzzzzzz', stage: 'declined', payment_state: 'released' });
+  assertEquals((await s.db.deleteTestOrder(o.id)).outcome, 'deleted');
+  assertEquals([s.db.cleanups[0].status, s.db.cleanups[0].attempts], ['pending', 0]);
+  Object.assign(s.db.cleanups[0], { status: 'failed', attempts: 5, tried_at: new Date(T0.getTime() + 22 * H).toISOString() });
+  const r = await run(s);
+  assertEquals(r.body.steps.cleanups.gaveUp, 1);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key),
+    [`cleanup_failed:1:${epoch}`, `cleanup_failed:1:${Math.floor((T0.getTime() + 24 * H) / 1000)}`]);
 });
 
 Deno.test('cleanups: a fifth try the robot reported failed, or one stuck running, raises cleanup_failed', async () => {
@@ -788,6 +824,7 @@ Deno.test('cleanups: a fifth try the robot reported failed, or one stuck running
   s.db.cleanups.push(CLEAN({ id: 3, slug: 'nw-xxxxxxxxxx', status: 'running', attempts: 5, tried_at: ago(0.5) }));
   const r = await run(s);
   assertEquals(r.body.steps.cleanups, { due: 0, dispatched: 0, skipped: 0, failed: 0, gaveUp: 2, deferred: 0 });
-  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), ['cleanup_failed:1', 'cleanup_failed:2']);
+  const e = Math.floor(new Date(ago(1)).getTime() / 1000);
+  assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${e}`, `cleanup_failed:2:${e}`]);
   assertEquals(s.ghDispatches.length, 0);
 });

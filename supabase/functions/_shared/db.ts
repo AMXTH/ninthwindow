@@ -461,6 +461,11 @@ export interface Db {
   finishCleanup(id: number, ok: boolean): Promise<boolean>;
   /** One clean-up row, or null. */
   getCleanup(id: number): Promise<CleanupRow | null>;
+  /** The clean-up row of a slug (one per slug), or null. */
+  getCleanupBySlug(slug: string): Promise<CleanupRow | null>;
+  /** Delete test order: removes every object of the order in the private buckets (uploads under 'orders/<id>/', briefs
+   * and note photos under '<id>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
+  removeOrderObjects(orderId: string): Promise<number>;
   /** A 10-minute signed download URL for the handover zip (the private `handovers` bucket). */
   createHandoverUrl(path: string): Promise<string>;
   /** How many of the order's notes keys (paired devices) are active (not revoked). */
@@ -474,11 +479,12 @@ export interface Db {
   autoRoundCandidates(): Promise<OrderDue[]>;
   /** SQL missed_promises (0027): first builds past build_due_at before the first delivery; rounds past due_at, not delivered. */
   missedPromises(): Promise<MissedPromise[]>;
-  /** SQL cleanups_given_up (0027): clean-ups out of tries (5), failed or stuck running, not yet alerted (cleanup_failed:<id>). */
-  cleanupsGivenUp(): Promise<{ id: number; slug: string; reason: CleanupReason; attempts: number }[]>;
+  /** SQL cleanups_given_up (0027): clean-ups out of tries (5), failed or stuck running, not yet alerted
+   * (cleanup_failed:<id>:<createdEpoch>, the row's created_at in whole seconds: queue_cleanup resets it on a re-queue). */
+  cleanupsGivenUp(): Promise<{ id: number; slug: string; reason: CleanupReason; attempts: number; createdEpoch: number }[]>;
   /** SQL hosting_ending_due (0027): complete orders with a client email whose hosting ends within 7 days, email not sent. */
   hostingEndingDue(): Promise<{ orderId: string; hostedUntil: string }[]>;
-  /** SQL hosting_expired_due (0027): orders whose hosting has ended and not been expired yet, with the app's slug. */
+  /** SQL hosting_expired_due (0027): complete orders whose hosting has ended and not been expired yet, with the app's slug. */
   hostingExpiredDue(): Promise<{ orderId: string; slug: string | null }[]>;
   /** SQL expire_hosting (0027): queues the `expired` clean-up, clears handover_zip_path, writes hosting_expired. False
    * when the hosting has not ended, or was expired already. */
@@ -978,7 +984,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return rows.map((r) => ({ orderId: r.order_id, number: r.number, plan: r.plan, roundId: r.round_id, roundNumber: r.round_number }));
     },
     async cleanupsGivenUp() {
-      return (must(await sb.rpc('cleanups_given_up')) as { id: number; slug: string; reason: CleanupReason; attempts: number }[] | null) ?? [];
+      const rows = (must(await sb.rpc('cleanups_given_up')) as
+        { id: number; slug: string; reason: CleanupReason; attempts: number; created_epoch: number }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, slug: r.slug, reason: r.reason, attempts: r.attempts, createdEpoch: Number(r.created_epoch) }));
     },
     async hostingEndingDue() {
       const rows = (must(await sb.rpc('hosting_ending_due')) as { order_id: string; hosted_until: string }[] | null) ?? [];
@@ -1101,6 +1109,27 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async getCleanup(id) {
       return must(await sb.from('studio_cleanups').select('id,slug,reason,status,attempts,created_at,tried_at').eq('id', id).maybeSingle()) as CleanupRow | null;
     },
+    async getCleanupBySlug(slug) {
+      return must(await sb.from('studio_cleanups').select('id,slug,reason,status,attempts,created_at,tried_at').eq('slug', slug).maybeSingle()) as CleanupRow | null;
+    },
+    async removeOrderObjects(orderId) {
+      // a page of 100 at a time until the folder is empty (bounded, in case a removal silently keeps an object)
+      const clear = async (name: string, dir: string) => {
+        const bucket = sb.storage.from(name);
+        let n = 0;
+        for (let i = 0; i < 20; i++) {
+          const list = await bucket.list(dir, { limit: 100 });
+          if (list.error) throw new Error('storage_error');
+          const paths = (list.data ?? []).filter((f) => f.id !== null).map((f) => `${dir}/${f.name}`);
+          if (paths.length === 0) return n;
+          const r = await bucket.remove(paths);
+          if (r.error) throw new Error('storage_error');
+          n += paths.length;
+        }
+        throw new Error('storage_error');
+      };
+      return await clear('uploads', `orders/${orderId}`) + await clear('briefs', orderId) + await clear('note-photos', orderId);
+    },
     async createHandoverUrl(path) {
       const r = await sb.storage.from('handovers').createSignedUrl(path, 600);
       return must(r)!.signedUrl;
@@ -1154,6 +1183,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   cleanups: CleanupRow[];
   /** The `handovers` bucket's objects (paths). */
   handoverZips: Set<string>;
+  /** The `note-photos` bucket's objects (paths). */
+  notePhotos: Set<string>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -1172,6 +1203,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const notes: NoteRow[] = [];
   const cleanups: CleanupRow[] = [];
   const handoverZips = new Set<string>();
+  const notePhotos = new Set<string>();
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'> = {
@@ -1199,6 +1231,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     }
   };
   const HOUR = 3_600_000;
+  /** SQL floor(extract(epoch from created_at))::bigint: the clean-up row's created time in whole seconds. */
+  const epochOf = (c: CleanupRow) => Math.floor(new Date(c.created_at).getTime() / 1000);
   const OPEN_ROUND: RoundStatus[] = ['queued', 'building', 'testing'];
   const roundsOf = (orderId: string) => rounds.filter((r) => r.order_id === orderId).sort((a, b) => a.number - b.number);
   const hasOpenRound = (orderId: string) => rounds.some((r) => r.order_id === orderId && OPEN_ROUND.includes(r.status));
@@ -1350,7 +1384,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1990,9 +2024,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(cleanups
         .filter((c) => c.attempts >= 5
           && (c.status === 'failed' || (c.status === 'running' && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
-          && !ownerAlerts.some((a) => a.dedupe_key === `cleanup_failed:${c.id}`))
+          && !ownerAlerts.some((a) => a.dedupe_key === `cleanup_failed:${c.id}:${epochOf(c)}`))
         .sort((a, b) => a.id - b.id)
-        .map((c) => ({ id: c.id, slug: c.slug, reason: c.reason, attempts: c.attempts })));
+        .map((c) => ({ id: c.id, slug: c.slug, reason: c.reason, attempts: c.attempts, createdEpoch: epochOf(c) })));
     },
     hostingEndingDue() {
       const t = now().getTime();
@@ -2005,7 +2039,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     hostingExpiredDue() {
       return Promise.resolve(orders
-        .filter((o) => !!o.hosted_until && new Date(o.hosted_until).getTime() <= now().getTime()
+        .filter((o) => o.stage === 'complete' && !!o.hosted_until && new Date(o.hosted_until).getTime() <= now().getTime()
           && !orderEvents.some((e) => e.order_id === o.id && e.kind === 'hosting_expired'))
         .sort((a, b) => a.hosted_until!.localeCompare(b.hosted_until!))
         .map((o) => ({ orderId: o.id, slug: o.app_slug ?? null })));
@@ -2242,6 +2276,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(true);
     },
     getCleanup: (id) => Promise.resolve(cleanups.find((x) => x.id === id) ?? null),
+    getCleanupBySlug: (slug) => Promise.resolve(cleanups.find((x) => x.slug === slug) ?? null),
+    removeOrderObjects(orderId) {
+      let n = 0;
+      for (const p of [...objects]) if (p.startsWith(`orders/${orderId}/`)) n += objects.delete(p) ? 1 : 0;
+      for (const p of [...briefObjects.keys()]) if (p.startsWith(`${orderId}/`)) n += briefObjects.delete(p) ? 1 : 0;
+      for (const p of [...notePhotos]) if (p.startsWith(`${orderId}/`)) n += notePhotos.delete(p) ? 1 : 0;
+      return Promise.resolve(n);
+    },
     createHandoverUrl: (path) => Promise.resolve(`https://signed.test/handovers/${path}?expiresIn=600`),
     activeNotesKeys: (orderId) => Promise.resolve(notesKeys.filter((k) => k.order_id === orderId && !k.revoked_at).length),
     getHandoverExtra: () => Promise.resolve(settings.handover_extra),

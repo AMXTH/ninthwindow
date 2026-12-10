@@ -527,6 +527,14 @@ Deno.test('hostingExpired: after hosted_until the zip is deleted, an expired cle
   assertEquals(s.db.cleanups.length, 1);
 });
 
+Deno.test('hostingExpired: only a complete order (a hosted_until left on an order at another stage is not expired)', async () => {
+  const s = setup();
+  const o = await seedHosted(s, -1, { stage: 'delivered' });
+  const r = await run(s);
+  assertEquals(r.body.steps.hostingExpired, { due: 0, expired: 0, zips: 0, failed: 0 });
+  assertEquals([o.handover_zip_path, s.db.cleanups.length], ['nw-abcdefghij/handover-b7.zip', 0]);
+});
+
 Deno.test('hostingExpired: a storage failure leaves the order for tomorrow (nothing expired, nothing queued)', async () => {
   const s = setup();
   const o = await seedHosted(s, -1);

@@ -58,8 +58,8 @@ import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/s
  *               round past due_at; once each.
  *   cleanups    cleanupsDue: each is claimed (one more try) and ops.yml dispatched with its cleanup_id; it stays running
  *               until the robot reports (studio-report finishes it). A refused dispatch finishes the try as failed. Then
- *               each clean-up out of tries (5; cleanupsGivenUp) rings cleanup_failed:<id> "Clean-up failed: <slug>
- *               (<reason>, <n> tries)", once. Counts { due, dispatched, skipped, failed, gaveUp, deferred }.
+ *               each clean-up out of tries (5; cleanupsGivenUp) rings cleanup_failed:<id>:<created epoch> "Clean-up
+ *               failed: <slug> (<reason>, <n> tries)", once per queueing (a slug queued again may ring again). Counts { due, dispatched, skipped, failed, gaveUp, deferred }.
  *   Every step that starts a build counts { started, failed, skipped } (+ deferred past the budget); skipped is a
  *   start_build refusal (busy: the owner got there first, wrong_stage, ...). Started builds are never delivered by the
  *   hourly job except the handover's final deliver.
@@ -372,10 +372,14 @@ async function handovers(deps: Deps, run: Run) {
 
 async function handoverSend(deps: Deps, run: Run) {
   return startEach(deps, run, await deps.db.handoverSendDue(), 'deliver', 'auto_send_failed', {
-    // as Send to client: only a ready, unsent handover (a deliver now must be the final one)
+    // as Send to client: only a ready, unsent handover (a deliver now must be the final one); and, as handover_send_due,
+    // not once a final deliver failed since Handover ready (the owner's Send to client may have failed after the list)
     before: async (row) => {
       const o = await deps.db.getOrder(row.orderId);
-      return !!o && o.stage === 'delivered' && !!o.handover_ready_at && !o.handover_sent_at;
+      if (!o || o.stage !== 'delivered' || !o.handover_ready_at || o.handover_sent_at) return false;
+      const ready = new Date(o.handover_ready_at).getTime();
+      return !(await deps.db.listBuilds(o.id)).some((b) => b.kind === 'deliver' && b.purpose === 'final' && b.status === 'failed'
+        && new Date(b.started_at).getTime() > ready);
     },
     onStarted: (row) => settle(deps, row.orderId, RESOLVED_BY.handover_sent, 'handover_sent'),
     after: (row, _buildId, c) => raiseOne(deps, run, c, {
@@ -433,7 +437,8 @@ async function cleanups(deps: Deps, run: Run) {
     }
     c.gaveUp++;
     await raiseOne(deps, run, c, {
-      orderId: null, kind: 'cleanup_failed', dedupeKey: `cleanup_failed:${g.id}`, order: null,
+      // the row's created time is in the key: queue_cleanup resets it when the slug is queued again, which may ring again
+      orderId: null, kind: 'cleanup_failed', dedupeKey: `cleanup_failed:${g.id}:${g.createdEpoch}`, order: null,
       title: `Clean-up failed: ${g.slug} (${g.reason}, ${g.attempts} tries)`,
     });
   }

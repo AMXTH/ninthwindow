@@ -30,6 +30,13 @@ export function captureBefore(pi: PaymentIntent | undefined): string | null {
   return typeof t === 'number' && Number.isFinite(t) && t > 0 ? new Date(t * 1000).toISOString() : null;
 }
 
+/** A refund (POST /v1/refunds). `already_refunded` stands for Stripe's `charge_already_refunded`: nothing was left to refund. */
+export interface Refund {
+  id: string | null;
+  status: 'pending' | 'succeeded' | 'failed' | 'canceled' | 'requires_action' | 'already_refunded' | string;
+  amount?: number;
+}
+
 export class StripeError extends Error {
   constructor(
     readonly status: number,
@@ -85,6 +92,20 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
       call<PaymentIntent>('POST', `/payment_intents/${checkId(id)}/capture`, {}, idempotencyKey),
     cancelPaymentIntent: (id: string, p: Record<string, Param>, idempotencyKey: string) =>
       call<PaymentIntent>('POST', `/payment_intents/${checkId(id)}/cancel`, p, idempotencyKey),
+    /**
+     * Refunds a captured PaymentIntent: `amount` cents, or what is left of it when omitted. An intent already refunded in
+     * full (`charge_already_refunded`, e.g. by hand in the dashboard, or by an earlier try) answers status
+     * 'already_refunded' instead of throwing. Any other failure throws StripeError.
+     */
+    refund: async (paymentIntent: string, amount?: number, idempotencyKey?: string): Promise<Refund> => {
+      if (amount !== undefined && !(Number.isSafeInteger(amount) && amount > 0)) throw new Error('stripe_bad_amount');
+      try {
+        return await call<Refund>('POST', '/refunds', { payment_intent: checkId(paymentIntent), amount }, idempotencyKey);
+      } catch (e) {
+        if (e instanceof StripeError && e.code === 'charge_already_refunded') return { id: null, status: 'already_refunded' };
+        throw e;
+      }
+    },
   };
 }
 export type Stripe = ReturnType<typeof createStripe>;

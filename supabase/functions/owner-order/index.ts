@@ -3,6 +3,12 @@ import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { timelineText } from '../_shared/timeline.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
+import { createStripe, StripeError } from '../_shared/stripe.ts';
+import { dispatchCleanup } from '../_shared/studio.ts';
+import { alertForOrder } from '../_shared/alerts.ts';
+import { sendEmail } from '../_shared/email.ts';
+import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
+import { orderLink, usd } from '../_shared/orders.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
@@ -23,6 +29,114 @@ function cards(summary: unknown) {
 const dueAt = (o: OrderRow, briefHours: number) =>
   o.created_at ? new Date(new Date(o.created_at).getTime() + briefHours * HOUR).toISOString() : null;
 
+/** The typed confirm: the order's number, as a number or as text ("1001", " #1001 "). */
+const confirmed = (c: unknown, n: number) =>
+  typeof c === 'number' ? c === n : typeof c === 'string' && c.trim().replace(/^#/, '') === String(n);
+
+/**
+ * Claims the slug's clean-up and starts the studio's cleanup job. 'dispatched'; 'later' when GitHub refused (the try
+ * finishes as failed and the hourly job dispatches it again after an hour) or the row is not claimable now (already
+ * running); 'none' without a slug. Never throws.
+ */
+async function cleanUp(deps: Deps, slug: string | null): Promise<'dispatched' | 'later' | 'none'> {
+  if (!slug) return 'none';
+  try {
+    const c = await deps.db.getCleanupBySlug(slug);
+    if (!c || !(await deps.db.claimCleanup(c.id))) return 'later';
+    if (await dispatchCleanup(deps, c.id)) return 'dispatched';
+    await deps.db.finishCleanup(c.id, false);
+  } catch {
+    console.warn('cleanup_dispatch_failed', 'error');
+  }
+  return 'later';
+}
+
+/** order_refunded, once (the email_order_refunded claim). Never throws; logs reason codes only. */
+async function emailRefunded(deps: Deps, o: OrderRow, refundedCents: number, feeToo: boolean) {
+  try {
+    if (!o.client_email || !(await deps.db.claimOrderEmail(o.id, 'email_order_refunded'))) return;
+    const secret = deps.env('ORDER_TOKEN_SECRET');
+    const link = hasTokenSecret(secret) && o.stripe_session_id ? orderLink(await orderToken(secret, o.stripe_session_id)) : '';
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
+    await sendEmail(o.client_email, 'order_refunded', {
+      link, number: String(o.number), amount: usd(refundedCents), fee: feeToo || !o.fee_cents ? '' : usd(o.fee_cents),
+    }, { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed)
+      .catch((e) => console.warn('client_email_failed', 'order_refunded', e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error'));
+    // kept even when the send failed: nothing retries it, and the claim stops a second email on a repeated tap
+    await deps.db.markOrderEmailSent(o.id, 'email_order_refunded').catch(() => console.warn('email_mark_failed', 'order_refunded'));
+  } catch {
+    console.warn('client_email_failed', 'order_refunded');
+  }
+}
+
+/**
+ * Cancel and refund (Plan 3 design §7), after the typed confirm: claim_cancel_refund (409 busy, wrong_stage, not_paid),
+ * then Stripe refunds the hold intent (total - fee) and, with feeToo, the fee intent (the fee): the total. Each refund
+ * has the Idempotency-Key refund:<order id>:<intent id>, so a retry can never refund twice; charge_already_refunded
+ * counts as refunded. A Stripe failure leaves the order refunding (frozen: no build can start), raises refund_needed
+ * (one per order) and answers 502 refund_failed: the owner taps again, which claims again (refund_retry) and retries.
+ * Then complete_cancel_refund (declined + refunded; the slug queued for clean-up), the order_refunded email, the
+ * refund_needed alert settled, and the clean-up dispatched.
+ */
+async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: string | null): Promise<Response> {
+  if (!o.hold_intent || (feeToo && !o.fee_intent)) return json({ error: 'no_intent' }, 409, origin);
+  const claim = await deps.db.claimCancelRefund(o.id);
+  if (claim.outcome !== 'claimed') return json({ error: claim.outcome }, 409, origin);
+  const hold = claim.holdIntent ?? o.hold_intent;
+  const fee = claim.feeIntent ?? o.fee_intent;
+  // the hold was captured in full: total - fee (the stored hold), or whatever is left of it when the amounts are missing
+  const holdCents = o.total_cents != null && o.fee_cents != null ? o.total_cents - o.fee_cents : o.hold_cents ?? undefined;
+  const feeCents = o.fee_cents ?? undefined;
+  const refunds: [string, number | undefined][] = [[hold, holdCents], ...(feeToo && fee ? [[fee, feeCents] as [string, number | undefined]] : [])];
+  const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
+  try {
+    for (const [intent, amount] of refunds) {
+      const r = await stripe.refund(intent, amount && amount > 0 ? amount : undefined, `refund:${o.id}:${intent}`);
+      if (r.status === 'failed' || r.status === 'canceled') throw new Error(`refund_${r.status}`);
+    }
+  } catch (e) {
+    console.warn('refund_failed', e instanceof StripeError ? e.message : e instanceof Error && /^refund_\w+$/.test(e.message) ? e.message : 'error');
+    await alertForOrder(deps, o.id, 'refund_needed');
+    return json({ error: 'refund_failed' }, 502, origin);
+  }
+  if (!(await deps.db.completeCancelRefund(o.id, feeToo))) {
+    // a second tap completed it meanwhile, or (never expected: the order is frozen) it moved on: the owner looks
+    const now = await deps.db.getOrder(o.id);
+    if (now?.payment_state === 'refunded') return json({ error: 'wrong_stage' }, 409, origin);
+    console.warn('refund_complete_refused', now?.stage ?? 'gone');
+    await alertForOrder(deps, o.id, 'refund_needed');
+    return json({ error: 'wrong_stage' }, 409, origin);
+  }
+  const refundedCents = refunds.reduce((n, [, c]) => n + (c ?? 0), 0);
+  await emailRefunded(deps, o, refundedCents, feeToo);
+  await deps.db.dismissAlerts(o.id, ['refund_needed']).catch(() => console.warn('alert_dismiss_failed', 'refund_needed'));
+  const cleanup = await cleanUp(deps, o.app_slug ?? null);
+  return json({ stage: 'declined', paymentState: 'refunded', refundedCents, feeToo, cleanup }, 200, origin);
+}
+
+/**
+ * Delete test order (Plan 3 design §7), after the typed confirm: test orders only (409 not_test, checked before anything
+ * is removed), never with a build open (409 busy). The order's storage objects (uploads, briefs, note photos, handover
+ * zips) go first (502 storage_failed keeps the order, to try again), then delete_test_order (which lowers the paid count
+ * and queues the slug's clean-up), then the clean-up is dispatched.
+ */
+async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promise<Response> {
+  if (!o.test) return json({ error: 'not_test' }, 409, origin);
+  const latest = await deps.db.latestBuild(o.id);
+  if (latest && (latest.status === 'starting' || latest.status === 'running')) return json({ error: 'busy' }, 409, origin);
+  try {
+    await deps.db.removeOrderObjects(o.id);
+    if (o.app_slug) await deps.db.removeHandoverZips(o.app_slug);
+  } catch {
+    console.warn('delete_test_storage_failed', 'storage_error');
+    return json({ error: 'storage_failed' }, 502, origin);
+  }
+  const { outcome, slug } = await deps.db.deleteTestOrder(o.id);
+  if (outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
+  if (outcome !== 'deleted') return json({ error: outcome }, 409, origin);
+  return json({ deleted: true, cleanup: await cleanUp(deps, slug) }, 200, origin);
+}
+
 /**
  * POST (owner only), one of:
  *   { list: true, stage? }     the order list, newest first, at most 200: id, number, firstName, plan, stage,
@@ -39,7 +153,14 @@ const dueAt = (o: OrderRow, briefHours: number) =>
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
  *                              handover (null until Handover ready): readyAt, autoSendAt (ready + handover_auto_hours,
  *                              null once sent), sentAt, zipPath and finalUrl (the checked handover build's address).
- * 400 bad_request, 404 not_found. Logs nothing about the order.
+ *   { orderId, action: 'cancel_refund', confirm, feeToo }   Cancel and refund (approved, or testing before the first
+ *                              delivery): confirm is the order number (else 400 confirm); feeToo (boolean) refunds the
+ *                              brief fee too. 200 { stage, paymentState, refundedCents, feeToo, cleanup }; 409 busy,
+ *                              wrong_stage, not_paid, no_intent; 502 refund_failed (the order stays refunding and
+ *                              refund_needed rings; tap again to retry). See cancelRefund.
+ *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
+ *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
+ * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
  */
 export function makeHandler(deps: Deps) {
   return endpoint('owner-order', async (req, origin) => {
@@ -66,6 +187,14 @@ export function makeHandler(deps: Deps) {
     }
 
     if (typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
+    if (b.action !== undefined) {
+      if (b.reveal !== undefined || (b.action !== 'cancel_refund' && b.action !== 'delete_test')) return bad();
+      if (b.action === 'cancel_refund' && typeof b.feeToo !== 'boolean') return bad();
+      const o = await deps.db.getOrder(b.orderId);
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      if (!confirmed(b.confirm, o.number)) return json({ error: 'confirm' }, 400, origin);
+      return b.action === 'cancel_refund' ? cancelRefund(deps, o, b.feeToo as boolean, origin) : deleteTest(deps, o, origin);
+    }
     if (b.reveal !== undefined && typeof b.reveal !== 'boolean') return bad();
     const o = await deps.db.getOrder(b.orderId);
     if (!o) return json({ error: 'not_found' }, 404, origin);

@@ -1,6 +1,6 @@
 -- 0027: the hourly and daily jobs' lists, and the end of hosting
 begin;
-select plan(30);
+select plan(34);
 
 -- auto rounds (settings.auto_build_hours 6): a1 a queued round 7 h old; a2 the same plus a round in testing; a3 a queued
 -- round 2 h old; a4 a queued round 7 h old with a flagged note not ruled on; a5 a queued round 7 h old that a failed
@@ -81,17 +81,24 @@ update orders set stage = 'testing' where id = '00000000-0000-0000-0000-00000000
 select ok(not exists (select 1 from missed_promises() where order_id = '00000000-0000-0000-0000-0000000027b2'), 'testing within 48 h: not missed');
 
 -- cleanups_given_up
-insert into studio_cleanups(id, slug, reason, status, attempts, tried_at) values
-  (92701, 'nw-ccccccccca', 'expired', 'failed', 5, now() - interval '2 hours'),
-  (92702, 'nw-cccccccccb', 'expired', 'failed', 3, now() - interval '2 hours'),
-  (92703, 'nw-cccccccccc', 'deleted', 'running', 5, now() - interval '2 hours'),
-  (92704, 'nw-cccccccccd', 'refunded', 'running', 5, now() - interval '10 minutes'),
-  (92705, 'nw-ccccccccce', 'expired', 'done', 5, now() - interval '2 hours');
+insert into studio_cleanups(id, slug, reason, status, attempts, tried_at, created_at) values
+  (92701, 'nw-ccccccccca', 'expired', 'failed', 5, now() - interval '2 hours', now() - interval '3 days'),
+  (92702, 'nw-cccccccccb', 'expired', 'failed', 3, now() - interval '2 hours', now()),
+  (92703, 'nw-cccccccccc', 'deleted', 'running', 5, now() - interval '2 hours', now()),
+  (92704, 'nw-cccccccccd', 'refunded', 'running', 5, now() - interval '10 minutes', now()),
+  (92705, 'nw-ccccccccce', 'expired', 'done', 5, now() - interval '2 hours', now());
 select is((select array_agg(id order by id) from cleanups_given_up() where id between 92701 and 92799), array[92701, 92703]::bigint[],
   'given up: failed at 5 tries, and running at 5 tries for over an hour');
 select is((select (slug, reason, attempts)::text from cleanups_given_up() where id = 92701), '(nw-ccccccccca,expired,5)', 'slug, reason and tries');
-insert into owner_alerts(order_id, kind, dedupe_key, priority, title) values (null, 'cleanup_failed', 'cleanup_failed:92701', 1, 'Clean-up failed');
+select is((select created_epoch from cleanups_given_up() where id = 92701),
+  (select floor(extract(epoch from created_at))::bigint from studio_cleanups where id = 92701), 'created_epoch: created_at in whole seconds');
+insert into owner_alerts(order_id, kind, dedupe_key, priority, title)
+  select null, 'cleanup_failed', 'cleanup_failed:92701:' || created_epoch, 1, 'Clean-up failed' from cleanups_given_up() where id = 92701;
 select ok(not exists (select 1 from cleanups_given_up() where id = 92701), 'alerted already: not listed again');
+-- queued again (a slug's test order deleted later): created_at resets, so giving up again lists it again
+select lives_ok($$select queue_cleanup('nw-ccccccccca', 'deleted')$$, 're-queued');
+update studio_cleanups set status = 'failed', attempts = 5, tried_at = now() - interval '2 hours' where id = 92701;
+select ok(exists (select 1 from cleanups_given_up() where id = 92701), 're-queued and given up again: listed again (a new key)');
 
 -- hosting_ending_due
 select is((select array_agg(order_id::text order by order_id::text) from hosting_ending_due() where order_id::text like '00000000-0000-0000-0000-0000000027%'),
@@ -107,6 +114,10 @@ select ok(not exists (select 1 from hosting_ending_due() where order_id = '00000
 -- hosting_expired_due and expire_hosting
 select is((select array_agg((order_id, slug)::text order by order_id::text) from hosting_expired_due() where order_id::text like '00000000-0000-0000-0000-0000000027%'),
   array['(00000000-0000-0000-0000-0000000027c4,nw-hhhhhhhhhd)'], 'hosting ended: h4 with its slug');
+update orders set hosted_until = now() - interval '1 hour' where id = '00000000-0000-0000-0000-0000000027a1';
+select ok(not exists (select 1 from hosting_expired_due() where order_id = '00000000-0000-0000-0000-0000000027a1'),
+  'hosted_until past on a delivered (not complete) order: not listed');
+update orders set hosted_until = null where id = '00000000-0000-0000-0000-0000000027a1';
 select is(expire_hosting('00000000-0000-0000-0000-0000000027c5'), false, 'expire_hosting before the end: false');
 select is(expire_hosting('00000000-0000-0000-0000-0000000027ff'), false, 'expire_hosting on an unknown order: false');
 select is(expire_hosting('00000000-0000-0000-0000-0000000027c4'), true, 'expire_hosting: true');

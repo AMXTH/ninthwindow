@@ -50,16 +50,19 @@ begin
 end $$;
 
 -- Clean-ups that ran out of tries (5): failed, or running and last tried over an hour ago (the dispatch or the job
--- died), with no cleanup_failed alert raised for them yet. The hourly job raises one each.
-create function public.cleanups_given_up() returns table(id bigint, slug text, reason text, attempts int)
+-- died), with no cleanup_failed alert raised for them yet. The hourly job raises one each, keyed
+-- 'cleanup_failed:<id>:<created_epoch>' (the row's created_at in whole seconds): queue_cleanup resets created_at when a
+-- slug is queued again, so a re-queued slug that gives up again can ring again.
+create function public.cleanups_given_up() returns table(id bigint, slug text, reason text, attempts int, created_epoch bigint)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 begin
   return query
-    select c.id, c.slug, c.reason, c.attempts from studio_cleanups c
+    select c.id, c.slug, c.reason, c.attempts, floor(extract(epoch from c.created_at))::bigint from studio_cleanups c
     where c.attempts >= 5
       and (c.status = 'failed' or (c.status = 'running' and c.tried_at < now() - interval '1 hour'))
-      and not exists (select 1 from owner_alerts a where a.dedupe_key = 'cleanup_failed:' || c.id)
+      and not exists (select 1 from owner_alerts a
+        where a.dedupe_key = 'cleanup_failed:' || c.id || ':' || floor(extract(epoch from c.created_at))::bigint)
     order by c.id;
 end $$;
 
@@ -78,7 +81,7 @@ begin
     order by o.hosted_until;
 end $$;
 
--- Orders whose hosting has ended and not been expired yet, with the app's slug: the daily job deletes the handover
+-- Complete orders whose hosting has ended and not been expired yet, with the app's slug: the daily job deletes the handover
 -- zips under '<slug>/' in the `handovers` bucket, then calls expire_hosting.
 create function public.hosting_expired_due() returns table(order_id uuid, slug text)
 language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -86,7 +89,7 @@ language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
   return query
     select o.id, o.app_slug from orders o
-    where o.hosted_until <= now()
+    where o.stage = 'complete' and o.hosted_until <= now()
       and not exists (select 1 from order_events e where e.order_id = o.id and e.kind = 'hosting_expired')
     order by o.hosted_until;
 end $$;
