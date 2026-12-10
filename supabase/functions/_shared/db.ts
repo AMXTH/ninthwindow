@@ -102,6 +102,33 @@ export interface RoundRow {
   id: number; order_id: string; number: number; status: RoundStatus; sent_at: string; due_at: string | null;
   delivered_at: string | null; counted: boolean; raw_words: string | null;
 }
+export type NoteKind = 'change' | 'question';
+export type NoteTag = 'style' | 'layout' | 'wording' | 'feature' | 'bug' | 'praise' | 'complaint' | 'other';
+export type NoteRuling = 'struck' | 'let_through';
+/** One line a client sends in a round (submit_round's items, 0024). photo_path is an object in the private
+ * `note-photos` bucket, always under '<order id>/'. */
+export interface NoteItem {
+  text: string; kind: NoteKind; tag: NoteTag | null; flagged: boolean; flag_reason: string | null; photo_path?: string | null;
+}
+/** One stored line of a round (0024), in the order sent (position from 1). ruling is the owner's call on a line. */
+export interface NoteRow {
+  id: number; round_id: number; order_id: string; position: number; text: string; kind: NoteKind; tag: NoteTag | null;
+  flagged: boolean; flag_reason: string | null; ruling: NoteRuling | null; ruling_reason: string | null; photo_path: string | null;
+}
+/** SQL rounds_left (0024): lifetime, or per ET day when perDay; open is false with the first reason that applies. */
+export interface RoundsLeft { left: number; perDay: boolean; open: boolean; reason: 'closing' | 'ended' | 'not_delivered' | 'none_left' | null }
+/** SQL key_order (0024): the order behind an active notes key. slug is the app's (orders.app_slug). */
+export interface KeyOrder {
+  orderId: string; slug: string | null; plan: string | null; stage: string; closingAt: string | null; planEndsAt: string | null;
+  pausedAt: string | null; roundsLeft: RoundsLeft;
+}
+export type RedeemOutcome = 'ok' | 'bad_code' | 'expired' | 'used';
+export type SubmitOutcome = 'sent' | 'closed' | 'none_left' | 'too_many' | 'bad';
+/** A paired device's notes key (0024), stored as its hash. */
+export interface NotesKeyRow {
+  id: number; order_id: string; key_hash: string; created_at: string; last_used_at: string | null; revoked_at: string | null; last_check: unknown;
+}
+export interface PairCodeRow { code_hash: string; order_id: string; expires_at: string; used_at: string | null }
 /** An order the hourly job acts on (handover candidates, reminders, auto-sends). */
 export interface OrderDue { orderId: string; number: number; plan: string | null }
 /** The handover zip's path in the private `handovers` bucket, as finish_build (0023) records it. */
@@ -369,6 +396,24 @@ export interface Db {
   handoverRemindDue(): Promise<OrderDue[]>;
   /** The order's rounds, oldest first. */
   listRounds(orderId: string): Promise<RoundRow[]>;
+  /** SQL save_last_check (0024): the panel's latest check answer, on an active key. False for a revoked or unknown key. */
+  saveLastCheck(keyHash: string, items: unknown): Promise<boolean>;
+  /** SQL mint_pair_code (0024): a pairing code (its hash) valid 10 minutes. wrong_stage unless delivered and not closing. */
+  mintPairCode(orderId: string, codeHash: string): Promise<'ok' | 'wrong_stage'>;
+  /** SQL redeem_pair_code (0024): trades a code for a device key (both hashes); a 4th active key revokes the oldest. */
+  redeemPairCode(codeHash: string, keyHash: string): Promise<{ outcome: RedeemOutcome; orderId: string | null }>;
+  /** SQL key_order (0024): the order behind an active key (touches last_used_at); null for a revoked or unknown key. */
+  keyOrder(keyHash: string): Promise<KeyOrder | null>;
+  /** SQL rounds_left (0024). */
+  roundsLeft(orderId: string): Promise<RoundsLeft>;
+  /** SQL submit_round (0024): one send is one round (1-25 lines, at most 5 photos, 2,000 characters a line). */
+  submitRound(keyHash: string, items: NoteItem[], raw: string | null): Promise<{ outcome: SubmitOutcome; roundId: number | null; number: number | null }>;
+  /** SQL rule_note (0024): the owner's ruling (null clears it). Striking every note of a queued round returns it. */
+  ruleNote(noteId: number, ruling: NoteRuling | null, reason: string | null): Promise<'ok' | 'not_found'>;
+  /** SQL revoke_notes_keys (0024): revokes every active key of the order; returns how many. */
+  revokeNotesKeys(orderId: string): Promise<number>;
+  /** The round's notes, in the order sent. */
+  listNotes(roundId: number): Promise<NoteRow[]>;
   /** settings.auto_build_hours (0021): hours after approval before the hourly job builds by itself; null is off. */
   getAutoBuildHours(): Promise<number | null>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -420,6 +465,9 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
 
 const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
+const NOTE_COLS = 'id,round_id,order_id,position,text,kind,tag,flagged,flag_reason,ruling,ruling_reason,photo_path';
+type RoundsLeftSql = { left: number; per_day: boolean; open: boolean; reason: RoundsLeft['reason'] };
+const roundsLeftRow = (r: RoundsLeftSql): RoundsLeft => ({ left: r.left, perDay: r.per_day, open: r.open, reason: r.reason });
 
 function must<T>(r: { data: T; error: unknown }): T {
   if (r.error) throw new Error('db_error');
@@ -842,6 +890,46 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async listRounds(orderId) {
       return (must(await sb.from('rounds').select(ROUND_COLS).eq('order_id', orderId).order('number')) as RoundRow[] | null) ?? [];
     },
+    async saveLastCheck(keyHash, items) {
+      return must(await sb.rpc('save_last_check', { p_key_hash: keyHash, p_items: items })) === true;
+    },
+    async mintPairCode(orderId, codeHash) {
+      return must(await sb.rpc('mint_pair_code', { p_order: orderId, p_code_hash: codeHash })) as 'ok' | 'wrong_stage';
+    },
+    async redeemPairCode(codeHash, keyHash) {
+      const rows = (must(await sb.rpc('redeem_pair_code', { p_code_hash: codeHash, p_key_hash: keyHash })) as
+        { outcome: RedeemOutcome; order_id: string | null }[] | null) ?? [];
+      return { outcome: rows[0]?.outcome ?? 'bad_code', orderId: rows[0]?.order_id ?? null };
+    },
+    async keyOrder(keyHash) {
+      const rows = (must(await sb.rpc('key_order', { p_key_hash: keyHash })) as
+        ({ order_id: string; slug: string | null; plan: string | null; stage: string; closing_at: string | null; plan_ends_at: string | null;
+          paused_at: string | null; rounds_left: number } & Omit<RoundsLeftSql, 'left'>)[] | null) ?? [];
+      const r = rows[0];
+      if (!r) return null;
+      return {
+        orderId: r.order_id, slug: r.slug, plan: r.plan, stage: r.stage, closingAt: r.closing_at, planEndsAt: r.plan_ends_at, pausedAt: r.paused_at,
+        roundsLeft: roundsLeftRow({ left: r.rounds_left, per_day: r.per_day, open: r.open, reason: r.reason }),
+      };
+    },
+    async roundsLeft(orderId) {
+      const rows = (must(await sb.rpc('rounds_left', { p_order: orderId })) as RoundsLeftSql[] | null) ?? [];
+      return rows[0] ? roundsLeftRow(rows[0]) : { left: 0, perDay: false, open: false, reason: 'not_delivered' };
+    },
+    async submitRound(keyHash, items, raw) {
+      const rows = (must(await sb.rpc('submit_round', { p_key_hash: keyHash, p_items: items, p_raw: raw })) as
+        { outcome: SubmitOutcome; round_id: number | null; number: number | null }[] | null) ?? [];
+      return { outcome: rows[0]?.outcome ?? 'bad', roundId: rows[0]?.round_id ?? null, number: rows[0]?.number ?? null };
+    },
+    async ruleNote(noteId, ruling, reason) {
+      return must(await sb.rpc('rule_note', { p_note: noteId, p_ruling: ruling, p_reason: reason })) as 'ok' | 'not_found';
+    },
+    async revokeNotesKeys(orderId) {
+      return must(await sb.rpc('revoke_notes_keys', { p_order: orderId })) as number;
+    },
+    async listNotes(roundId) {
+      return (must(await sb.from('notes').select(NOTE_COLS).eq('round_id', roundId).order('position')) as NoteRow[] | null) ?? [];
+    },
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
@@ -875,6 +963,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   briefObjectTimes: Map<string, string>;
   builds: BuildRow[];
   rounds: RoundRow[];
+  notesKeys: NotesKeyRow[];
+  pairCodes: PairCodeRow[];
+  notes: NoteRow[];
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -888,6 +979,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   };
   const builds: BuildRow[] = [];
   const rounds: RoundRow[] = [];
+  const notesKeys: NotesKeyRow[] = [];
+  const pairCodes: PairCodeRow[] = [];
+  const notes: NoteRow[] = [];
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: OwnerSettings = {
@@ -1002,6 +1096,39 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     ev(o.id, 'handover_sent', { build: buildId });
     return 'complete';
   };
+  const etDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d);
+  /** SQL rounds_left (0024). */
+  const roundsLeftOf = (orderId: string): RoundsLeft => {
+    const o = orders.find((x) => x.id === orderId);
+    if (!o) return { left: 0, perDay: false, open: false, reason: 'not_delivered' };
+    const perDay = o.rounds_per_day != null;
+    const counted = rounds.filter((r) => r.order_id === orderId && r.counted
+      && (!perDay || etDay(new Date(r.sent_at)) === etDay(now()))).length;
+    const left = Math.max((perDay ? o.rounds_per_day! : o.rounds_max ?? 0) - counted, 0);
+    const reason: RoundsLeft['reason'] = o.stage === 'complete' ? 'ended'
+      : o.stage !== 'delivered' ? 'not_delivered'
+      : o.closing_at || o.handover_ready_at ? 'closing'
+      : o.plan_ends_at && new Date(o.plan_ends_at) <= (o.paused_at ? new Date(o.paused_at) : now()) ? 'ended'
+      : left === 0 ? 'none_left'
+      : null;
+    return { left, perDay, open: reason === null, reason };
+  };
+  const activeKey = (keyHash: string) => notesKeys.find((k) => k.key_hash === keyHash && !k.revoked_at);
+  const NOTE_TAGS = ['style', 'layout', 'wording', 'feature', 'bug', 'praise', 'complaint', 'other'];
+  const isStr = (v: unknown) => typeof v === 'string';
+  const nullOr = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || v === null || ok(v);
+  /** submit_round's per-line check (0024): 'bad' for any line that fails it. */
+  const badItem = (orderId: string, e: unknown) => {
+    if (typeof e !== 'object' || e === null || Array.isArray(e)) return true;
+    const i = e as Record<string, unknown>;
+    return !isStr(i.text) || (i.text as string).length < 1 || (i.text as string).length > 2000
+      || !['change', 'question'].includes(i.kind as string)
+      || !nullOr(i.tag, (t) => NOTE_TAGS.includes(t as string))
+      || !nullOr(i.flagged, (f) => typeof f === 'boolean')
+      || !nullOr(i.flag_reason, isStr)
+      || !nullOr(i.photo_path, isStr)
+      || (!!i.photo_path && !(i.photo_path as string).startsWith(`${orderId}/`));
+  };
   const dueList = (pred: (o: OrderRow) => boolean, key: (o: OrderRow) => string): OrderDue[] =>
     orders.filter(pred).sort((a, b) => key(a).localeCompare(key(b))).map((o) => ({ orderId: o.id, number: o.number, plan: o.plan }));
   const handoverDue = (o: OrderRow, hours: number) => o.stage === 'delivered' && !!o.handover_ready_at && !o.handover_sent_at
@@ -1016,7 +1143,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1628,6 +1755,101 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     handoverSendDue: () => Promise.resolve(dueList((o) => handoverDue(o, settings.handover_auto_hours), (o) => o.handover_ready_at ?? '')),
     handoverRemindDue: () => Promise.resolve(dueList((o) => handoverDue(o, settings.handover_auto_hours - 1), (o) => o.handover_ready_at ?? '')),
     listRounds: (orderId) => Promise.resolve(roundsOf(orderId)),
+    saveLastCheck(keyHash, items) {
+      const k = activeKey(keyHash);
+      if (k) k.last_check = structuredClone(items);
+      return Promise.resolve(!!k);
+    },
+    mintPairCode(orderId, codeHash) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || o.stage !== 'delivered' || o.closing_at || o.handover_ready_at) return Promise.resolve('wrong_stage');
+      const t = now();
+      const old = pairCodes.find((c) => c.code_hash === codeHash);
+      if (old && !old.used_at && new Date(old.expires_at) > t) return Promise.reject(new Error('db_error')); // live hash collision
+      const row: PairCodeRow = { code_hash: codeHash, order_id: orderId, expires_at: new Date(t.getTime() + 10 * 60_000).toISOString(), used_at: null };
+      if (old) Object.assign(old, row);
+      else pairCodes.push(row);
+      return Promise.resolve('ok');
+    },
+    redeemPairCode(codeHash, keyHash) {
+      const no = (outcome: RedeemOutcome) => Promise.resolve({ outcome, orderId: null });
+      const c = pairCodes.find((x) => x.code_hash === codeHash);
+      if (!c) return no('bad_code');
+      if (c.used_at) return no('used');
+      if (new Date(c.expires_at) <= now()) return no('expired');
+      const t = now().toISOString();
+      c.used_at = t;
+      const active = notesKeys.filter((k) => k.order_id === c.order_id && !k.revoked_at)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
+      const drop = active.slice(0, Math.max(active.length - 2, 0));
+      for (const k of drop) k.revoked_at = t;
+      notesKeys.push({ id: notesKeys.length + 1, order_id: c.order_id, key_hash: keyHash, created_at: t, last_used_at: null, revoked_at: null, last_check: null });
+      ev(c.order_id, 'notes_key_paired', { revoked: drop.length });
+      return Promise.resolve({ outcome: 'ok', orderId: c.order_id });
+    },
+    keyOrder(keyHash) {
+      const k = activeKey(keyHash);
+      const o = k && orders.find((x) => x.id === k.order_id);
+      if (!k || !o) return Promise.resolve(null);
+      k.last_used_at = now().toISOString();
+      return Promise.resolve({
+        orderId: o.id, slug: o.app_slug ?? null, plan: o.plan, stage: o.stage, closingAt: o.closing_at ?? null,
+        planEndsAt: o.plan_ends_at ?? null, pausedAt: o.paused_at ?? null, roundsLeft: roundsLeftOf(o.id),
+      });
+    },
+    roundsLeft: (orderId) => Promise.resolve(roundsLeftOf(orderId)),
+    submitRound(keyHash, items, raw) {
+      const no = (outcome: SubmitOutcome) => Promise.resolve({ outcome, roundId: null, number: null });
+      const k = activeKey(keyHash);
+      const o = k && orders.find((x) => x.id === k.order_id);
+      if (!k || !o) return no('bad');
+      const left = roundsLeftOf(o.id);
+      if (!left.open) return no(left.reason === 'none_left' ? 'none_left' : 'closed');
+      const list = items as unknown;
+      if (!Array.isArray(list) || list.length === 0) return no('bad');
+      const photoOf = (e: unknown) => (e as Record<string, unknown> | null)?.photo_path;
+      const photos = list.filter((e) => isStr(photoOf(e)) && photoOf(e) !== '').length;
+      if (list.length > 25 || photos > 5) return no('too_many');
+      if (list.some((e) => badItem(o.id, e))) return no('bad');
+      const t = now();
+      const round: RoundRow = {
+        id: rounds.reduce((m, r) => Math.max(m, r.id), 0) + 1, order_id: o.id, number: roundsOf(o.id).reduce((m, r) => Math.max(m, r.number), 0) + 1,
+        status: 'queued', sent_at: t.toISOString(), due_at: new Date(t.getTime() + 24 * HOUR).toISOString(), delivered_at: null, counted: true,
+        raw_words: (raw ?? '').trim() === '' ? null : raw,
+      };
+      rounds.push(round);
+      (list as NoteItem[]).forEach((i, n) => notes.push({
+        id: notes.length + 1, round_id: round.id, order_id: o.id, position: n + 1, text: i.text, kind: i.kind, tag: i.tag ?? null,
+        flagged: i.flagged === true, flag_reason: (i.flag_reason ?? '').trim() === '' ? null : i.flag_reason!.trim(), ruling: null, ruling_reason: null,
+        photo_path: i.photo_path || null,
+      }));
+      planClock(o);
+      ev(o.id, 'round_sent', { round: round.id, number: round.number, notes: list.length, flagged: list.filter((i) => i.flagged === true).length, photos });
+      return Promise.resolve({ outcome: 'sent', roundId: round.id, number: round.number });
+    },
+    ruleNote(noteId, ruling, reason) {
+      const n = notes.find((x) => x.id === noteId);
+      if (!n) return Promise.resolve('not_found');
+      n.ruling = ruling;
+      n.ruling_reason = (reason ?? '').trim() === '' ? null : reason!.trim();
+      ev(n.order_id, 'note_ruled', { note: noteId, round: n.round_id, ruling });
+      const r = rounds.find((x) => x.id === n.round_id);
+      if (r && r.status === 'queued' && notes.filter((x) => x.round_id === r.id).every((x) => x.ruling === 'struck')) {
+        r.status = 'returned';
+        r.counted = false;
+        planClock(orders.find((x) => x.id === n.order_id)!);
+        ev(n.order_id, 'round_returned', { round: r.id, number: r.number });
+      }
+      return Promise.resolve('ok');
+    },
+    revokeNotesKeys(orderId) {
+      const t = now().toISOString();
+      const active = notesKeys.filter((k) => k.order_id === orderId && !k.revoked_at);
+      for (const k of active) k.revoked_at = t;
+      if (active.length > 0) ev(orderId, 'notes_keys_revoked', { count: active.length });
+      return Promise.resolve(active.length);
+    },
+    listNotes: (roundId) => Promise.resolve(notes.filter((x) => x.round_id === roundId).sort((a, b) => a.position - b.position)),
     ping: () => Promise.resolve(),
   };
 }
