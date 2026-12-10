@@ -52,8 +52,13 @@ Deno.test('completeCancelRefund: declined + refunded, fee_too, clean-up queued, 
   const { db, o } = await setup();
   assertEquals(await db.completeCancelRefund(o.id, true), false);
   await db.claimCancelRefund(o.id);
-  const b = await db.startBuild(o.id, 'build', 'auto', null); // the hourly auto-build during the refund
+  for (const k of ['build', 'round', 'deliver', 'handover'] as const) assertEquals((await db.startBuild(o.id, k, 'auto', null)).outcome, 'busy');
+  // start_build refuses a refunding order, so open a build behind its back to check the safety net
+  o.payment_state = 'captured';
+  const b = await db.startBuild(o.id, 'build', 'auto', null);
   assertEquals(b.outcome, 'started');
+  o.payment_state = 'refunding';
+  o.stage = 'approved';
   assertEquals(await db.completeCancelRefund(o.id, true), true);
   assertEquals([o.stage, o.payment_state], ['declined', 'refunded']);
   assertEquals((await db.getBuild(b.buildId!))!.status, 'stopped');
@@ -62,6 +67,16 @@ Deno.test('completeCancelRefund: declined + refunded, fee_too, clean-up queued, 
   assert(db.orderEvents.some((e) => e.kind === 'cancel_refund' && e.detail.fee_too === true));
   assertEquals(db.cleanups.map((c) => [c.slug, c.reason, c.status, c.attempts]), [[o.app_slug, 'refunded', 'pending', 0]]);
   assertEquals(await db.completeCancelRefund(o.id, true), false);
+  // a refunding order that was delivered, or is at another stage, is refused and recorded
+  const { db: db3, o: o3 } = await setup();
+  await db3.claimCancelRefund(o3.id);
+  o3.delivered_at = '2026-12-09T10:00:00Z';
+  assertEquals(await db3.completeCancelRefund(o3.id, false), false);
+  o3.delivered_at = null;
+  o3.stage = 'delivered';
+  assertEquals(await db3.completeCancelRefund(o3.id, false), false);
+  assertEquals([o3.stage, o3.payment_state], ['delivered', 'refunding']);
+  assertEquals(db3.orderEvents.filter((e) => e.kind === 'cancel_refund_refused').length, 2);
   // no slug, no clean-up
   const { db: db2, o: o2 } = await setup();
   await db2.claimCancelRefund(o2.id);
@@ -77,7 +92,10 @@ Deno.test('deleteTestOrder: not_test kept, deleted with its rows, count lowered 
   assertEquals(await db.deleteTestOrder(crypto.randomUUID()), { outcome: 'not_found', slug: null });
   assertEquals(await db.deleteTestOrder(live.id), { outcome: 'not_test', slug: null });
   assert(db.orders.includes(live));
-  await db.startBuild(o.id, 'build', 'owner', null);
+  const open = await db.startBuild(o.id, 'build', 'owner', null);
+  assertEquals(await db.deleteTestOrder(o.id), { outcome: 'busy', slug: null }); // Stop the build first
+  assert(db.orders.includes(o) && db.cleanups.length === 0);
+  (await db.getBuild(open.buildId!))!.status = 'stopped';
   db.orderEvents.push({ order_id: o.id, kind: 'x', detail: {} });
   assertEquals(await db.deleteTestOrder(o.id), { outcome: 'deleted', slug: 'nw-tttttttttt' });
   assert(!db.orders.includes(o));
@@ -123,6 +141,20 @@ Deno.test('clean-ups: due, claim, finish, retried after an hour, five tries, re-
   // the refunded test order deleted later: queued again
   assertEquals((await db.deleteTestOrder(o.id)).outcome, 'deleted');
   assertEquals(db.cleanups.map((c) => [c.id, c.reason, c.status, c.attempts, c.tried_at]), [[id, 'deleted', 'pending', 0, null]]);
+  // a clean-up stuck in running: left alone for an hour, then offered and claimable like a failed one
+  assertEquals(await db.claimCleanup(id), true);
+  assertEquals(await db.claimCleanup(id), false);
+  setNow('2026-12-10T11:30:00Z');
+  assertEquals(await db.cleanupsDue(), []);
+  assertEquals(await db.claimCleanup(id), false);
+  setNow('2026-12-10T12:00:02Z');
+  assertEquals((await db.cleanupsDue()).map((c) => c.id), [id]);
+  assertEquals(await db.claimCleanup(id), true);
+  assertEquals(db.cleanups[0]!.attempts, 2);
+  db.cleanups[0]!.attempts = 5;
+  setNow('2026-12-10T14:00:00Z');
+  assertEquals(await db.cleanupsDue(), []);
+  assertEquals(await db.claimCleanup(id), false);
 });
 
 Deno.test('createDb: money and clean-up rpc names, arguments and row mapping', async () => {

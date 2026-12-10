@@ -1,6 +1,6 @@
 -- 0024: notes keys, pairing codes, notes, round submission and rulings, rounds left
 begin;
-select plan(108);
+select plan(110);
 
 -- s: delivered Starter; t: delivered 30 days (3 a day); c: delivered, closing; e: delivered 2 weeks, plan ended;
 -- b: brief; p: delivered 2 weeks (pairing); r: delivered 2 weeks (limits, rulings); q: delivered Starter, plan end
@@ -93,6 +93,8 @@ select is(save_last_check('kh-2', '[{"text": "Make it blue", "kind": "change"}]'
 select is((select last_check from notes_keys where key_hash = 'kh-2'), '[{"text": "Make it blue", "kind": "change"}]'::jsonb, 'last check stored on the key');
 select is(save_last_check('kh-1', '[]'), false, 'save_last_check on a revoked key: false');
 select throws_ok($$select save_last_check('kh-2', (select jsonb_agg(i) from generate_series(1, 26) i))$$, '22023', null, 'a check of 26 lines refused');
+select throws_ok($$select save_last_check('kh-2', '{"text": "not a list"}')$$, '22023', null, 'a check that is an object refused');
+select throws_ok($$select save_last_check('kh-2', '"text"')$$, '22023', null, 'a check that is a string refused');
 
 -- revoke_notes_keys
 select is(revoke_notes_keys('00000000-0000-0000-0000-0000000024a6'), 3, 'revoke: three keys revoked');

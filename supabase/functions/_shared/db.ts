@@ -434,8 +434,8 @@ export interface Db {
   completeCancelRefund(orderId: string, feeToo: boolean): Promise<boolean>;
   /** SQL delete_test_order (0025): test orders only; lowers paid_orders_count when it counted (never below 0), queues
    * its slug for clean-up and deletes the order with everything that cascades. Storage objects are the caller's. */
-  deleteTestOrder(orderId: string): Promise<{ outcome: 'deleted' | 'not_test' | 'not_found'; slug: string | null }>;
-  /** SQL cleanups_due (0025): pending, or failed under 5 tries and last tried over an hour ago. */
+  deleteTestOrder(orderId: string): Promise<{ outcome: 'deleted' | 'not_test' | 'not_found' | 'busy'; slug: string | null }>;
+  /** SQL cleanups_due (0025): pending, or failed or stuck running (tried over an hour ago) under 5 tries. */
   cleanupsDue(): Promise<Omit<CleanupRow, 'tried_at'>[]>;
   /** SQL claim_cleanup (0025): pending, or failed under 5 tries -> running (one more try). */
   claimCleanup(id: number): Promise<boolean>;
@@ -970,7 +970,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async deleteTestOrder(orderId) {
       const rows = (must(await sb.rpc('delete_test_order', { p_order: orderId })) as
-        { outcome: 'deleted' | 'not_test' | 'not_found'; slug: string | null }[] | null) ?? [];
+        { outcome: 'deleted' | 'not_test' | 'not_found' | 'busy'; slug: string | null }[] | null) ?? [];
       return { outcome: rows[0]?.outcome ?? 'not_found', slug: rows[0]?.slug ?? null };
     },
     async cleanupsDue() {
@@ -1169,6 +1169,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   };
   /** SQL queue_cleanup (0025): a pending or running row is left; a done or failed one is queued again. */
   const queueCleanup = (slug: string, reason: CleanupReason) => {
+    if (!/^nw-[a-z]{10}$/.test(slug)) throw new Error('db_error'); // the studio_cleanups slug check (23514)
     const c = cleanups.find((x) => x.slug === slug);
     const t = now().toISOString();
     if (!c) {
@@ -1716,6 +1717,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const no = (outcome: StartOutcome) => Promise.resolve({ outcome, buildId: null });
       if (!o) return no('not_found');
       if (isOpen(orderId)) return no('busy');
+      if (o.payment_state === 'refunding') return no('busy'); // Cancel and refund in flight (0023)
       let roundIds: number[] = [];
       let purpose: DeliverPurpose | null = null;
       if (kind === 'build') {
@@ -1948,6 +1950,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     completeCancelRefund(orderId, feeToo) {
       const o = orders.find((x) => x.id === orderId);
       if (!o || o.payment_state !== 'refunding') return Promise.resolve(false);
+      if (!['approved', 'testing'].includes(o.stage) || o.delivered_at) {
+        ev(orderId, 'cancel_refund_refused', { stage: o.stage, delivered: !!o.delivered_at });
+        return Promise.resolve(false);
+      }
       for (const b of builds) {
         if (b.order_id !== orderId || (b.status !== 'starting' && b.status !== 'running')) continue;
         b.status = 'stopped';
@@ -1964,6 +1970,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const o = orders.find((x) => x.id === orderId);
       if (!o) return Promise.resolve({ outcome: 'not_found' as const, slug: null });
       if (!o.test) return Promise.resolve({ outcome: 'not_test' as const, slug: null });
+      if (isOpen(orderId)) return Promise.resolve({ outcome: 'busy' as const, slug: null });
       const counted = o.payment_state !== null;
       if (counted) settings.paid_orders_count = Math.max(settings.paid_orders_count - 1, 0);
       if (o.app_slug) queueCleanup(o.app_slug, 'deleted');
@@ -1986,13 +1993,15 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     cleanupsDue() {
       const hourAgo = now().getTime() - HOUR;
       return Promise.resolve(cleanups
-        .filter((c) => c.status === 'pending' || (c.status === 'failed' && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
+        .filter((c) => c.status === 'pending'
+          || ((c.status === 'failed' || c.status === 'running') && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
         .sort((a, b) => a.id - b.id)
         .map(({ tried_at: _t, ...c }) => ({ ...c })));
     },
     claimCleanup(id) {
       const c = cleanups.find((x) => x.id === id);
-      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5))) return Promise.resolve(false);
+      const stuck = !!c && c.status === 'running' && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < now().getTime() - HOUR;
+      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5) || stuck)) return Promise.resolve(false);
       c.status = 'running';
       c.attempts++;
       c.tried_at = now().toISOString();

@@ -1,12 +1,13 @@
 -- 0025: test orders, Cancel and refund, Delete test order, the studio clean-ups queue
 begin;
-select plan(74);
+select plan(85);
 
 -- a: approved, paid, no slug; b: testing before delivery, paid, a slug, a Stripe test order; c: delivered; d: approved
 -- with a running build; e: building (its build open); f: approved, the hold not captured; g: brief; h: approved, paid
 -- (a build starts while the refund is in flight); i: testing with a deliver build open
 -- t: test order, counted, a slug; u: test order never paid; v: test order, counted, paid_orders_count already 0;
 -- l: a live order; m: live, marked test by the webhook
+-- j: refunding but delivered once; k: refunding, testing, delivered once; w, x: test orders with a build starting / running
 insert into orders(id, token_hash, stage, payment_state, hold_intent, fee_intent, app_slug, delivered_at, test) values
   ('00000000-0000-0000-0000-0000000025a1', 'h25a', 'approved', 'captured', 'pi_h25a', 'pi_f25a', null, null, false),
   ('00000000-0000-0000-0000-0000000025a2', 'h25b', 'testing', 'captured', 'pi_h25b', 'pi_f25b', 'nw-bbbbbbbbbb', null, true),
@@ -20,12 +21,18 @@ insert into orders(id, token_hash, stage, payment_state, hold_intent, fee_intent
   ('00000000-0000-0000-0000-0000000025b1', 'h25t', 'delivered', 'captured', 'pi_h25t', 'pi_f25t', 'nw-tttttttttt', now() - interval '1 day', true),
   ('00000000-0000-0000-0000-0000000025b2', 'h25u', 'submitted', null, null, null, null, null, true),
   ('00000000-0000-0000-0000-0000000025b3', 'h25v', 'submitted', 'fee_paid', null, 'pi_f25v', null, null, true),
-  ('00000000-0000-0000-0000-0000000025b4', 'h25l', 'approved', 'captured', 'pi_h25l', 'pi_f25l', 'nw-llllllllll', null, false);
+  ('00000000-0000-0000-0000-0000000025b4', 'h25l', 'approved', 'captured', 'pi_h25l', 'pi_f25l', 'nw-llllllllll', null, false),
+  ('00000000-0000-0000-0000-0000000025c1', 'h25j', 'delivered', 'refunding', 'pi_h25j', 'pi_f25j', 'nw-jjjjjjjjjj', now() - interval '1 day', false),
+  ('00000000-0000-0000-0000-0000000025c2', 'h25k', 'testing', 'refunding', 'pi_h25k', 'pi_f25k', 'nw-kkkkkkkkkk', now() - interval '1 day', false),
+  ('00000000-0000-0000-0000-0000000025c3', 'h25w', 'building', 'captured', 'pi_h25w', 'pi_f25w', 'nw-wwwwwwwwww', null, true),
+  ('00000000-0000-0000-0000-0000000025c4', 'h25x', 'building', 'captured', 'pi_h25x', 'pi_f25x', 'nw-xxxxxxxxxx', null, true);
 insert into orders(id, token_hash, stage, payment_state) values ('00000000-0000-0000-0000-0000000025b5', 'h25m', 'submitted', 'fee_paid');
 insert into builds(order_id, kind, from_stage, started_by, status) values
   ('00000000-0000-0000-0000-0000000025a4', 'build', 'approved', 'owner', 'running'),
   ('00000000-0000-0000-0000-0000000025a5', 'build', 'approved', 'owner', 'running'),
-  ('00000000-0000-0000-0000-0000000025b1', 'build', 'approved', 'owner', 'ok');
+  ('00000000-0000-0000-0000-0000000025b1', 'build', 'approved', 'owner', 'ok'),
+  ('00000000-0000-0000-0000-0000000025c3', 'build', 'approved', 'owner', 'starting'),
+  ('00000000-0000-0000-0000-0000000025c4', 'build', 'approved', 'owner', 'running');
 insert into builds(order_id, kind, from_stage, started_by, status, purpose) values
   ('00000000-0000-0000-0000-0000000025a9', 'deliver', 'testing', 'owner', 'starting', 'first');
 insert into rounds(order_id, number) values ('00000000-0000-0000-0000-0000000025b1', 1);
@@ -91,11 +98,26 @@ select ok(exists (select 1 from order_events where order_id = '00000000-0000-000
   and detail = '{"fee_too": false}'::jsonb), 'cancel_refund event, fee_too false');
 select is((select (slug, reason, status, attempts, tried_at)::text from studio_cleanups), '(nw-bbbbbbbbbb,refunded,pending,0,)', 'clean-up queued: refunded, pending');
 
--- a build started while the refund was in flight is stopped; its late report changes nothing (Review Focus 4)
+-- complete_cancel_refund refuses a refunding order that is delivered or at another stage, and records it
+select is(complete_cancel_refund('00000000-0000-0000-0000-0000000025c1', false), false, 'complete on a delivered order: false');
+select is(complete_cancel_refund('00000000-0000-0000-0000-0000000025c2', false), false, 'complete on a testing order delivered once: false');
+select is((select string_agg(stage || '/' || payment_state, ',' order by id) from orders where id in
+  ('00000000-0000-0000-0000-0000000025c1', '00000000-0000-0000-0000-0000000025c2')), 'delivered/refunding,testing/refunding', 'refused: nothing changed');
+select is((select count(*)::int from order_events where kind = 'cancel_refund_refused'
+  and order_id in ('00000000-0000-0000-0000-0000000025c1', '00000000-0000-0000-0000-0000000025c2')), 2, 'each refusal recorded');
+
+-- a refunding order is frozen: start_build refuses every kind, so the hourly auto-build cannot open a build mid-refund
 select is((select outcome from claim_cancel_refund('00000000-0000-0000-0000-0000000025a8')), 'claimed', 'h claimed');
 update orders set build_plan = 'plan h' where id = '00000000-0000-0000-0000-0000000025a8';
-create temp table hb as select * from start_build('00000000-0000-0000-0000-0000000025a8', 'build', 'auto', null);
-select is((select outcome from hb), 'started', 'a build started during the refund');
+select is((select string_agg(k || ':' || (select outcome from start_build('00000000-0000-0000-0000-0000000025a8', k, 'auto', null)), ',' order by k)
+  from unnest(array['build', 'deliver', 'handover', 'round', 'sketch']) k),
+  'build:busy,deliver:busy,handover:busy,round:busy,sketch:busy', 'start_build on a refunding order: busy for every kind');
+select is((select count(*)::int from builds where order_id = '00000000-0000-0000-0000-0000000025a8'), 0, 'no build was opened');
+-- safety net: a build opened behind start_build's back is stopped by complete; its late report changes nothing (Review Focus 4)
+create temp table hb as with ins as (
+  insert into builds(order_id, kind, from_stage, started_by, status)
+  values ('00000000-0000-0000-0000-0000000025a8', 'build', 'approved', 'auto', 'running') returning id
+) select id as build_id from ins;
 select is(complete_cancel_refund('00000000-0000-0000-0000-0000000025a8', false), true, 'complete with a build open');
 select is((select (b.status, o.stage, o.payment_state)::text from builds b join orders o on o.id = b.order_id where b.id = (select build_id from hb)),
   '(stopped,declined,refunded)', 'the build is stopped; declined and refunded');
@@ -109,6 +131,11 @@ select is((select (outcome, slug)::text from delete_test_order('00000000-0000-00
 select is((select (outcome, slug)::text from delete_test_order('00000000-0000-0000-0000-0000000025b4')), '(not_test,)', 'a live order: not_test');
 select ok(exists (select 1 from orders where id = '00000000-0000-0000-0000-0000000025b4'), 'the live order is kept');
 select is((select paid_orders_count from settings where id = 1), 5, 'count unchanged');
+select is((select (outcome, slug)::text from delete_test_order('00000000-0000-0000-0000-0000000025c3')), '(busy,)', 'a build starting: busy');
+select is((select (outcome, slug)::text from delete_test_order('00000000-0000-0000-0000-0000000025c4')), '(busy,)', 'a build running: busy');
+select ok((select count(*) = 2 from orders where id in ('00000000-0000-0000-0000-0000000025c3', '00000000-0000-0000-0000-0000000025c4'))
+  and not exists (select 1 from studio_cleanups where slug in ('nw-wwwwwwwwww', 'nw-xxxxxxxxxx'))
+  and (select paid_orders_count from settings where id = 1) = 5, 'busy: orders kept, nothing queued, count unchanged');
 select is((select (outcome, slug)::text from delete_test_order('00000000-0000-0000-0000-0000000025b1')), '(deleted,nw-tttttttttt)', 'test order deleted, with its slug');
 select ok(not exists (select 1 from orders where id = '00000000-0000-0000-0000-0000000025b1')
   and not exists (select 1 from builds where order_id = '00000000-0000-0000-0000-0000000025b1')
@@ -135,9 +162,14 @@ insert into studio_cleanups(slug, reason, status, attempts, tried_at) values
   ('nw-fffffffffb', 'expired', 'failed', 1, now() - interval '30 minutes'),
   ('nw-fffffffffc', 'expired', 'failed', 5, now() - interval '2 hours'),
   ('nw-fffffffffd', 'expired', 'running', 1, now() - interval '2 hours'),
-  ('nw-fffffffffe', 'expired', 'done', 1, now() - interval '2 hours');
-select is((select string_agg(slug, ',' order by id) from cleanups_due()), 'nw-bbbbbbbbbb,nw-hhhhhhhhhh,nw-tttttttttt,nw-fffffffffa',
-  'due: pending, and failed under 5 tries over an hour ago');
+  ('nw-fffffffffe', 'expired', 'done', 1, now() - interval '2 hours'),
+  ('nw-fffffffffg', 'expired', 'running', 1, now() - interval '10 minutes'),
+  ('nw-fffffffffh', 'expired', 'running', 5, now() - interval '2 hours');
+select is((select string_agg(slug, ',' order by id) from cleanups_due()), 'nw-bbbbbbbbbb,nw-hhhhhhhhhh,nw-tttttttttt,nw-fffffffffa,nw-fffffffffd',
+  'due: pending, and failed or stuck running under 5 tries over an hour ago');
+select is(claim_cleanup((select id from studio_cleanups where slug = 'nw-fffffffffg')), false, 'running a few minutes: not claimed');
+select is(claim_cleanup((select id from studio_cleanups where slug = 'nw-fffffffffh')), false, 'stuck running at five tries: not claimed');
+select is(claim_cleanup((select id from studio_cleanups where slug = 'nw-fffffffffd')), true, 'running over an hour: claimed like a failed one');
 select is(claim_cleanup((select id from studio_cleanups where slug = 'nw-tttttttttt')), true, 'claim a pending clean-up');
 select is((select status = 'running' and attempts = 1 and tried_at = now() from studio_cleanups where slug = 'nw-tttttttttt'), true, 'running, one try, tried now');
 select is(claim_cleanup((select id from studio_cleanups where slug = 'nw-tttttttttt')), false, 'a running clean-up cannot be claimed');

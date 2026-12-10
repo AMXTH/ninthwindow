@@ -75,7 +75,8 @@ begin
 end $$;
 
 -- Starts a build of one kind. One row (outcome, build_id):
---   'started'; 'not_found'; 'busy' (a build is already open on the order); 'wrong_stage';
+--   'started'; 'not_found'; 'busy' (a build is already open on the order, or its payment_state is 'refunding': Cancel and
+--   refund is in flight, so no build of any kind starts); 'wrong_stage';
 --   build:    from approved or testing (Send back); 'no_plan' when build_plan is blank; stage -> building.
 --   round:    from delivered, until the handover is ready. Takes every queued round and every round in testing (a
 --             round's Send back), 'no_rounds' when there is none; those rounds -> building; stage unchanged.
@@ -96,6 +97,10 @@ begin
   select * into o from orders where id = p_order for update;
   if not found then return query select 'not_found'::text, null::bigint; return; end if;
   if exists (select 1 from builds b where b.order_id = p_order and b.status in ('starting', 'running')) then
+    return query select 'busy'::text, null::bigint; return;
+  end if;
+  -- Cancel and refund is in flight (0025): the order is frozen, so the hourly auto-build cannot open a build under it
+  if o.payment_state = 'refunding' then
     return query select 'busy'::text, null::bigint; return;
   end if;
 

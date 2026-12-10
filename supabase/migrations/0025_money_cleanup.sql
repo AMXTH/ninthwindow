@@ -56,7 +56,8 @@ end $$;
 --   'claimed'     captured -> refunding, with a refund_started event; or already refunding (an earlier try did not
 --                 finish), with a refund_retry event. The intents are for the Stripe refunds (the fee only when the
 --                 owner ticks "refund the brief fee too").
--- A refund Stripe refuses is reverted with set_payment_state(order, '{refunding}', 'captured', ...).
+-- A Stripe failure leaves the order 'refunding' and the edge function raises refund_needed; the owner retries (claim
+-- answers 'claimed' again, with refund_retry). While refunding, start_build answers 'busy' for every kind.
 create function public.claim_cancel_refund(p_order uuid) returns table(outcome text, hold_intent text, fee_intent text)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
@@ -85,8 +86,9 @@ end $$;
 
 -- Cancel and refund, step 2, once Stripe refunded: stage 'declined', payment_state 'refunded', a cancel_refund event
 -- {fee_too}, and the app's slug (if a build ever ran) queued for clean-up ('refunded'). A build started while the refund
--- was in flight (the hourly auto-build) is stopped: its report is then dropped by finish_build. False (nothing written)
--- unless the order is refunding.
+-- was in flight is stopped (start_build refuses a refunding order, so this is only a safety net): its report is then
+-- dropped by finish_build. False unless the order is refunding, at stage approved or testing, with delivered_at null;
+-- a refusal for the stage or delivery writes a cancel_refund_refused event (the order is left refunding, for the owner).
 create function public.complete_cancel_refund(p_order uuid, p_fee_too boolean) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -95,6 +97,11 @@ declare
 begin
   select * into o from orders where id = p_order for update;
   if not found or o.payment_state is distinct from 'refunding' then return false; end if;
+  if o.stage not in ('approved', 'testing') or o.delivered_at is not null then
+    insert into order_events(order_id, kind, detail)
+    values (p_order, 'cancel_refund_refused', jsonb_build_object('stage', o.stage, 'delivered', o.delivered_at is not null));
+    return false;
+  end if;
   for v_build in
     update builds set status = 'stopped', finished_at = now()
     where order_id = p_order and status in ('starting', 'running') returning id
@@ -110,7 +117,8 @@ begin
 end $$;
 
 -- Delete test order (the owner, typing the order number). One row (outcome, slug):
---   'not_found'; 'not_test' (a live order is never deleted); 'deleted': settings.paid_orders_count lowered by one when
+--   'not_found'; 'not_test' (a live order is never deleted); 'busy' (a build is starting or running: Stop it first, so
+--   its deploy cannot land after the clean-up); 'deleted': settings.paid_orders_count lowered by one when
 --   the order counted (payment_state not null, as create_order_from_checkout counts it), never below 0; its slug queued
 --   for clean-up ('deleted'); the order deleted with everything that cascades from it (events, alerts, briefs, builds,
 --   rounds, notes, keys). A test_order_deleted event with no order keeps the record. The caller removes the storage
@@ -125,6 +133,9 @@ begin
   select * into o from orders where id = p_order for update;
   if not found then return query select 'not_found'::text, null::text; return; end if;
   if not o.test then return query select 'not_test'::text, null::text; return; end if;
+  if exists (select 1 from builds b where b.order_id = p_order and b.status in ('starting', 'running')) then
+    return query select 'busy'::text, null::text; return;
+  end if;
   v_counted := o.payment_state is not null;
   if v_counted then
     update settings set paid_orders_count = greatest(paid_orders_count - 1, 0) where id = 1;
@@ -136,7 +147,8 @@ begin
   return query select 'deleted'::text, o.app_slug;
 end $$;
 
--- Clean-ups the daily job should dispatch: pending, or failed fewer than 5 times and last tried over an hour ago.
+-- Clean-ups the daily job should dispatch: pending, or failed fewer than 5 times and last tried over an hour ago; a
+-- running one last tried over an hour ago (the dispatch died before finish_cleanup) counts as failed.
 create function public.cleanups_due()
 returns table(id bigint, slug text, reason text, status text, attempts int, created_at timestamptz)
 language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -144,17 +156,20 @@ language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
   return query
     select c.id, c.slug, c.reason, c.status, c.attempts, c.created_at from studio_cleanups c
-    where c.status = 'pending' or (c.status = 'failed' and c.attempts < 5 and c.tried_at < now() - interval '1 hour')
+    where c.status = 'pending'
+       or (c.status in ('failed', 'running') and c.attempts < 5 and c.tried_at < now() - interval '1 hour')
     order by c.id;
 end $$;
 
--- Claims a clean-up before dispatching it: pending, or failed fewer than 5 times -> running, one more try, tried now.
--- False otherwise (running, done, five tries, unknown).
+-- Claims a clean-up before dispatching it: pending, or failed fewer than 5 times, or running fewer than 5 times and
+-- last tried over an hour ago (stuck) -> running, one more try, tried now. False otherwise (running recently, done,
+-- five tries, unknown).
 create function public.claim_cleanup(p_id bigint) returns boolean
 language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
   update studio_cleanups set status = 'running', attempts = attempts + 1, tried_at = now()
-  where id = p_id and (status = 'pending' or (status = 'failed' and attempts < 5));
+  where id = p_id and (status = 'pending' or (status = 'failed' and attempts < 5)
+    or (status = 'running' and attempts < 5 and tried_at < now() - interval '1 hour'));
   return found;
 end $$;
 
