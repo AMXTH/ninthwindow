@@ -20,12 +20,15 @@ export function Orders() {
   const stage = route.name === 'orders' ? (route.stage ?? null) : null;
   // the whole list once; the stage filter and its counts are worked out here
   const list = useOwner<{ orders?: OrderRow[] }>('owner-order', { list: true }, 'all');
-  const all = list.data?.orders ?? [];
+  const rows = list.data?.orders;
+  const all = rows ?? [];
+  // counts cover the newest 200 orders (owner-order's cap); no list yet means no counts, so the filter shows a dash
   const counts = useMemo(() => {
+    if (!rows) return undefined;
     const c: Partial<Record<Stage, number>> = {};
-    for (const o of all) c[o.stage] = (c[o.stage] ?? 0) + 1;
+    for (const o of rows) c[o.stage] = (c[o.stage] ?? 0) + 1;
     return c;
-  }, [all]);
+  }, [rows]);
   const orders = stage ? all.filter((o) => o.stage === stage) : all;
 
   return (

@@ -17,12 +17,13 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
 });
-const render = (value: Stage | null, counts: Partial<Record<Stage, number>>, onPick: (s: Stage | null) => void) =>
+const render = (value: Stage | null, counts: Partial<Record<Stage, number>> | undefined, onPick: (s: Stage | null) => void) =>
   act(() => root.render(<StageFilter value={value} counts={counts} onPick={onPick} />));
 const press = (el: Element) => act(() => (el as HTMLElement).click());
 /** Buttons a person can reach: not in a folded fan. */
 const reachable = () => [...host.querySelectorAll('button')].filter((b) => b.tabIndex !== -1);
 const toggle = () => host.querySelector('button[aria-expanded]') as HTMLButtonElement;
+const choiceFor = (word: string) => [...host.querySelectorAll('[aria-pressed]')].find((c) => c.textContent?.includes(word)) as HTMLButtonElement;
 
 describe('StageFilter', () => {
   it('closed by default: one reachable button showing All', () => {
@@ -77,5 +78,66 @@ describe('StageFilter', () => {
     render('brief', {}, vi.fn());
     expect(toggle().textContent).toContain('Brief');
     expect(toggle().textContent).not.toContain('All');
+  });
+
+  it('after a pick, keyboard focus returns to the toggle (not the body)', () => {
+    const onPick = vi.fn();
+    render(null, {}, onPick);
+    press(toggle());
+    const brief = choiceFor('Brief');
+    brief.focus();
+    expect(document.activeElement).toBe(brief);
+    press(brief);
+    expect(onPick).toHaveBeenCalledWith('brief');
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it('Escape folds the fan and returns focus to the toggle', () => {
+    const onPick = vi.fn();
+    render(null, {}, onPick);
+    press(toggle());
+    const brief = choiceFor('Brief');
+    brief.focus();
+    act(() => {
+      brief.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle());
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('a press alone does not pick: choices act on click, so a scroll that starts on them is safe', () => {
+    const onPick = vi.fn();
+    render(null, {}, onPick);
+    press(toggle());
+    act(() => {
+      choiceFor('Brief').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    });
+    expect(onPick).not.toHaveBeenCalled();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('the toggle controls the fan by id', () => {
+    render(null, {}, vi.fn());
+    const fan = host.querySelector('.fl-fan') as HTMLElement;
+    expect(fan.id).not.toBe('');
+    expect(toggle().getAttribute('aria-controls')).toBe(fan.id);
+  });
+
+  it('a missing count (list not loaded) renders a dash, not 0', () => {
+    render(null, undefined, vi.fn());
+    press(toggle());
+    expect(choiceFor('All').textContent).toContain('–');
+    expect(choiceFor('New').textContent).toContain('–');
+    expect(choiceFor('Brief').textContent).toContain('–');
+    expect(host.textContent).not.toContain('0');
+  });
+
+  it('a loaded list shows 0 for a stage with no orders', () => {
+    render(null, { brief: 2 }, vi.fn());
+    press(toggle());
+    expect(choiceFor('New').textContent).toContain('0');
+    expect(choiceFor('Brief').textContent).toContain('2');
+    expect(choiceFor('All').textContent).toContain('2');
   });
 });

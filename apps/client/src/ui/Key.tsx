@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, PointerEvent, MouseEvent } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type PointerEvent, type MouseEvent } from 'react';
 import { swallowGhostClick } from './press.ts';
 
 export type Tone = 'light' | 'dark' | 'mint' | 'flag';
@@ -19,7 +19,7 @@ export type KeyProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> 
 };
 
 /** A soft rubber key lit from the upper left. Light, dark (main action), mint (on/selected) or flag (needs a look). */
-export function Key({ tone = 'light', onPress, act = 'down', label, down, className = '', disabled, children, ...rest }: KeyProps) {
+export const Key = forwardRef<HTMLButtonElement, KeyProps>(function Key({ tone = 'light', onPress, act = 'down', label, down, className = '', disabled, children, ...rest }, ref) {
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     rest.onPointerDown?.(e);
     if (act !== 'down' || !onPress || disabled || e.button !== 0) return;
@@ -33,6 +33,7 @@ export function Key({ tone = 'light', onPress, act = 'down', label, down, classN
   };
   return (
     <button
+      ref={ref}
       type="button"
       {...rest}
       className={`nw-key${tone === 'light' ? '' : ` nw-key--${tone}`} ${className}`.trim()}
@@ -46,4 +47,4 @@ export function Key({ tone = 'light', onPress, act = 'down', label, down, classN
       {children}
     </button>
   );
-}
+});
