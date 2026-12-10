@@ -33,6 +33,10 @@ including one spoken round of changes, and the owner can tell every order's stag
 **3a-3 (next plan):** auto-drafted briefs and hidden build plans (Plan 3 design §4, first half), and the Clickable
 preview add-on (§4, second half). Until then the owner writes briefs and build plans by hand, as in the trial.
 
+**Later (recorded in `docs/handoff.md`):** the advisor's "learning from rounds" report: patterns across rounds
+(changes asked for often, things praised or criticized) turned into skill suggestions or template upgrades, likely
+with Skill Scout (3c) or Nine. Client terms should mention that notes help improve our service (terms brainstorm).
+
 **Not in either (later, to talk through):** the subscription offer, review requests and the portfolio page (see
 `docs/handoff.md` and `docs/backlog/portfolio.md`). 3a-2 only reserves a place for them in the handover email.
 
@@ -44,7 +48,10 @@ Non-goals: auto-drafted briefs and the Clickable preview (3a-3); invoices; serve
 showing reviews; the portfolio; partial refunds other than "refund the brief fee too".
 
 Anti-goals (on top of the Plan 3 design's):
-- A preview, a round's update or the handover reaching the client before the owner has checked it.
+- A preview or a round's update reaching the client before the owner has checked it. (The handover may go out by
+  itself after 6 hours without the owner's tap, by the owner's own rule, with a reminder an hour before: §8.)
+- **Bundled notes:** one note carrying many changes to get around the 25-change limit. The limit counts changes, not
+  boxes, and the client sees the split before sending.
 - **Talk-through notes that invent.** The tidy step arranges and shortens the client's words; it never adds a change
   they didn't ask for. Anything unclear is shown to the client as a question, not guessed.
 - A client sending a round without seeing exactly what we will read.
@@ -66,6 +73,11 @@ Anti-goals (on top of the Plan 3 design's):
 | On the line counts | **Tappable:** each opens Orders filtered to that stage. |
 | Idle sign-out | **5 minutes** by default, adjustable in Settings; taps, scrolling and typing count as activity. |
 | Subscription offer, review request, portfolio | **Talk through later**; 3a-2 reserves a spot in the handover email only. |
+| Handover check (owner review, 2026-12-10) | **Yes, the owner checks it,** but it **sends itself after 6 hours** without a tap, with a reminder **1 hour before**. |
+| Bundled notes (owner review) | **The limit counts changes.** A note with several changes is flagged before sending and split, one change each, and the client is told. |
+| Out-of-scope warning (owner review) | **Flag it for the client before they send,** with a tap for the reason; they can edit or delete it like any line. |
+| Audio (owner review) | **Don't keep audio;** keep the raw words. (Already so: the phone turns speech into words and no audio is ever recorded or sent.) |
+| Learning from rounds (owner review) | **Yes, later:** the advisor looks across rounds for changes asked for often and things praised or criticized, and suggests skills or upgrades. 3a-2 stores the tags it needs (§3). |
 
 The approved mockup: https://claude.ai/artifact/DRqyoWHiKS3kGAJ8Fk6pkF (owner-only link).
 
@@ -128,13 +140,33 @@ small tab at the edge of the app, only when the app holds a notes key.
    the brief's title for context, nothing about the client.
 3. The client sees the list exactly as we will receive it. They can edit any line, delete it, add one, or talk again
    to add more (new words are merged into the list, keeping their edits).
-4. **Each line is one note** toward the 25. Questions they leave in are sent as notes marked "question".
+4. **Each line is one change** and counts as one toward the 25. Questions they leave in are sent marked "question".
 5. Send works as for typed notes: one send is one round. The round keeps the **raw words** alongside the list, for
    the owner only (the Floor shows them under the round, collapsed). The robot gets only the accepted lines.
 6. If the tidy call fails (offline, limit, error), the client gets their raw words as one editable note and a "Try
    again" button. Nothing is lost.
 
-**Limits on tidy:** 10 tidies per notes key per day and 20 minutes of words per tidy, so a key found in the wild can't
+**Check my notes, before every send (typed or talked):** the panel's Send first runs one check (one call to the small
+model through `client-notes`, action `check`) over the whole round:
+- **Bundled notes are split.** A typed note holding several changes ("make it blue, add a dark mode, and a settings
+  page") comes back as separate lines, one change each, with a note: "This had 3 changes, so it counts as 3." The
+  client can edit, merge back what is really one change, or delete lines. The 25 limit counts these lines.
+- **Possible out-of-scope changes are flagged** (the Plan 3 scope check, moved to before sending): a line that looks
+  like a redesign or a new feature against the brief gets an amber "May be outside a revision" mark. Tapping it shows
+  the reason in a sentence ("The brief has one screen; this adds a new settings screen."). The client can reword it,
+  delete it, or keep it; a kept flagged line goes to the owner to rule on, as the Plan 3 design says, and the client
+  already knows it may be struck.
+- **The count shown is the count that counts.** On Send, `client-notes` checks again only lines changed since the
+  check, and its count is final; if it is over 25, nothing is sent and the panel says how many to trim.
+- **Tags for learning (stored, not shown):** each line gets a short kind (colour/style, layout, wording, new feature,
+  bug, praise, complaint) for the later "learning from rounds" work. No client details are in a tag.
+- If the check fails, Send says so and offers to try again; it never sends unchecked.
+
+**Audio:** no audio is ever recorded, stored or sent. The phone's speech recognition turns speech into words, and only
+the words go anywhere. The raw words are kept with the round for the owner (small text), and are deleted with the
+order's other client data.
+
+**Limits on tidy and check:** 10 tidies and 10 checks per notes key per day and 20 minutes of words per tidy, so a key found in the wild can't
 run up our Claude bill. The panel shows "That's a lot for one go: send this part first" past the length limit.
 
 **Tutorial cards:** three short cards: *Talk it through* (tap the mic and say everything you want changed; the line
@@ -212,11 +244,13 @@ asking permission to show the app in our portfolio. 3a-2 ships it empty; the own
 
 ### 8. Settled after the builder check (Claude's calls, owner to check)
 
-- **The handover is checked before it goes out.** Close job, approve early and the plan's end (hourly job) all start
-  the handover build, but it ends in a check, not at Complete: the order shows **Handover ready** (Needs you), the
-  owner opens the final app and the zip's contents list, then taps **Send to client**, which moves the stage to
-  `complete` and sends the email. A failed handover build returns to `delivered` with the usual alert. The plan's end
-  never emails the client unattended.
+- **The handover is checked before it goes out, or sends itself after 6 hours** (owner ruling, 2026-12-10). Close
+  job, approve early and the plan's end (hourly job) all start the handover build, which ends at **Handover ready**
+  (Needs you), not at Complete. The owner opens the final app and the zip's contents list and taps **Send to client**,
+  which moves the stage to `complete` and sends the email. If the owner hasn't tapped it **6 hours** after Handover
+  ready (a setting, `handover_auto_hours`, default 6), the hourly job sends it as if tapped and alerts the owner. A
+  Pushover reminder goes **1 hour before** the auto-send: "Handover sends in 1 h: #1007 Sam." A failed handover build
+  returns to `delivered` with the usual alert and never auto-sends.
 - **Connecting the app to the notes panel: a pairing code, one key per device.** The `#fragment` is lost when the app
   is installed (the manifest's `start_url`), and an iPhone Home Screen app doesn't share Safari's storage. So the
   app's notes tab, when it has no key, shows **Connect** and asks for a 6-character code. The client's order page has
@@ -276,5 +310,7 @@ asking permission to show the app in our portfolio. 3a-2 ships it empty; the own
 - Idle sign-out choices of 1, 5, 10, 15 or 30 minutes.
 - The brief card's preview line taken from the owner's brief.
 - An empty, optional block in the handover email for the subscription offer, review request and portfolio ask.
+- The amber "May be outside a revision" mark and the "counts as 3" wording in Check my notes.
+- The kinds used to tag lines for learning.
 - Everything in §8: the handover check, pairing codes, iPhone speech, the network rule, round badges, clean-up jobs,
   round limits and contact details in notes.
