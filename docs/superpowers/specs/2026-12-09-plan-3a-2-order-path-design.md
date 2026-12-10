@@ -222,6 +222,15 @@ zip of `apps/<slug>/` at each version, and 30 days of hosting with a reminder at
 - **The brief card's preview line** on the client's page comes from the owner's brief (its first paragraph) once a
   brief exists, not from the client's own summary (Claude's suggestion; owner to confirm in review).
 
+### 5a. Talk-through in our own Dev tools notes (owner request, 2026-12-10)
+
+The same talk-through as the client's panel, in the Dev tools notes tab of `/dev/` and the Floor (they share one notes
+component, `apps/client/src/devtools/NotesTab.tsx`). Tap the mic, talk, get an itemized list, edit it, then send it as
+the note (or one note per line, the owner's pick at send). The tidy step runs through a new owner-only function,
+`owner-tidy`, with the same tidy prompt as `client-notes` and no daily limit beyond a rate limit. The Floor sends the
+owner's session; `/dev/` is on the same site, so it uses the Floor's session when the owner is signed in on that phone,
+and otherwise adds the raw words as the note with "Sign in to the Floor to get an itemized list." No audio is kept.
+
 ### 6. The handover email: a reserved spot (new)
 
 The handover email gets the download link and the hosting date as [§6], plus one **optional block** read from

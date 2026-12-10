@@ -20,7 +20,7 @@ Playwright (`apps/floor`, `apps/client`); GitHub Actions, Cloudflare Pages (wran
 **Spec:** `docs/superpowers/specs/2026-12-09-plan-3a-2-order-path-design.md` (approved 2026-12-10), which builds on
 `docs/superpowers/specs/2026-12-09-plan-3-build-and-delivery-design.md` ("Plan 3 design"). Read both.
 
-**Repos:** `AMXTH/ninthwindow` (this repo, public): Tasks 1–7, 12–16, 19–21. `AMXTH/ninthwindow-studio` (private,
+**Repos:** `AMXTH/ninthwindow` (this repo, public): Tasks 1–7, 12–18a, 19–21. `AMXTH/ninthwindow-studio` (private,
 clone at `/home/user/ninthwindow-studio`): Tasks 8–11. Each repo's work goes on branch `claude/plan-3a-2` and one PR
 per repo. The studio PR merges first.
 
@@ -439,6 +439,20 @@ Router test: `parseRoute('#orders-testing')`, `parseRoute('#orders-nope')`, `hre
 - [ ] **Step 1: Failing tests** for each stage's headline and cards; Connect shows a 6-character code; finish asks first.
 - [ ] **Step 2–4:** FAIL, implement, PASS; screenshots at 360 × 640 and 640 × 360.
 - [ ] **Step 5: Commit** `feat(client): install, connect, rounds and handover on the order page`
+
+### Task 18a: Talk-through in the Dev tools notes (`/dev/` and the Floor)
+
+**Files:**
+- Create: `supabase/functions/owner-tidy/index.ts` (+ test), `apps/client/src/devtools/talk.ts` (+ `talk.test.ts`)
+- Modify: `apps/client/src/devtools/NotesTab.tsx` (+ its tests), `supabase/config.toml` (function entry)
+
+**Interfaces:**
+- Consumes: `tidyWords` (`_shared/notesAi.ts`, Task 13); `requireOwner` (`_shared/owner.ts`).
+- Produces: `POST /owner-tidy { words, current? }` (owner session, CORS for `https://ninthwindow.app` as the other owner functions; rate limit 30/hour) → `{ items: Item[] }`. `talk.ts`: `createRecognizer` with the same behaviour as the panel's (Task 9: restart after pauses, `denied` on permission errors, words saved to `localStorage` key `nw-dev-words` as they come). The owner's session token is read from the Floor's Supabase storage key `nw-floor-auth` (same origin), so `/dev/` works when the owner is signed in to the Floor on that phone.
+
+- [ ] **Step 1: Failing tests:** no `SpeechRecognition` → no mic; a talk with a session calls `owner-tidy` and shows the editable list; without a session the raw words become the note text and the hint "Sign in to the Floor to get an itemized list." shows; Send offers "One note" / "One note per line"; `owner-tidy` refuses a non-owner (401) and returns items for the owner.
+- [ ] **Step 2–4:** FAIL, implement, PASS (client and Floor e2e: the notes tab still opens and sends as before).
+- [ ] **Step 5: Commit** `feat(devtools): talk-through notes in /dev/ and the Floor`
 
 ## Part F: wiring and proof
 
