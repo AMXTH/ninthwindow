@@ -107,8 +107,32 @@ describe('RoundsPanel', () => {
     await flush();
     expect(bodies()).toEqual([{ orderId: 'o1', action: 'close' }]);
     fetchMock.mockReset().mockResolvedValue({ revoked: 1 });
-    await press(/Disconnect/);
+    await press(/Disconnect the client/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const sheet = document.querySelector('[role="dialog"]')!;
+    expect(sheet.textContent).toContain('Disconnect 1 phone?');
+    act(() => ([...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Disconnect')!).click());
+    await flush();
     expect(bodies()).toEqual([{ orderId: 'o1', action: 'revoke_keys' }]);
     expect(host.textContent).toContain('Disconnected 1 phone.');
+  });
+
+  it('a touch-start alone (pointerdown) on Deliver the changes, Build the changes or Disconnect makes no call', async () => {
+    const down = (el: HTMLElement) => act(() => { el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+    await render(orderView({}, { rounds: [round(2, 'testing', { notes: [plain] })], keysActive: 2, previewUrl: 'https://p.test' }));
+    down(button('Deliver the changes')!);
+    down(button(/Disconnect the client/)!);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await render(orderView({}, { rounds: [round(2, 'queued', { notes: [plain] })], keysActive: 0 }));
+    down(button('Build the changes')!);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('Stop is offered while the handover is building', async () => {
+    await render(orderView({}, { rounds: [], closingAt: '2026-12-10T10:00:00Z', build: { kind: 'handover', status: 'running', startedAt: '2026-12-10T10:01:00Z', startedBy: 'owner', summary: null } as never }));
+    expect(button('Stop')).toBeDefined();
+    await press('Stop');
+    expect(bodies()).toEqual([{ orderId: 'o1', action: 'stop' }]);
   });
 });

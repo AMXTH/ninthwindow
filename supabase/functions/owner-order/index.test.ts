@@ -212,14 +212,30 @@ Deno.test('owner-order: handover is null until ready; then readyAt, the auto-sen
     stage: 'delivered', payment_state: 'captured', build_plan: 'p', app_slug: 'nw-abcdefghij', delivered_at: '2026-12-01T10:00:00.000Z', rounds_max: 3,
   });
   assertEquals((await (await call(s, { orderId: o.id })).json()).handover, null);
+  // the zip's contents: the first build (ok, id 1) and delivered round 1 (its last ok round build, id 3; id 2 was a failed try)
+  const build = (id: number, kind: 'build' | 'round', status: 'ok' | 'failed', round_ids: number[]) => ({
+    id, order_id: o.id, kind, from_stage: 'delivered', started_by: 'owner' as const, status, run_id: null, note: null, preview_url: null,
+    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null,
+  });
+  s.db.builds.push(build(1, 'build', 'ok', []), build(2, 'round', 'failed', [7]), build(3, 'round', 'ok', [7]));
+  s.db.rounds.push(
+    { id: 7, order_id: o.id, number: 1, status: 'delivered', sent_at: 'x', due_at: null, delivered_at: '2026-12-03T10:00:00.000Z', counted: true, raw_words: null },
+    { id: 8, order_id: o.id, number: 2, status: 'delivered', sent_at: 'x', due_at: null, delivered_at: '2026-12-04T10:00:00.000Z', counted: true, raw_words: null },
+  );
+  s.db.builds.push(build(4, 'round', 'ok', [8]));
   await s.db.closeJob(o.id, 'owner');
   await s.db.startBuild(o.id, 'handover', 'owner', null);
-  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://handover.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  await s.db.finishBuild(5, { ok: true, previewUrl: 'https://handover.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
   s.db.settings.handover_auto_hours = 8;
   let body = await (await call(s, { orderId: o.id })).json();
   assertEquals(body.handover, {
-    readyAt: '2026-12-06T10:00:00.000Z', autoSendAt: '2026-12-06T18:00:00.000Z', sentAt: null, zipPath: 'nw-abcdefghij/handover-b1.zip',
+    readyAt: '2026-12-06T10:00:00.000Z', autoSendAt: '2026-12-06T18:00:00.000Z', sentAt: null, zipPath: 'nw-abcdefghij/handover-b5.zip',
     finalUrl: 'https://handover.nw-abcdefghij.pages.dev',
+    versions: [
+      { tag: 'nw-abcdefghij-b1', kind: 'first', round: null, deliveredAt: '2026-12-01T10:00:00.000Z' },
+      { tag: 'nw-abcdefghij-b3', kind: 'round', round: 1, deliveredAt: '2026-12-03T10:00:00.000Z' },
+      { tag: 'nw-abcdefghij-b4', kind: 'round', round: 2, deliveredAt: '2026-12-04T10:00:00.000Z' },
+    ],
   });
   assertEquals(body.closingAt, '2026-12-06T10:00:00.000Z');
   o.handover_sent_at = '2026-12-06T12:00:00.000Z';

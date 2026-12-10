@@ -36,6 +36,19 @@ describe('HandoverPanel', () => {
     expect(host.textContent).toContain('handover-b4.zip');
   });
 
+  it('lists the versions in the zip, oldest first, with ET stamps', () => {
+    const versions = [
+      { tag: 'nw-abcdefghij-b1', kind: 'first' as const, round: null, deliveredAt: '2030-12-01T15:00:00Z' },
+      { tag: 'nw-abcdefghij-b3', kind: 'round' as const, round: 1, deliveredAt: '2030-12-03T15:00:00Z' },
+    ];
+    act(() => root.render(<HandoverPanel order={orderView({}, { handover: { ...handover, versions } })} onChanged={changed} />));
+    const items = [...host.querySelectorAll('[data-testid="zip-versions"] li')].map((li) => li.textContent);
+    expect(host.textContent).toContain('Versions in the file:');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatch(/^First build · delivered .*ET/);
+    expect(items[1]).toMatch(/^Round 1 · delivered .*ET/);
+  });
+
   it('Send to client calls send_handover; a refusal is said in words', async () => {
     act(() => root.render(<HandoverPanel order={orderView({}, { handover })} onChanged={changed} />));
     const send = () => [...host.querySelectorAll('button')].find((b) => b.textContent === 'Send to client')!;
@@ -46,7 +59,7 @@ describe('HandoverPanel', () => {
     fetchMock.mockRejectedValue(new OwnerError(409, 'wrong_stage'));
     act(() => send().click());
     await flush();
-    expect(host.querySelector('[role="alert"]')!.textContent).toBe("This order can't be built now.");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("This handover was already sent, or isn't ready.");
   });
 
   it('once sent it says so and offers no key', async () => {

@@ -18,7 +18,7 @@ const USER = {
 };
 const session = () => ({
   access_token: ACCESS_TOKEN, refresh_token: 'e2e-refresh', token_type: 'bearer', expires_in: 3600,
-  expires_at: Math.floor(Date.now() / 1000) + 3600, user: USER,
+  expires_at: 4_000_000_000, user: USER, // far ahead: a test may fix the page clock (page.clock.install) years from now
 });
 
 /** A call the app made to a mocked owner function or to Supabase Auth. */

@@ -205,7 +205,8 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
  *                              handover (null until Handover ready): readyAt, autoSendAt (ready + handover_auto_hours,
- *                              null once sent), sentAt, zipPath and finalUrl (the checked handover build's address).
+ *                              null once sent), sentAt, zipPath and finalUrl (the checked handover build's address), versions (the zip's contents, oldest first:
+ *                              { tag, kind: first|round, round: number|null, deliveredAt }).
  *   { orderId, action: 'cancel_refund', confirm, feeToo }   Cancel and refund (approved, or testing before the first
  *                              delivery): confirm is the order number (else 400 confirm); feeToo (boolean) refunds the
  *                              brief fee too. 200 { stage, paymentState, refundedCents, feeToo, cleanup }; 409 busy,
@@ -280,6 +281,22 @@ export function makeHandler(deps: Deps) {
       }))),
     })));
     const handoverBuild = builds.filter((x) => x.kind === 'handover' && x.status === 'ok').at(-1);
+    // What the zip holds, oldest first: the first build's version and each delivered round's last ok round build (as studio-order's handover answer picks them)
+    const versions = () => {
+      const cut = builds.filter((x) => x.kind === 'handover' && x.status === 'ok').at(-1)?.id ?? Infinity;
+      const ok = builds.filter((x) => x.status === 'ok' && x.id < cut).sort((a, b) => a.id - b.id);
+      const out: { tag: string; kind: 'first' | 'round'; round: number | null; deliveredAt: string | null }[] = [];
+      const seen = new Set<number>();
+      const first = ok.filter((x) => x.kind === 'build').at(-1);
+      if (first && o.app_slug) { seen.add(first.id); out.push({ tag: `${o.app_slug}-b${first.id}`, kind: 'first', round: null, deliveredAt: o.delivered_at ?? null }); }
+      for (const r of roundRows.filter((x) => x.status === 'delivered').sort((a, b) => a.number - b.number)) {
+        const b = ok.filter((x) => x.kind === 'round' && x.round_ids.map(Number).includes(r.id)).at(-1);
+        if (!b || seen.has(b.id) || !o.app_slug) continue;
+        seen.add(b.id);
+        out.push({ tag: `${o.app_slug}-b${b.id}`, kind: 'round', round: r.number, deliveredAt: r.delivered_at });
+      }
+      return out;
+    };
     const handover = o.handover_ready_at
       ? {
         readyAt: o.handover_ready_at,
@@ -287,6 +304,7 @@ export function makeHandler(deps: Deps) {
         sentAt: o.handover_sent_at ?? null,
         zipPath: o.handover_zip_path ?? null,
         finalUrl: handoverBuild?.preview_url ?? null,
+        versions: versions(),
       }
       : null;
     const briefs = await Promise.all(briefRows.map(async (r) => ({

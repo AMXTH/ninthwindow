@@ -3,8 +3,11 @@ import { mockAuth, mockFunctions } from './mock.ts';
 
 const ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const ID2 = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
-const inH = (h: number) => new Date(Date.now() + h * 3_600_000 - 60_000).toISOString();
-const agoH = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+// The page's clock is fixed (1 pm ET), so no time-of-day or ET-midnight edge can make a test flaky.
+const NOW = new Date('2030-12-10T18:00:00Z');
+const inH = (h: number) => new Date(NOW.getTime() + h * 3_600_000 - 60_000).toISOString();
+const agoH = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
+test.beforeEach(async ({ page }) => { await page.clock.install({ time: NOW }); });
 
 const note = (id: number, text: string, over: Record<string, unknown> = {}) => ({
   id, text, kind: 'change', tag: 'style', flagged: false, reason: null, ruling: null, rulingReason: null, photoUrl: null, ...over,
@@ -67,6 +70,9 @@ test('a delivered order: rounds, the flagged line, Strike with a reason, Build, 
   expect(fns.filter((c) => c.path === 'owner-build').map((c) => c.body)).toContainEqual({ orderId: ID, action: 'rule', noteId: 3, ruling: 'struck', reason: 'No shop' });
 
   await page.getByRole('button', { name: "Disconnect the client's app (2 paired)" }).click();
+  await expect(page.getByRole('dialog')).toContainText('Disconnect 2 phones?');
+  expect(fns.filter((c) => c.path === 'owner-build').map((c) => c.body)).not.toContainEqual({ orderId: ID, action: 'revoke_keys' });
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
   expect(fns.filter((c) => c.path === 'owner-build').map((c) => c.body)).toContainEqual({ orderId: ID, action: 'revoke_keys' });
 
   await page.getByRole('button', { name: 'Close job', exact: true }).click();
@@ -91,13 +97,15 @@ test('a round to check shows Deliver the changes; an unruled round is refused in
 
 test('the handover: Open final app, the zip, "Sends by itself at ..." in ET, and Send to client', async ({ page }) => {
   await mockAuth(page);
-  const sendAt = new Date(Date.now() + 60_000);
-  const handover = { readyAt: agoH(5), autoSendAt: sendAt.toISOString(), sentAt: null, zipPath: 'nw-abcdefghij/handover-b4.zip', finalUrl: 'https://final.test/app' };
+  const sendAt = new Date(NOW.getTime() + 2 * 3_600_000); // 3:00 pm ET, the same ET day as NOW
+  const handover = { readyAt: agoH(5), autoSendAt: sendAt.toISOString(), sentAt: null, zipPath: 'nw-abcdefghij/handover-b4.zip', finalUrl: 'https://final.test/app',
+    versions: [{ tag: 'nw-abcdefghij-b1', kind: 'first', round: null, deliveredAt: agoH(100) }, { tag: 'nw-abcdefghij-b3', kind: 'round', round: 1, deliveredAt: agoH(80) }] };
   const fns = await mockFunctions(page, { 'owner-order': () => ({ json: view({}, { closingAt: agoH(6), handover }) }), 'owner-build': () => ({ json: { stage: 'delivered', buildId: 5 } }) });
   await open(page, `#order-${ID}`, '#12 · Maria');
   await expect(page.getByRole('heading', { name: 'Handover' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open final app' })).toHaveAttribute('href', 'https://final.test/app');
   await expect(page.getByText('handover-b4.zip')).toBeVisible();
+  await expect(page.getByTestId('zip-versions').getByRole('listitem')).toHaveText([/^First build · delivered /, /^Round 1 · delivered /]);
   // the time the phone's own zone would give (Pacific, say) is not what is shown: ET always
   const et = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true }).format(sendAt).toLowerCase();
   await expect(page.getByTestId('auto-send')).toHaveText(`Sends by itself at ${et} ET`);

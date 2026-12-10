@@ -143,7 +143,10 @@ export type OwnerOrder = {
   keysActive?: number;
   test?: boolean;
   /** Null until the handover is ready (Close job, then the robot's build and check). */
-  handover?: { readyAt: string; autoSendAt: string | null; sentAt: string | null; zipPath: string | null; finalUrl: string | null } | null;
+  handover?: { readyAt: string; autoSendAt: string | null; sentAt: string | null; zipPath: string | null; finalUrl: string | null;
+    /** What the zip holds, oldest first: the first build and each delivered round's version. */
+    versions?: { tag: string; kind: 'first' | 'round'; round: number | null; deliveredAt: string | null }[];
+  } | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
 };

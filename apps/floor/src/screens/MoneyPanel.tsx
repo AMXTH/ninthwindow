@@ -24,7 +24,7 @@ type Which = 'refund' | 'delete';
  * taken): its sheet asks for the order number typed in and offers "Refund the brief fee too" when the fee had its own
  * payment. Delete test order: test orders only, also behind the typed number.
  */
-export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void }) {
+export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const o = order.order;
   const [open, setOpen] = useState<Which | null>(null);
   const [typed, setTyped] = useState('');
@@ -52,7 +52,7 @@ export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         });
         setDone(`Cancelled and refunded ${dollars(r.refundedCents)}. The client has been emailed.`);
         close();
-        onChanged();
+        await onChanged();
       } else {
         await ownerFetch('owner-order', { body: JSON.stringify({ orderId: o.id, action: 'delete_test', confirm: o.number }) });
         close();
@@ -61,7 +61,7 @@ export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
     } catch (e) {
       setError(e instanceof OwnerError && MONEY_ERROR[e.code] ? MONEY_ERROR[e.code]! : failWords(e));
       // a failed refund leaves the order refunding (and a refund_needed alert): show what is true now
-      if (e instanceof OwnerError && (e.status === 409 || e.code === 'refund_failed')) onChanged();
+      if (e instanceof OwnerError && (e.status === 409 || e.code === 'refund_failed')) await onChanged();
     } finally {
       setBusy(false);
     }

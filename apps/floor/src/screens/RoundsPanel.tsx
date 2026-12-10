@@ -91,10 +91,11 @@ function RoundCard({ round, busy, rule }: {
  * reason or Let through on flagged lines, the raw words collapsed), the keys that move them on (Build the changes, Stop,
  * Deliver the changes), Close job and Disconnect the client's app. Once the handover is ready, HandoverPanel takes over.
  */
-export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void }) {
+export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const o = order.order;
   const { busy, error, call } = useBuildCall(o.id, onChanged);
   const [closing, setClosing] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const rounds = order.rounds ?? [];
   const queued = rounds.filter((r) => r.status === 'queued');
@@ -107,6 +108,10 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
 
   const rule = (noteId: number, ruling: 'struck' | 'let_through', reason?: string) =>
     void call({ action: 'rule', noteId, ruling, ...(reason ? { reason } : {}) });
+  const disconnect = () => {
+    setDisconnecting(false);
+    void call<{ revoked: number }>({ action: 'revoke_keys' }, (r) => setNote(`Disconnected ${r.revoked} ${r.revoked === 1 ? 'phone' : 'phones'}.`));
+  };
   const closeJob = () => {
     setClosing(false);
     void call<{ handover: string }>({ action: 'close' }, (r) => setNote(
@@ -122,13 +127,13 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
 
       <div className="fl-keys">
         {queued.length > 0 && !building && !testing && (
-          <Key tone="dark" disabled={busy} onPress={() => void call({ action: 'start' })}>Build the changes</Key>
+          <Key act="click" tone="dark" disabled={busy} onPress={() => void call({ action: 'start' })}>Build the changes</Key>
         )}
-        {building && <Key disabled={busy} onPress={() => void call({ action: 'stop' })}>Stop</Key>}
+        {(building || handoverRunning) && <Key disabled={busy} onPress={() => void call({ action: 'stop' })}>Stop</Key>}
         {testing && order.previewUrl && (
           <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>
         )}
-        {testing && <Key tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
+        {testing && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
       </div>
 
       {handoverBuilding && (
@@ -143,13 +148,20 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
         <Key disabled={busy} onPress={() => setClosing(true)}>Close job</Key>
       )}
       {keys > 0 && (
-        <Key disabled={busy} onPress={() => void call<{ revoked: number }>({ action: 'revoke_keys' }, (r) => setNote(`Disconnected ${r.revoked} ${r.revoked === 1 ? 'phone' : 'phones'}.`))}>
+        <Key act="click" disabled={busy} onPress={() => setDisconnecting(true)}>
           Disconnect the client's app ({keys} paired)
         </Key>
       )}
       {note && <p className="fl-ok" role="status">{note}</p>}
       {error && <p className="nw-error" role="alert">{error}</p>}
 
+      {disconnecting && (
+        <Sheet title={keys > 0 ? `Disconnect ${keys} ${keys === 1 ? 'phone' : 'phones'}?` : "Disconnect the client's app?"} onClose={() => setDisconnecting(false)}
+          description="The client can't send notes from those phones until they pair again.">
+          <Key act="click" tone="dark" onPress={disconnect}>Disconnect</Key>
+          <Key act="click" onPress={() => setDisconnecting(false)}>Not yet</Key>
+        </Sheet>
+      )}
       {closing && (
         <Sheet title="Close this job?" onClose={() => setClosing(false)}
           description="The client can't send more rounds. The app is packed up, checked by you, then sent to them. Open rounds are delivered first.">

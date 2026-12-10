@@ -45,6 +45,15 @@ describe('BuildPanel keys by stage', () => {
     expect(keys()).not.toContain('Build');
   });
 
+  it('a touch-start alone (pointerdown) on Deliver makes no call', async () => {
+    render('testing');
+    const down = (name: string) => act(() => { [...host.querySelectorAll('button')].find((b) => b.textContent === name)!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+    down('Deliver');
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it('Deliver posts deliver and reloads; a ready handover says to use Send to client', async () => {
     render('testing');
     act(() => ([...host.querySelectorAll('button')].find((b) => b.textContent === 'Deliver')!).click());

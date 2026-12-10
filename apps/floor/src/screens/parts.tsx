@@ -69,7 +69,8 @@ export function failWords(e: unknown): string | null {
 }
 
 type State<T> = { data: T | null; error: string | null; errorCode: string | null; loading: boolean };
-type Load<T> = State<T> & { reload: () => void };
+/** `reload()` answers when the new answer (or its failure) has landed, so a caller can hold `busy` until then. */
+type Load<T> = State<T> & { reload: () => Promise<void> };
 
 /**
  * Calls an owner function on mount (and when `key` changes) and on `reload()`. The last good answer stays on screen
@@ -78,6 +79,7 @@ type Load<T> = State<T> & { reload: () => void };
 export function useOwner<T>(path: string, body: unknown, key: string, init: RequestInit = {}): Load<T> {
   const [state, setState] = useState<State<T>>({ data: null, error: null, errorCode: null, loading: true });
   const [tick, setTick] = useState(0);
+  const waiters = useRef<(() => void)[]>([]);
   const bodyRef = useRef(body);
   bodyRef.current = body;
   const initRef = useRef(init);
@@ -85,14 +87,16 @@ export function useOwner<T>(path: string, body: unknown, key: string, init: Requ
   useEffect(() => {
     let live = true;
     setState((s) => ({ ...s, loading: true }));
+    const settle = () => { if (live) waiters.current.splice(0).forEach((w) => w()); };
     ownerFetch<T>(path, { ...initRef.current, ...(initRef.current.method === 'GET' ? {} : { body: JSON.stringify(bodyRef.current) }) })
       .then((data) => live && setState({ data, error: null, errorCode: null, loading: false }))
       .catch((e: unknown) => live && setState((s) => ({
         ...s, error: failWords(e), errorCode: e instanceof OwnerError ? e.code : null, loading: false,
-      })));
+      })))
+      .finally(settle);
     return () => { live = false; };
   }, [path, key, tick]);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => new Promise<void>((done) => { waiters.current.push(done); setTick((t) => t + 1); }), []);
   return { ...state, reload };
 }
 
@@ -101,7 +105,7 @@ export function useOwner<T>(path: string, body: unknown, key: string, init: Requ
  * words (BUILD_ERROR, else failWords) and reloads the order afterwards; `busy` is true meanwhile. When the order has
  * moved on under the owner (busy, wrong_stage, ...) the reload shows what is true now. Answers the reply, or null.
  */
-export function useBuildCall(orderId: string, onChanged: () => void) {
+export function useBuildCall(orderId: string, onChanged: () => void | Promise<void>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const call = async <T = unknown,>(body: Record<string, unknown>, after?: (r: T) => void): Promise<T | null> => {
@@ -111,11 +115,12 @@ export function useBuildCall(orderId: string, onChanged: () => void) {
     try {
       const r = await ownerFetch<T>('owner-build', { body: JSON.stringify({ orderId, ...body }) });
       after?.(r);
-      onChanged();
+      await onChanged(); // busy holds until the order has reloaded, so a second tap can't hit the old screen
       return r;
     } catch (e) {
-      setError(e instanceof OwnerError && BUILD_ERROR[e.code] ? BUILD_ERROR[e.code]! : failWords(e));
-      if (e instanceof OwnerError && e.status === 409) onChanged();
+      const sent = body.action === 'send_handover' && e instanceof OwnerError && e.code === 'wrong_stage';
+      setError(sent ? "This handover was already sent, or isn't ready." : e instanceof OwnerError && BUILD_ERROR[e.code] ? BUILD_ERROR[e.code]! : failWords(e));
+      if (e instanceof OwnerError && e.status === 409) await onChanged();
       return null;
     } finally {
       setBusy(false);
