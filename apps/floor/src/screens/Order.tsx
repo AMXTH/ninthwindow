@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { Belt } from '@nw/ui/Belt.tsx';
 import { Card } from '@nw/ui/Card.tsx';
@@ -85,7 +85,16 @@ export function Order({ id }: { id: string }) {
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const v = load.data;
+
+  /** After a brief goes out: reload, and return to the top with the heading focused, so the new stage is first seen. */
+  const briefSent = () => {
+    load.reload();
+    const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+    heading.current?.focus({ preventScroll: true });
+  };
 
   if (!v) {
     const notFound = load.errorCode === 'not_found';
@@ -148,7 +157,7 @@ export function Order({ id }: { id: string }) {
       <a href="#orders" className="fl-link fl-back">‹ Orders</a>
       <Belt stage={o.stage} />
       <header>
-        <h1 className="fl-title">#{o.number} · {o.firstName || 'Client'}</h1>
+        <h1 ref={heading} tabIndex={-1} className="fl-title">#{o.number} · {o.firstName || 'Client'}</h1>
         <p className="nw-sm fl-stageline">{plan} · <StagePill stage={o.stage} />{o.createdAt ? ` · ordered ${shortDate(o.createdAt)}` : ''}</p>
       </header>
       <Card className="fl-pay" data-testid="payment"><p>{paymentLine(o)}</p></Card>
@@ -193,7 +202,7 @@ export function Order({ id }: { id: string }) {
       </div>
       {note && <p className={note.error ? 'nw-error' : 'fl-ok'} role={note.error ? 'alert' : 'status'}>{note.text}</p>}
 
-      {(o.stage === 'submitted' || o.stage === 'brief') && <BriefComposer key={o.id} order={o} onSent={load.reload} />}
+      {(o.stage === 'submitted' || o.stage === 'brief') && <BriefComposer key={o.id} order={o} onSent={briefSent} onStale={load.reload} />}
       {BUILD_STAGES.includes(o.stage) && <BuildPanel key={`build-${o.id}`} order={v} onChanged={load.reload} />}
       {v.briefs.length > 0 && (
         <Card className="fl-sent">

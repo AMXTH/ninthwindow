@@ -1,6 +1,7 @@
 import { endpoint, json } from '../_shared/http.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
+import { parseMarkdown } from '../_shared/markdown.ts';
 import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
 
 /** The stored summary's cards, field by field (never answersHash or anything else stored beside them). */
@@ -32,6 +33,16 @@ function refLinks(answers: unknown): RefLink[] {
 const photoCount = (uploads: unknown) =>
   Array.isArray(uploads) ? uploads.filter((u) => isObj(u) && typeof u.path === 'string').length : 0;
 
+const GIST_MAX = 200;
+
+/** The first paragraph of a brief's Markdown as plain text, cut at 200 characters with "…"; null when there is none. */
+function gistOf(markdown: string | null | undefined): string | null {
+  const p = parseMarkdown(markdown ?? '').find((b) => b.t === 'p');
+  const text = p && p.t === 'p' ? p.inl.map((i) => i.text).join('').replace(/\s+/g, ' ').trim() : '';
+  if (!text) return null;
+  return text.length > GIST_MAX ? `${text.slice(0, GIST_MAX - 1).trimEnd()}…` : text;
+}
+
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
@@ -52,6 +63,7 @@ export function makeHandler(deps: Deps) {
       // what the client asked for, beside the summary: their links and how many photos they added
       refLinks: refLinks(o.answers),
       photos: photoCount(o.uploads),
+      briefGist: null as string | null, // the first paragraph of the owner's brief, filled in below
       briefChanges: o.brief_changes ?? 0,
       briefChangesMax: 3,
       // spec §13: the end of the window to confirm the card again, only while it is open and unused
@@ -73,6 +85,7 @@ export function makeHandler(deps: Deps) {
           return [];
         })).find((r) => r.version === version) : undefined;
         body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
+        body.briefGist = gistOf(row?.markdown);
       } else console.warn('brief_url_failed');
     }
     return json(body, 200, origin);

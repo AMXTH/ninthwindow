@@ -204,6 +204,8 @@ export type OrderView = {
   confirmable?: boolean;
   /** The current brief: its text (null for an uploaded PDF) and a 10-minute signed link to the PDF. */
   brief?: { markdown: string | null; pdfUrl: string };
+  /** The first paragraph of the owner's brief (at most 200 characters); null for a PDF-only brief or an older server. */
+  briefGist?: string | null;
   /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
   /** Brief changes used, of briefChangesMax. Missing on an older server. */

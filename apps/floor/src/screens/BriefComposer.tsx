@@ -36,9 +36,10 @@ const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
  * the client will see, or upload a PDF (at most 8 MB). The pasted draft is kept on this phone under
  * `nw-floor-brief-<orderId>` until it is sent, so a reload or a sign-in in between loses nothing.
  * The first send is "Send brief"; each later one uses one of the client's 3 changes. Past the third it asks first and
- * sends with force. A brief sent meanwhile from another device answers stale: the order is reloaded to check.
+ * sends with force. After a send `onSent` runs (the order screen reloads and returns to the top); a brief sent meanwhile
+ * from another device answers stale: `onStale` reloads the order to check, and the screen stays where it is.
  */
-export function BriefComposer({ order, onSent }: { order: OwnerOrder['order']; onSent: () => void }) {
+export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['order']; onSent: () => void; onStale: () => void }) {
   const [tab, setTab] = useState<'text' | 'pdf'>('text');
   const [text, setText] = useState(() => store.getItem(draftKey(order.id)) ?? '');
   const [pdf, setPdf] = useState<File | null>(null);
@@ -90,7 +91,7 @@ export function BriefComposer({ order, onSent }: { order: OwnerOrder['order']; o
       if (e instanceof OwnerError && e.code === 'stale') {
         setConfirming(false);
         setError(STALE);
-        onSent();
+        onStale();
       } else if (e instanceof OwnerError && e.code === 'limit') {
         setConfirming(true);
         setError(ERROR_WORDS.limit!);

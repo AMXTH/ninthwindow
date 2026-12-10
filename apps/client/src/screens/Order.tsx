@@ -416,7 +416,7 @@ export function Order({ token }: { token: string }) {
               <span className="nw-chip"><span aria-hidden="true">●</span> New</span>
             </div>
             {briefMd !== null ? <Markdown blocks={parseMarkdown(briefMd)} /> : (
-              view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>
+              (view.briefGist ?? view.summary[0]?.text) && <p className="nw-order__gist">{view.briefGist ?? view.summary[0]?.text}</p>
             )}
             {briefLink(briefMd !== null ? 'Download a copy' : 'Read your brief')}
             {(changesLeft > 0 ? (

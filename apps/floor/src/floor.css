@@ -2,6 +2,7 @@
    the bottom bar and the order and settings parts. Same tokens, same light; docs/spec/shots/floor.jpg is the look. */
 
 .fl-title { font-size: 32px; line-height: 1.05; overflow-wrap: anywhere; }
+.fl-title:focus { outline: none; }
 .fl-link { color: var(--ink-2); font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
 .fl-link:hover { text-decoration: underline; }
 .fl-back { align-self: flex-start; margin: -8px 0 -6px; color: var(--mute); }

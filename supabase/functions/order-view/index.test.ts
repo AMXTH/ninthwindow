@@ -4,7 +4,7 @@ import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orde
 import { makeHandler as view } from './index.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
-  'secondChanceUntil', 'closedBriefOnly'];
+  'secondChanceUntil', 'closedBriefOnly', 'briefGist'];
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -17,7 +17,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(body, {
     number: 1001, firstName: 'Ann', stage: 'brief', paymentState: 'held', plan: 'two_weeks', feeCents: 1500, holdCents: 8400,
     holdExpiresAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-06T10:00:00.000Z', summary: [{ key: 'purpose', title: 'P', text: 'T', flagged: false, note: '' }],
-    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3, secondChanceUntil: null, closedBriefOnly: false,
+    confirmable: true, refLinks: [], photos: 0, briefChanges: 0, briefChangesMax: 3, secondChanceUntil: null, closedBriefOnly: false, briefGist: null,
   });
 
   o.brief_path = `orders/${o.id}/brief.pdf`;
@@ -39,6 +39,25 @@ Deno.test('order-view: the current brief version, its markdown, pdfUrl and the c
   assertEquals(b.briefChanges, 1);
   assertEquals(b.briefChangesMax, 3);
   assertEquals(b.brief, { markdown: '# Two\n\nHello **there**', pdfUrl: `https://signed.test/briefs/${o.id}/v2-x.pdf?expiresIn=600` });
+});
+
+Deno.test('order-view: briefGist is the first paragraph of the latest brief, plain and at most 200 characters; null for a PDF', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db);
+  const send = (expectedVersion: number, markdown: string | null, v: number) =>
+    s.db.sendBrief({ orderId: o.id, expectedVersion, markdown, pdfPath: `${o.id}/v${v}-x.pdf`, force: false });
+  const gist = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).briefGist;
+  assertEquals(await gist(), null, 'no brief yet');
+  await send(0, '# Water tracker\n\nOne screen to count **glasses**.\n\nSecond paragraph.', 1);
+  assertEquals(await gist(), 'One screen to count glasses.');
+  await send(1, '# Only a heading\n\n- a list', 2);
+  assertEquals(await gist(), null, 'no paragraph');
+  await send(2, `# T\n\n${'word '.repeat(60)}`, 3);
+  const long = await gist();
+  assertEquals(long.length, 200);
+  assert(long.endsWith('…'));
+  await send(3, null, 4);
+  assertEquals(await gist(), null, 'a PDF-only brief');
 });
 
 Deno.test('order-view: a failed signed URL omits briefUrl instead of failing', async () => {
