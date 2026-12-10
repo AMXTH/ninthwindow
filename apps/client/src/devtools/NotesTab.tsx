@@ -8,6 +8,8 @@ import type { ReviewItem } from './reviews.ts';
 import { METRICS, averages, ratingsStore, type MetricKey } from './ratings.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Key } from '../ui/Key.tsx';
+import { TalkBar } from './TalkBar.tsx';
+import { keptWords, saveWords, type TalkItem } from './talk.ts';
 
 /**
  * What the panel needs from the app it sits in (the client site's /dev/ build, mount.tsx; or the Floor). The panel
@@ -27,6 +29,8 @@ export type DevApp = {
   gadgets: readonly { id: string; name: string }[];
   /** The gadget for the screen on show. */
   gadget(): string;
+  /** Where the functions live (talk-through's `owner-tidy`). Left out, talking still works but gives raw words only. */
+  functionsUrl?: string;
 };
 
 const TAGS: { tag: NoteTag; icon: IconName; label: string }[] = [
@@ -122,7 +126,7 @@ export function NotesTab({ app }: { app: DevApp }) {
 
 function NotesPane({ app }: { app: DevApp }) {
   const here = app.here;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(keptWords); // words kept from a talk that never became a note
   const [tag, setTag] = useState<NoteTag>('idea');
   const [hi, setHi] = useState(false);
   const [msg, setMsg] = useState('');
@@ -138,9 +142,19 @@ function NotesPane({ app }: { app: DevApp }) {
     const files = picked.length ? await keepAll(id, picked) : undefined;
     add({ id, text: text.trim() || `${picked.length} attached`, tag, priority: hi || undefined, at: Date.now(), files, context: { route: here(), ...probe, ua: navigator.userAgent, viewport: `${innerWidth}x${innerHeight}` } });
     setText('');
+    saveWords('');
     setHi(false);
     setPicked([]);
     setMsg('Saved');
+  };
+  /** The talked-through list, as one note or one note per line (a question line is tagged Question). */
+  const saveTalk = (lines: TalkItem[], mode: 'one' | 'each') => {
+    const at = Date.now();
+    const context = { route: here(), ...probe, ua: navigator.userAgent, viewport: `${innerWidth}x${innerHeight}` };
+    const make = (i: number, t: string, tg: NoteTag): Note => ({ id: `n${at}${i}`, text: t, tag: tg, priority: hi || undefined, at: at + i, context });
+    if (mode === 'one') add(make(0, lines.map((l) => l.text).join('\n'), tag));
+    else lines.forEach((l, i) => add(make(i, l.text, l.kind === 'question' ? 'question' : tag)));
+    setMsg(mode === 'one' ? 'Saved' : `Saved ${lines.length}`);
   };
   const files: FileSource = {
     blob: keptFile,
@@ -165,6 +179,7 @@ function NotesPane({ app }: { app: DevApp }) {
         <Pad label="High priority" tone={hi ? 'red' : 'black'} onPress={() => setHi((v) => !v)}><Icon name="flag" /></Pad>
       </div>
       <textarea id="dev-note-text" aria-label="Note" value={text} onChange={(e) => setText(e.target.value)} placeholder="What did you notice?" />
+      <TalkBar functionsUrl={app.functionsUrl ?? ''} onRaw={(w) => setText((t) => [t.trim(), w].filter(Boolean).join('\n'))} onNotes={saveTalk} setMsg={setMsg} />
       <FileList files={picked.map((f, i) => ({ id: String(i), name: f.name, size: f.size }))} onRemove={(i) => setPicked((p) => p.filter((_, j) => String(j) !== i))} />
       <div className="nt-row">
         <Pad label="Save note" tone="red" onPress={() => void save()}><Icon name="check" /></Pad>

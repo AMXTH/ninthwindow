@@ -4,13 +4,14 @@ import type { ReviewItem } from '@nw/devtools/reviews.ts';
 import { useFloorProbe } from './probe.ts';
 import reviews from './reviews.json';
 import { hrefOf, parseRoute } from '../router.ts';
-import { useSession } from '../auth.ts';
+import { config, useSession } from '../auth.ts';
 
 /** The Floor, as the client's Dev tools panel sees it: its own routes, probe, review list and Rate gadgets. */
 const floorApp: DevApp = {
   namespace: 'floor',
   here: () => hrefOf(parseRoute(location.hash)),
   useCtx: () => useFloorProbe((s) => s.ctx),
+  functionsUrl: config.functionsUrl,
   reviews: reviews as ReviewItem[],
   gadgets: [
     { id: 'signin', name: 'Sign-in' },
