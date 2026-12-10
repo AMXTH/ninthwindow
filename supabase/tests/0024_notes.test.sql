@@ -1,6 +1,6 @@
 -- 0024: notes keys, pairing codes, notes, round submission and rulings, rounds left
 begin;
-select plan(103);
+select plan(108);
 
 -- s: delivered Starter; t: delivered 30 days (3 a day); c: delivered, closing; e: delivered 2 weeks, plan ended;
 -- b: brief; p: delivered 2 weeks (pairing); r: delivered 2 weeks (limits, rulings); q: delivered Starter, plan end
@@ -60,6 +60,11 @@ select is(mint_pair_code('00000000-0000-0000-0000-0000000024a6', 'pc-2'), 'ok', 
 update pair_codes set expires_at = expires_at - interval '10 minutes' where code_hash = 'pc-2';
 select is((select (outcome, order_id)::text from redeem_pair_code('pc-2', 'kh-2x')), '(expired,)', 'a code 10 minutes old: expired');
 select ok(not exists (select 1 from notes_keys where key_hash = 'kh-2x'), 'no key for an expired code');
+select is(mint_pair_code('00000000-0000-0000-0000-0000000024a6', 'pc-6'), 'ok', 'a code minted before Close job');
+update orders set closing_at = now() where id = '00000000-0000-0000-0000-0000000024a6';
+select is((select (outcome, order_id)::text from redeem_pair_code('pc-6', 'kh-6')), '(expired,)', 'redeemed once the job is closing: expired');
+select ok(not exists (select 1 from notes_keys where key_hash = 'kh-6'), 'no key for a closing order');
+update orders set closing_at = null where id = '00000000-0000-0000-0000-0000000024a6';
 
 -- a 4th device revokes the oldest key
 select is(mint_pair_code('00000000-0000-0000-0000-0000000024a6', 'pc-3') || mint_pair_code('00000000-0000-0000-0000-0000000024a6', 'pc-4')
@@ -87,6 +92,7 @@ select is((select last_used_at from notes_keys where key_hash = 'kh-1'), null, '
 select is(save_last_check('kh-2', '[{"text": "Make it blue", "kind": "change"}]'), true, 'save_last_check on an active key');
 select is((select last_check from notes_keys where key_hash = 'kh-2'), '[{"text": "Make it blue", "kind": "change"}]'::jsonb, 'last check stored on the key');
 select is(save_last_check('kh-1', '[]'), false, 'save_last_check on a revoked key: false');
+select throws_ok($$select save_last_check('kh-2', (select jsonb_agg(i) from generate_series(1, 26) i))$$, '22023', null, 'a check of 26 lines refused');
 
 -- revoke_notes_keys
 select is(revoke_notes_keys('00000000-0000-0000-0000-0000000024a6'), 3, 'revoke: three keys revoked');
@@ -152,6 +158,7 @@ create temp table r5 as select * from submit_round('kr', (select jsonb_agg(jsonb
 select is((select (outcome, number)::text from r5), '(sent,2)', '5 photos: sent');
 select is((select count(photo_path)::int from notes where round_id = (select round_id from r5)), 5, 'photo paths stored');
 select is((select outcome from submit_round('kr', '[]', null)), 'bad', 'no lines: bad');
+select is((select outcome from submit_round('kr', '[{"text": "x", "kind": "change", "tag": "style", "flagged": false}]', repeat('w', 24001))), 'bad', 'raw words over 24,000 characters: bad');
 select is((select outcome from submit_round('kr', '{"text": "x"}', null)), 'bad', 'not a list: bad');
 select is((select outcome from submit_round('kr', '[{"text": "", "kind": "change", "tag": "style", "flagged": false}]', null)), 'bad', 'an empty line: bad');
 select is((select outcome from submit_round('kr', jsonb_build_array(jsonb_build_object('text', repeat('x', 2001), 'kind', 'change', 'tag', 'style', 'flagged', false)), null)), 'bad', 'a line over 2000 characters: bad');

@@ -204,3 +204,30 @@ Deno.test('createDb: notes rpc names, arguments and row mapping', async () => {
   assertEquals(body('rule_note'), { p_note: 5, p_ruling: 'struck', p_reason: 'why' });
   assertEquals(body('revoke_notes_keys'), { p_order: 'o1' });
 });
+
+Deno.test('fake agrees with the SQL: code-point lengths, space/tab/CR/LF trims, the raw cap, check size, redeem while closing', async () => {
+  const { db, o } = await setup({ plan: 'two_weeks', rounds_max: 14 });
+  const k = await paired(db, o.id);
+  // SQL length() counts code points: 2,000 emoji are 2,000 characters (4,000 UTF-16 units)
+  assertEquals((await db.submitRound(k, [line('😀'.repeat(2000))], null)).outcome, 'sent');
+  assertEquals((await db.submitRound(k, [line('😀'.repeat(2001))], null)).outcome, 'bad');
+  assertEquals((await db.submitRound(k, [line('x')], 'w'.repeat(24001))).outcome, 'bad');
+  assertEquals((await db.submitRound(k, [line('x')], '😀'.repeat(24000))).outcome, 'sent');
+  // btrim(x, E' \t\r\n'): a no-break space is not blank
+  const s = await db.submitRound(k, [line('a', { flag_reason: ' \t\r\nwhy\r\n' }), line('b', { flag_reason: ' ' })], ' ');
+  const [n1, n2] = await db.listNotes(s.roundId!);
+  assertEquals([n1!.flag_reason, n2!.flag_reason, db.rounds.at(-1)!.raw_words], ['why', ' ', ' ']);
+  await db.ruleNote(n1!.id, 'let_through', ' ');
+  assertEquals(n1!.ruling_reason, ' ');
+  await db.ruleNote(n1!.id, 'let_through', ' \t\r\n');
+  assertEquals(n1!.ruling_reason, null);
+  // save_last_check: a list of at most 25 lines
+  await assertRejects(() => db.saveLastCheck(k, Array.from({ length: 26 }, () => ({ text: 'a' }))));
+  await assertRejects(() => db.saveLastCheck(k, { text: 'a' }));
+  assertEquals(await db.saveLastCheck(k, Array.from({ length: 25 }, () => ({ text: 'a' }))), true);
+  // a code minted before Close job no longer connects a device
+  assertEquals(await db.mintPairCode(o.id, 'c1'), 'ok');
+  o.closing_at = '2026-12-09T15:00:00.000Z';
+  assertEquals(await db.redeemPairCode('c1', 'k1'), { outcome: 'expired', orderId: null });
+  assertEquals(db.notesKeys.map((x) => x.key_hash), [k]);
+});

@@ -857,3 +857,29 @@ Deno.test('second chance: the confirmed new hold becomes held with its own end, 
   assertEquals([o.stage, o.payment_state, o.hold_expires_at], ['brief', 'held', new Date(CAPTURE_BEFORE * 1000).toISOString()]);
   assertEquals(s.db.ownerAlerts.map((a) => !!a.dismissed_at), [true, true, false]);
 });
+
+Deno.test('checkout.session.completed: livemode false marks a test order; livemode true or missing stays live', async () => {
+  for (const [livemode, test] of [[false, true], [true, false], [undefined, false]] as const) {
+    const s = setup();
+    await seedDraft(s.db);
+    const ev = { ...event('evt_lm', 'checkout.session.completed', session()), ...(livemode === undefined ? {} : { livemode }) };
+    assertEquals((await captureLogs(async () => void assertEquals((await deliver(s.deps, ev)).status, 200))), '');
+    assertEquals(s.db.orders.length, 1);
+    assertEquals(s.db.orders[0].test ?? false, test, `livemode ${livemode}`);
+    assertEquals(s.db.orderEvents.filter((e) => e.kind === 'test_order').length, test ? 1 : 0);
+  }
+});
+
+Deno.test('checkout.session.completed: a retried test-mode event after a crash still marks the order', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  // the first delivery created the order but died before marking it (outcome 'existing' on the retry)
+  const mark = s.db.markTestOrder;
+  s.db.markTestOrder = () => Promise.reject(new Error('db_error'));
+  const ev = { ...event('evt_lm2', 'checkout.session.completed', session()), livemode: false };
+  await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 500));
+  assertEquals(s.db.orders[0].test ?? false, false);
+  s.db.markTestOrder = mark;
+  await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 200));
+  assertEquals(s.db.orders[0].test, true);
+});
