@@ -28,6 +28,7 @@ const VIEW = {
   hostedUntil: null, downloadUrl: null,
 } as unknown as OrderView;
 
+const ALL_BACK = { rounds: [{ number: 1, status: 'delivered', dueAt: '2026-12-09T21:00:00.000Z' }] } as Partial<OrderView>;
 const show = (v: Partial<OrderView> = {}, opts: { howOpen?: boolean; refresh?: () => void } = {}) =>
   act(() => root.render(<AppCards view={{ ...VIEW, ...v } as OrderView} token="tok" howOpen={opts.howOpen} onChanged={opts.refresh ?? (() => {})} />));
 const btn = (t: string | RegExp) => [...host.querySelectorAll('button')].find((b) => (typeof t === 'string' ? b.textContent?.trim() === t : t.test(b.textContent ?? '')))!;
@@ -56,7 +57,7 @@ describe('AppCards, delivered', () => {
     expect(text).toContain('Round 1: back with you');
     expect(text).toContain(`Round 2: in the queue · back by ${localTime('2026-12-10T21:00:00.000Z')}`);
     expect(text).toContain('How it works');
-    expect(btn("I'm happy: finish my app")).toBeTruthy();
+    expect(btn("I'm happy: finish my app")).toBeUndefined(); // Round 2 is queued: the line shows instead
   });
   it('a 30-day plan counts rounds per day', () => {
     show({ perDay: true, roundsLeft: 2, roundsMax: 3 });
@@ -119,7 +120,7 @@ describe('AppCards, delivered', () => {
   it('Finish asks first: nothing is sent until the sheet confirms', async () => {
     const finish = vi.spyOn(api, 'finishApp').mockResolvedValue({ closing: true });
     const changed = vi.fn();
-    show({}, { refresh: changed });
+    show(ALL_BACK, { refresh: changed });
     await click(btn("I'm happy: finish my app"));
     expect(finish).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
@@ -128,6 +129,26 @@ describe('AppCards, delivered', () => {
     await click(btn("I'm happy: finish my app"));
     await click(btn('Yes, finish my app'));
     expect(finish).toHaveBeenCalledWith('tok');
+    expect(changed).toHaveBeenCalled();
+  });
+  it('a round open (queued, building or testing): no finish key, one plain line instead', () => {
+    for (const status of ['queued', 'building', 'testing'] as const) {
+      show({ rounds: [{ number: 1, status, dueAt: null }] } as Partial<OrderView>);
+      expect(btn("I'm happy: finish my app"), status).toBeUndefined();
+      expect(host.textContent).toContain("Your latest changes are on their way. You can finish once they're in your app.");
+    }
+    show(ALL_BACK);
+    expect(btn("I'm happy: finish my app")).toBeTruthy();
+    expect(host.textContent).not.toContain('on their way');
+  });
+  it('a 409 rounds_open from the server shows the same line and hides the key', async () => {
+    vi.spyOn(api, 'finishApp').mockRejectedValue(new ApiError(409, 'rounds_open'));
+    const changed = vi.fn();
+    show(ALL_BACK, { refresh: changed });
+    await click(btn("I'm happy: finish my app"));
+    await click(btn('Yes, finish my app'));
+    expect(host.textContent).toContain("Your latest changes are on their way. You can finish once they're in your app.");
+    expect(btn("I'm happy: finish my app")).toBeUndefined();
     expect(changed).toHaveBeenCalled();
   });
   it('closing: no Connect, no Install, no finish, no more rounds; says it is closing', () => {
