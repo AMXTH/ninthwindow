@@ -219,3 +219,9 @@ Deno.test('alertForOrder dismisses even when the raise throws, and a failing dis
   db.dismissAlerts = () => Promise.reject(new Error('db_error'));
   await alertForOrder(deps, id, 'approved', RESOLVED_BY.approved); // must not throw
 });
+
+Deno.test('client_happy: news for the phone, never listed under Needs you', () => {
+  assertEquals(ALERT_STYLE.client_happy, { sound: 'magic', priority: 0 });
+  assert(PUSH_ONLY.has('client_happy'));
+  assertEquals(alertTitle('client_happy', { number: 7, plan: 'starter' }), 'Client is happy: #7 · starter');
+});

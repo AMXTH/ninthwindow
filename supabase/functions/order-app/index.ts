@@ -4,6 +4,7 @@ import { orderFromRequest } from '../_shared/orderAccess.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { hashPairCode, newPairCode } from '../_shared/pairCode.ts';
 import { startAndDispatch } from '../_shared/studio.ts';
+import { raiseAlert } from '../_shared/alerts.ts';
 
 const CODE_MINUTES = 10; // mint_pair_code's validity (0024)
 const CODES_PER_HOUR = 20; // per order: Connect my app and Install each mint one
@@ -17,7 +18,8 @@ const MINT_TRIES = 5; // a fresh code again when its hash collides with a live o
  *       409 wrong_stage unless the order is delivered and not closing; 429 rate_limited past 20 an hour per order.
  *   'finish'   I'm happy: finish my app. close_job (by 'client'), then the handover build starts when no round is open
  *       (the hourly job starts it later otherwise; a refused dispatch rings the owner's build_failed alert). Asking again
- *       starts nothing (the owner restarts a failed or stopped handover from the Floor). 200 { closing: true }; 409 wrong_stage unless delivered.
+ *       starts nothing (the owner restarts a failed or stopped handover from the Floor). 200 { closing: true }; 409 wrong_stage unless delivered; 409 rounds_open while a round is queued,
+ *       building or testing (checked before close_job). A first close rings the owner's client_happy alert (once per order).
  * 400 bad_request otherwise. Logs reason codes only: never the token or a code.
  */
 export function makeHandler(deps: Deps) {
@@ -48,10 +50,17 @@ export function makeHandler(deps: Deps) {
     }
 
     if (body?.action === 'finish') {
+      // A round still queued, building or in the owner's preview holds changes the client has not seen: no finishing yet.
+      if (o.stage === 'delivered' && !o.closing_at) {
+        const open = (await deps.db.listRounds(o.id)).some((r) => r.status === 'queued' || r.status === 'building' || r.status === 'testing');
+        if (open) return json({ error: 'rounds_open' }, 409, origin);
+      }
       const closed = await deps.db.closeJob(o.id, 'client');
       if (closed === 'wrong_stage') return json({ error: 'wrong_stage' }, 409, origin);
       // Already closing: nothing starts here. The owner restarts a failed or stopped handover from the Floor.
       if (closed === 'already') return json({ closing: true }, 200, origin);
+      await raiseAlert(deps, { orderId: o.id, kind: 'client_happy', dedupeKey: `client_happy:${o.id}`, order: { number: o.number, plan: o.plan } })
+        .catch(() => console.warn('alert_failed', 'client_happy'));
       const { outcome } = await startAndDispatch(deps, o.id, 'handover', 'auto', null);
       if (outcome !== 'dispatched') console.warn('finish_handover', outcome);
       return json({ closing: true }, 200, origin);

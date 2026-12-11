@@ -82,7 +82,7 @@ Deno.test('order-app finish: closes the job (by the client) and starts the hando
   assertEquals([again.status, t.db.builds.length], [200, 1]);
 });
 
-Deno.test('order-app finish: after a stopped handover it starts no build and raises no alert (the owner restarts it)', async () => {
+Deno.test('order-app finish: after a stopped handover it starts no build and rings nothing more (the owner restarts it)', async () => {
   const t = setup();
   const o = await seedOrder(t.db, DELIVERED);
   assertEquals((await t.h(post({ orderToken: TOKEN, action: 'finish' }))).status, 200);
@@ -90,19 +90,14 @@ Deno.test('order-app finish: after a stopped handover it starts no build and rai
   t.calls.length = 0;
   const res = await t.h(post({ orderToken: TOKEN, action: 'finish' }));
   assertEquals([res.status, await res.json()], [200, { closing: true }]);
-  assertEquals([t.db.builds.length, t.calls, t.db.ownerAlerts.length, !!o.closing_at], [1, [], 0, true]);
+  assertEquals([t.db.builds.length, t.calls, t.db.ownerAlerts.map((a) => a.kind), !!o.closing_at], [1, [], ['client_happy'], true]);
 });
 
-Deno.test('order-app finish: with a round open the handover waits; a refused dispatch still answers 200 and alerts the owner', async () => {
-  const t = setup();
-  const o = await seedOrder(t.db, DELIVERED);
-  t.db.rounds.push({ id: 1, order_id: o.id, number: 1, status: 'queued', sent_at: 'x', due_at: null, delivered_at: null, counted: true, raw_words: null });
-  assertEquals((await t.h(post({ orderToken: TOKEN, action: 'finish' }))).status, 200);
-  assertEquals([t.db.builds.length, !!o.closing_at], [0, true]);
+Deno.test('order-app finish: a refused dispatch still answers 200 and alerts the owner', async () => {
   const u = setup(500);
   await seedOrder(u.db, DELIVERED);
   assertEquals(await (await u.h(post({ orderToken: TOKEN, action: 'finish' }))).json(), { closing: true });
-  assertEquals([u.db.builds[0].status, u.db.ownerAlerts.map((a) => a.kind)], ['failed', ['build_failed']]);
+  assertEquals([u.db.builds[0].status, u.db.ownerAlerts.map((a) => a.kind).sort()], ['failed', ['build_failed', 'client_happy']]);
 });
 
 Deno.test('order-app finish: 409 wrong_stage before delivery; unknown token 404; bad bodies 400', async () => {
@@ -114,4 +109,27 @@ Deno.test('order-app finish: 409 wrong_stage before delivery; unknown token 404;
   assertEquals((await t.h(post({ action: 'connect' }))).status, 400);
   assertEquals((await t.h(post({ orderToken: TOKEN, action: 'burn' }))).status, 400);
   assertEquals((await t.h(post({ orderToken: TOKEN }))).status, 400);
+});
+
+Deno.test('order-app finish: the owner gets one "Client is happy" alert, only when the close is new', async () => {
+  const t = setup();
+  await seedOrder(t.db, DELIVERED);
+  assertEquals((await t.h(post({ orderToken: TOKEN, action: 'finish' }))).status, 200);
+  assertEquals((await t.h(post({ orderToken: TOKEN, action: 'finish' }))).status, 200);
+  assertEquals(t.db.ownerAlerts.map((a) => [a.kind, a.title]), [['client_happy', 'Client is happy: #1001 · two_weeks']]);
+});
+
+Deno.test('order-app finish: 409 rounds_open while a round is queued, building or testing; nothing closes, starts or rings', async () => {
+  for (const status of ['queued', 'building', 'testing'] as const) {
+    const t = setup();
+    const o = await seedOrder(t.db, DELIVERED);
+    t.db.rounds.push({ id: 1, order_id: o.id, number: 1, status, sent_at: 'x', due_at: null, delivered_at: null, counted: true, raw_words: null });
+    const res = await t.h(post({ orderToken: TOKEN, action: 'finish' }));
+    assertEquals([res.status, await res.json()], [409, { error: 'rounds_open' }], status);
+    assertEquals([!!o.closing_at, t.db.builds.length, t.db.ownerAlerts.length, t.calls.length], [false, 0, 0, 0], status);
+  }
+  const t = setup();
+  const o = await seedOrder(t.db, DELIVERED);
+  t.db.rounds.push({ id: 1, order_id: o.id, number: 1, status: 'delivered', sent_at: 'x', due_at: null, delivered_at: 'y', counted: true, raw_words: null });
+  assertEquals((await t.h(post({ orderToken: TOKEN, action: 'finish' }))).status, 200);
 });
