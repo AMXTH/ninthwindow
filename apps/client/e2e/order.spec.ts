@@ -3,6 +3,9 @@ import { mockBackend } from './mock.ts';
 
 test.use({ timezoneId: 'UTC', locale: 'en-US' });
 
+/** Pins the page clock before VIEW's hold expires, so "Approve by" shows whatever the real date is. */
+const beforeHoldEnds = (page: Page) => page.clock.setFixedTime(new Date('2026-12-08T10:00:00.000Z'));
+
 const ORDER_TOKEN = 'order-token-abcdefghijklmnopqrstuvwxyz0123456';
 const BRIEF_URL = 'https://storage.test/storage/v1/object/sign/briefs/orders/o1/brief.pdf?token=first';
 const VIEW = {
@@ -89,6 +92,7 @@ test('brief: read the brief, the money, Decline and Hold to approve; Stripe.js i
 const MD = '# Plant tracker\n\nA plan for **your** app.\n\n- Water reminders\n- A <b>list</b> of plants';
 
 test('brief with text: the text, a copy to download, changes left and the approve-by date', async ({ page }) => {
+  await beforeHoldEnds(page);
   await serveBrief(page);
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 1 }));
   await expect(page.getByRole('heading', { name: 'Plant tracker' })).toBeVisible();
@@ -110,6 +114,7 @@ test('brief with text: the approve-by date is left out when the hold is not acti
 });
 
 test('brief with text: at 3 changes it says this is the final brief (spec §6), with the approve-by date', async ({ page }) => {
+  await beforeHoldEnds(page);
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL }, briefChanges: 3 }));
   await expect(page.getByText(
     'This is your final brief. Approve it, and small tweaks can still happen in your build rounds. Or decline, and you keep the brief.',
@@ -121,6 +126,7 @@ test('brief with text: at 3 changes it says this is the final brief (spec §6), 
 });
 
 test('brief as a PDF only: a Read your brief link, no text', async ({ page }) => {
+  await beforeHoldEnds(page);
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: null, pdfUrl: BRIEF_URL }, briefChanges: 1 }));
   await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveAttribute('href', BRIEF_URL);
   await expect(page.getByRole('link', { name: 'Download a copy' })).toHaveCount(0);
