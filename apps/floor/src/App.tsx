@@ -107,7 +107,8 @@ function useIdleSignOut(on: boolean) {
       else if (hiddenAt !== null) { const since = hiddenAt; hiddenAt = null; t.resume(since); }
     };
     const opts = { passive: true, capture: true } as const;
-    const events = ['pointerdown', 'keydown', 'scroll', 'wheel', 'touchmove'] as const;
+    // input and composition: dictation and keyboards that type without a keydown
+    const events = ['pointerdown', 'keydown', 'input', 'compositionupdate', 'scroll', 'wheel', 'touchmove'] as const;
     for (const e of events) addEventListener(e, activity, opts);
     document.addEventListener('visibilitychange', visibility);
     return () => {

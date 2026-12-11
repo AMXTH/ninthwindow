@@ -13,7 +13,7 @@ export const useIdleMinutes = create<{ minutes: number; set: (m: number) => void
 export type IdleTimer = {
   /** Any touch, key or scroll: starts the clock again (and cancels a warning). */
   activity(): void;
-  /** The phone came back to the screen; `hiddenSince` is when it was hidden (ms). Signs out at once if it was too long, else the clock starts again from now. */
+  /** The phone came back to the screen; `hiddenSince` is when it was hidden (ms). Signs out at once if it was too long, else the clock starts again from now (while "Still there?" shows, its own sign-out deadline stays). */
   resume(hiddenSince: number): void;
   stop(): void;
 };
@@ -28,6 +28,7 @@ export function createIdleTimer({ minutes, warnSeconds, now, onWarn, onSignOut }
   let warn: ReturnType<typeof setTimeout> | undefined;
   let out: ReturnType<typeof setTimeout> | undefined;
   let done = false;
+  let warnedAt: number | null = null; // when onWarn fired, while the warning is showing
   const clear = () => { clearTimeout(warn); clearTimeout(out); };
   const signOut = () => {
     if (done) return;
@@ -37,7 +38,9 @@ export function createIdleTimer({ minutes, warnSeconds, now, onWarn, onSignOut }
   };
   const start = () => {
     clear();
+    warnedAt = null;
     warn = setTimeout(() => {
+      warnedAt = now();
       onWarn();
       out = setTimeout(signOut, warnSeconds * 1000);
     }, minutes * 60_000);
@@ -47,8 +50,17 @@ export function createIdleTimer({ minutes, warnSeconds, now, onWarn, onSignOut }
     activity() { if (!done) start(); },
     resume(hiddenSince) {
       if (done) return;
-      if (now() - hiddenSince > minutes * 60_000) signOut();
-      else start(); // mobile browsers freeze timers while hidden: count from now
+      if (now() - hiddenSince > minutes * 60_000) return signOut();
+      if (warnedAt !== null) {
+        // "Still there?" is showing and only the person's tap ends it: keep its sign-out deadline (restarting the whole clock
+        // would leave the sheet up with no sign-out coming). Timers may have been frozen while hidden: count what is left.
+        clearTimeout(out);
+        const left = warnSeconds * 1000 - (now() - warnedAt);
+        if (left <= 0) return signOut();
+        out = setTimeout(signOut, left);
+        return;
+      }
+      start(); // mobile browsers freeze timers while hidden: count from now
     },
     stop() { done = true; clear(); },
   };

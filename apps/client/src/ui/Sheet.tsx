@@ -24,6 +24,9 @@ export function Sheet({ title, description, onClose, children }: {
       (sheet.current?.querySelector<HTMLElement>('[data-autofocus]') ?? focusables()[0])?.focus();
     });
     const onKey = (e: KeyboardEvent) => {
+      // Sheets can stack ("Still there?" over an open one): only the top one answers Escape and Tab.
+      const all = document.querySelectorAll('.nw-sheet');
+      if (all.length > 1 && all[all.length - 1] !== sheet.current) return;
       if (e.key === 'Escape') return close.current();
       if (e.key !== 'Tab' || !sheet.current) return;
       const items = focusables();
