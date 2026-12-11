@@ -3,7 +3,7 @@ import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import type { OrderRow, Stage } from '../api.ts';
 import { go, useRoute } from '../router.ts';
 import { StageFilter } from './StageFilter.tsx';
-import { Chevron, hoursUntil, Loading, PAYMENT_WORDS, roundBadge, shortDate, StagePill, useOwner } from './parts.tsx';
+import { briefOverdue, Chevron, hoursUntil, Loading, PAYMENT_WORDS, roundBadge, shortDate, StagePill, useOwner } from './parts.tsx';
 
 function deadline(d: OrderRow['nextDeadline']): string | null {
   if (!d?.at) return null;
@@ -40,9 +40,10 @@ export function Orders() {
       <ul className="fl-orders" aria-label="Orders" aria-busy={list.loading}>
         {orders.map((o) => {
           const due = deadline(o.nextDeadline);
+          const late = briefOverdue(o.nextDeadline);
           return (
             <li key={o.id}>
-              <a className="nw-card fl-orderrow" href={`#order-${o.id}`}>
+              <a className={`nw-card fl-orderrow${late ? ' fl-overdue' : ''}`} href={`#order-${o.id}`}>
                 <span className="nw-grow fl-need__text">
                   <b>#{o.number} · {o.firstName || 'Client'}</b>
                   <span className="nw-sm">
@@ -50,7 +51,8 @@ export function Orders() {
                     {o.paymentState ? ` · ${PAYMENT_WORDS[o.paymentState] ?? o.paymentState}` : ''}
                   </span>
                   <StagePill stage={o.stage} />
-                  {o.round && <span className="nw-sm fl-roundbadge">{roundBadge(o.round.number, o.round.status)}</span>}
+                  {o.round && <span className="nw-sm fl-roundbadge">{o.closing && o.round.status === 'testing'
+                    ? `Round ${o.round.number} · deliver to finish` : roundBadge(o.round.number, o.round.status)}</span>}
                   {due && <span className="fl-due">{due}</span>}
                 </span>
                 <Chevron />

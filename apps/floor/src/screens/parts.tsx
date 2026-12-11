@@ -47,6 +47,10 @@ export const dueWords = (iso: string, now = Date.now()) => {
   if (ms <= 0) return 'overdue';
   return ms < 3_600_000 ? 'due within the hour' : `due in ${hoursUntil(iso, now)} h`;
 };
+/** A brief is overdue once its due time has passed (the same test as the 'Brief overdue' words and dueWords). */
+export const briefOverdue = (d: { kind: string; at: string | null } | null | undefined, now = Date.now()) =>
+  d?.kind === 'brief_due' && !!d.at && hoursUntil(d.at, now) <= 0;
+
 /** 'auto-starts in 3 h', 'auto-starts within the hour', 'auto-start is due' (the hourly job starts it next). */
 export const autoWords = (iso: string, now = Date.now()) => {
   const ms = Date.parse(iso) - now;

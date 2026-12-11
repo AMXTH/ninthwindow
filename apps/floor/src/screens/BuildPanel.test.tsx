@@ -65,4 +65,12 @@ describe('BuildPanel keys by stage', () => {
     await flush();
     expect(host.querySelector('[role="alert"]')!.textContent).toBe('The handover is ready: use Send to client.');
   });
+
+  it('while the first Deliver runs: says Delivering…, and Deliver and Send back are gone', () => {
+    const build = { id: 5, kind: 'deliver', status: 'running', startedBy: 'owner', startedAt: '2026-12-10T10:00:00Z', finishedAt: null, summary: null, previewUrl: null };
+    act(() => root.render(<BuildPanel order={orderView({ stage: 'testing' }, { build })} onChanged={changed} />));
+    expect(host.textContent).toContain('Delivering…');
+    expect(keys()).not.toContain('Deliver');
+    expect(keys()).not.toContain('Send back');
+  });
 });

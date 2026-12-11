@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, type FloorView, type OrderRow, type OwnerSettings } from '../api.ts';
-import { autoWords, Chevron, dueWords, failWords, GearIcon, hoursUntil, Loading, longDay, roundBadge, StagePill, titleWords, useOwner } from './parts.tsx';
+import { autoWords, briefOverdue, Chevron, dueWords, failWords, GearIcon, hoursUntil, Loading, longDay, roundBadge, StagePill, titleWords, useOwner } from './parts.tsx';
 import { STAGES, STAGE_WORDS } from './stages.ts';
 
 /** On the line always lists these, even at 0; the other stages only when an order sits there. */
@@ -13,6 +13,9 @@ const SEGMENTS = 8;
 const SOON_HOURS = 12;
 /** Needs-you kinds whose work happens outside the app, so they carry a Done key. */
 const DONE_KINDS = new Set(['stuck', 'refund_needed']);
+
+/** Needs-you kinds that are about the brief being owed. */
+const BRIEF_KINDS = new Set(['new_order', 'brief_due']);
 
 /** A YYYY-MM-DD date a year on (29 Feb becomes 28 Feb). */
 export function yearOn(date: string): string {
@@ -70,6 +73,8 @@ export function Floor() {
   const next = v?.nextDue;
   const nextH = next ? hoursUntil(next.dueAt) : 0;
   const rows = (v?.needsYou ?? []).filter((n) => !gone.has(n.id));
+  // orders whose brief is overdue: their Needs you cards turn red (same test as the orders list)
+  const lateOrders = new Set((owed.data?.orders ?? []).filter((o) => briefOverdue(o.nextDeadline)).map((o) => o.id));
 
   return (
     <section className="nw-screen fl-floor">
@@ -125,11 +130,12 @@ export function Floor() {
           {rows.length === 0 && v.keys.length === 0 && <p className="nw-sm">Nothing needs you right now.</p>}
           <ul className="fl-needs" aria-label="Needs you">
             {rows.map((n) => (
-              <li key={n.id} className="nw-card fl-need">
+              <li key={n.id} className={`nw-card fl-need${n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) ? ' fl-overdue' : ''}`}>
                 <a className="fl-need__open" href={n.orderId ? `#order-${n.orderId}` : '#orders'}>
                   <span className={`nw-led ${ledFor(n.priority)}`} />
                   {PRIORITY_WORDS[n.priority] && <span className="nw-sr">{PRIORITY_WORDS[n.priority]}: </span>}
-                  <span className="nw-grow fl-need__text"><b>{titleWords(n.title)}</b><span className="nw-sm">{ago(n.createdAt)}</span></span>
+                  <span className="nw-grow fl-need__text"><b>{titleWords(n.title)}</b><span className="nw-sm">{ago(n.createdAt)}</span>
+                    {n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) && <span className="fl-due">Brief overdue</span>}</span>
                   {!DONE_KINDS.has(n.kind) && <Chevron />}
                 </a>
                 {DONE_KINDS.has(n.kind) && <Key label={`Done: ${titleWords(n.title)}`} onPress={() => void done(n.id)}>Done</Key>}

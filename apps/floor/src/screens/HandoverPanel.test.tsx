@@ -67,4 +67,11 @@ describe('HandoverPanel', () => {
     expect(host.textContent).toContain('Sending to the client');
     expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Send to client')).toBe(false);
   });
+
+  it('while the final deliver runs: says Sending to the client…, and the Send key is gone', () => {
+    const build = { id: 5, kind: 'deliver', status: 'starting', startedBy: 'owner', startedAt: '2030-12-10T19:00:00Z', finishedAt: null, summary: null, previewUrl: null };
+    act(() => root.render(<HandoverPanel order={orderView({}, { handover, build })} onChanged={changed} />));
+    expect(host.textContent).toContain('Sending to the client…');
+    expect([...host.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Send to client');
+  });
 });

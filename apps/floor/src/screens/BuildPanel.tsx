@@ -41,6 +41,8 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
     }
   };
 
+  // the first delivery is running (it takes a minute or two): the keys that would start it again wait
+  const delivering = b?.kind === 'deliver' && (b.status === 'starting' || b.status === 'running');
   const hasPlan = (order.buildPlan ?? '').trim() !== '';
   const planBox = o.stage !== 'building';
   const lastEnded = b && (b.status === 'failed' || b.status === 'stopped') && o.stage !== 'building' ? b : null;
@@ -91,10 +93,11 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         <div className="fl-build__state">
           <div className="fl-keys">
             {order.previewUrl && <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
-            <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>
-            <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>
+            {!delivering && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>}
+            {!delivering && <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
           </div>
-          {sendingBack && (
+          {delivering && <p className="nw-body" role="status">Delivering…</p>}
+          {sendingBack && !delivering && (
             <div className="fl-build__plan">
               <label className="nw-label" htmlFor={ids.note}>What should change?</label>
               <textarea id={ids.note} className="nw-field fl-build__note" value={note} maxLength={MAX_NOTE} onChange={(e) => setNote(e.target.value)} />
