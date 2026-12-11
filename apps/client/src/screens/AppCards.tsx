@@ -71,6 +71,11 @@ export function AppCards({ view, token, howOpen, onChanged }: {
   const rounds = view.rounds ?? [];
   // A round still queued, being built or in the owner's check holds changes the client has not seen: no finishing yet.
   const roundOpen = rounds.some((r) => OPEN.has(r.status)) || roundsOpenHit;
+  // The flag only bridges the gap until the refreshed view shows the round: once the view's rounds change and none is
+  // open, the view is the truth again.
+  useEffect(() => {
+    if (!(view.rounds ?? []).some((r) => OPEN.has(r.status))) setRoundsOpenHit(false);
+  }, [view.rounds]);
 
   const connect = async () => {
     setBusy('connect');

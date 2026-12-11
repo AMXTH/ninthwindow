@@ -151,6 +151,16 @@ describe('AppCards, delivered', () => {
     expect(btn("I'm happy: finish my app")).toBeUndefined();
     expect(changed).toHaveBeenCalled();
   });
+  it('after a 409 rounds_open, the key returns once the refreshed view shows the round delivered', async () => {
+    vi.spyOn(api, 'finishApp').mockRejectedValue(new ApiError(409, 'rounds_open'));
+    show(ALL_BACK);
+    await click(btn("I'm happy: finish my app"));
+    await click(btn('Yes, finish my app'));
+    expect(btn("I'm happy: finish my app")).toBeUndefined();
+    show({ rounds: [{ number: 1, status: 'delivered', dueAt: null }, { number: 2, status: 'delivered', dueAt: null }] } as Partial<OrderView>);
+    expect(btn("I'm happy: finish my app")).toBeTruthy();
+    expect(host.textContent).not.toContain('on their way');
+  });
   it('closing: no Connect, no Install, no finish, no more rounds; says it is closing', () => {
     show({ closing: true });
     expect(btn('Connect my app')).toBeUndefined();
