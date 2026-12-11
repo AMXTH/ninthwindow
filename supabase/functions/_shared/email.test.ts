@@ -229,6 +229,13 @@ Deno.test('round_delivered: one round, or several', () => {
   assertEquals(first(renderEmail('round_delivered', { ...V, rounds: '1, 2 and 3' }).text), 'Rounds 1, 2 and 3 for order #1007 are in your app now.');
 });
 
+Deno.test('round_delivered: no list of the notes or the build summary, one line and the order page link', () => {
+  const m = renderEmail('round_delivered', { ...V, rounds: '2', summary: 'Made the title blue', notes: '1. Make the title blue' });
+  assert(!m.text.includes('Made the title blue') && !m.text.includes('Make the title blue') && !m.html.includes('title blue'));
+  assertStringIncludes(m.text, 'See what changed on your order page.');
+  assertStringIncludes(m.text, 'Open your order page: https://ninthwindow.app/#order-t');
+});
+
 Deno.test('app_handover: download, hosted until, and the handover_extra block only when set', () => {
   const plain = renderEmail('app_handover', { ...V, until: 'Tue 5 Jan 2027', appUrl: 'https://nw-abcdefghij.pages.dev', extra: '' });
   assertEquals(plain.subject, 'Your app is finished');
