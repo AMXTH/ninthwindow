@@ -637,6 +637,23 @@ Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sket
 });
 const T0ISO = '2026-12-06T10:00:00.000Z';
 
+Deno.test('owner-order: build ignores sketches (null with only sketches; the real build when both)', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, build_plan: 'Plan' });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://sketch.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(2, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.build, null);
+  assertEquals(body.sketches.map((x: { status: string }) => x.status), ['failed', 'ok']);
+  o.stage = 'approved';
+  assertEquals((await s.db.startBuild(o.id, 'build', 'owner', null)).buildId, 3);
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.build.id, body.build.kind, body.build.status], [3, 'build', 'starting']);
+  assertEquals(body.sketches.map((x: { id: number }) => x.id), [2, 1]);
+});
+
 Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {
   const { s, sent } = kicks();
   const o = await seedOrder(s.db, { stage: 'submitted' });

@@ -52,6 +52,20 @@ describe('Order: looks again while a build runs', () => {
     expect(orderCalls()).toBe(4); // no build running: no more polling
   });
 
+  it('reloads while a sketch is running even with no build', async () => {
+    let st = 'running';
+    fetchMock.mockImplementation(async () => orderView({}, { build: null, sketches: [{ id: 4, status: st, createdAt: null }] }));
+    act(() => root.render(<Order id="o1" />));
+    await tick(0);
+    await tick(15_000);
+    expect(orderCalls()).toBe(2);
+    st = 'ok';
+    await tick(15_000);
+    expect(orderCalls()).toBe(3);
+    await tick(60_000);
+    expect(orderCalls()).toBe(3);
+  });
+
   it('does not poll with no build, and stops on unmount', async () => {
     fetchMock.mockImplementation(async () => orderView({}, { build: null }));
     act(() => root.render(<Order id="o1" />));

@@ -263,7 +263,7 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              timeline in plain words (unknown event kinds are hidden).
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
- *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
+ *                              Also the latest non-sketch build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
  *                              order.hasFeeIntent: the brief fee has its own payment (cancel_refund's feeToo needs it).
  *                              In the list, a delivered order with an open round carries round { number, status }, and closing: true once the job is closed.
  *                              The order path (Plan 3a-2): rounds, oldest first, each with its notes (flag reason, the
@@ -345,11 +345,10 @@ export function makeHandler(deps: Deps) {
     if (!o) return json({ error: 'not_found' }, 404, origin);
     if (b.reveal === true) await deps.db.addOrderEvent(o.id, 'contact_revealed', {});
 
-    const [photos, briefRows, events, build, autoBuildHours, roundRows, roundsLeft, keysActive, builds, draftRows] = await Promise.all([
+    const [photos, briefRows, events, autoBuildHours, roundRows, roundsLeft, keysActive, builds, draftRows] = await Promise.all([
       Promise.all(photoPaths(o).map((p) => deps.db.createUploadUrl(p).then((url) => ({ url }), () => null))),
       deps.db.listBriefs(o.id),
       deps.db.listOrderEvents(o.id),
-      deps.db.latestBuild(o.id),
       deps.db.getAutoBuildHours(),
       deps.db.listRounds(o.id),
       deps.db.roundsLeft(o.id),
@@ -357,6 +356,8 @@ export function makeHandler(deps: Deps) {
       deps.db.listBuilds(o.id),
       deps.db.latestBriefDrafts(o.id, MAX_DRAFTS),
     ]);
+    // the latest build that is not a sketch (sketches have their own list below); listBuilds is oldest first
+    const build = builds.filter((x) => x.kind !== 'sketch').at(-1) ?? null;
     const rounds = await Promise.all(roundRows.map(async (r) => ({
       id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
       notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({

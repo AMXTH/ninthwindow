@@ -96,7 +96,8 @@ export function Order({ id }: { id: string }) {
 
   // A build or deliver takes a minute or two and only reports back when it is done: while the latest build is starting
   // or running, look again every 15 s, and stop when it ends or the screen goes away.
-  const buildRunning = v?.build?.status === 'starting' || v?.build?.status === 'running';
+  const live = (st?: string) => st === 'starting' || st === 'running';
+  const buildRunning = live(v?.build?.status) || !!v?.sketches?.some((x) => live(x.status));
   const { reload } = load;
   useEffect(() => {
     if (!buildRunning) return;
