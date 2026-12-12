@@ -250,6 +250,9 @@ The list could only be tested for real by a real build. So the first real build 
 - If the build fails and the run's log says a host was blocked, **tell Claude the host name**. Claude adds it to the
   list. Do not add anything yourself.
 
+**Update (Plan 3a-3):** it turned out this guard only *watched* and never blocked, because the studio repo is private
+and has no paid StepSecurity plan. Since Plan 3a-3 the robot blocks the network itself (see "Plan 3a-3" below).
+
 ---
 
 ## Trial 2: the whole order path on your phone
@@ -325,6 +328,120 @@ order page in separate tabs or apps.
 
 **If anything fails:** the Floor shows what failed. Tell Claude what you saw and on which step number. Claude fixes it
 on a new branch and asks you to merge it.
+
+---
+
+## Plan 3a-3: drafted briefs, the Clickable preview and a locked-down robot
+
+Plan 3a-3 adds three things: Claude drafts each paid order's brief and build plan for you to check and send; clients
+can add a **Clickable preview** ($20) that the robot makes before they approve; and the robot's build is locked so
+Claude can reach only Anthropic's servers while it works on a client's app.
+
+### Deploy, in this order
+
+1. **Merge the studio pull request first** (`AMXTH/ninthwindow-studio`), once its checks are green.
+2. **Then merge the main pull request** (`AMXTH/ninthwindow`), once its checks are green.
+3. **Wait for Deploy Supabase to finish.** It starts by itself: main repo → **Actions** → **Deploy Supabase**. Wait
+   for its green tick (a few minutes). **Deploy client** runs by itself too.
+4. Only then start any real build or test order.
+
+Between steps 1 and 3, a build fails safely: the robot refuses to build without the house style, and the Floor shows
+"the robot couldn't get the order". Nothing is lost; tap **Build again** once Deploy Supabase is green.
+
+### New secrets and settings
+
+**None.** The drafts use the Supabase secrets you already have: `ANTHROPIC_API_KEY` (Claude) and `DAILY_CRON_SECRET`
+(the same one the daily and hourly jobs use). The $20 preview price is set by the database change (in both price
+tiers), so there is nothing to type.
+
+**One thing to look at first: GitHub's storage.** Each build now keeps about 285 MB of tools on GitHub for the length of
+the build, then deletes them. GitHub's free plan allows 500 MB for a private repo, so run **one build at a time** during
+the trial. If a build ever fails on an upload, tell Claude.
+
+---
+
+## Trial 3: drafts, the preview and the locked robot
+
+Stripe is in test mode, so this costs only Claude and Cloudflare use. Use your own phone as the owner and as the client,
+and your own email as the client's. Keep the Floor and the client's order page in separate tabs. Keep client contact
+details out of every brief, as always.
+
+**1. A draft, without a preview (test order 1)**
+
+- [ ] Place a test order on `https://ninthwindow.app/` and leave **Clickable preview** unticked.
+- [ ] Within a few minutes, Pushover rings **Draft brief ready: #n · Fits** (or **Trimmed**). Open the order: the brief
+      box holds the draft and the build plan.
+- [ ] Tap **Redraft…**, write `simpler`, and send it. The box says **Redrafting…**, then shows a new, simpler draft.
+- [ ] Change a word or two yourself, then tap **Send brief**.
+- [ ] As the client, approve the brief. On the Floor, open **Build**: the build plan from the brief box is there.
+- [ ] Tap **Build** and wait for **Build ready**.
+
+**2. A Clickable preview (test order 2)**
+
+- [ ] Place a test order and tick **Clickable preview +$20**. Check the total goes up by $20 before you pay.
+- [ ] When the draft is in, open **Clickable preview** and tap **Make preview**. Wait for **Preview ready**.
+- [ ] Open it. It says **Sketch, not the final look** across the top, and its address is
+      `https://sketch.<slug>.pages.dev`.
+- [ ] Tap **Make again…**, write a short change, and send it. When it is ready, open it again: same address, with your
+      change.
+- [ ] Tap **Send brief**. As the client, open the order page: it shows **Tap through your preview**. Tap it.
+- [ ] Approve as the client, then tap **Build** on the Floor. This first build starts from the sketch. Its preview has
+      **no** "Sketch" ribbon.
+
+**3. A declined preview (test order 3)**
+
+- [ ] Place a test order with the preview, make the preview, send the brief, and as the client tap **Decline**.
+- [ ] Within about an hour, the sketch address stops opening and the project is gone from Cloudflare (Workers &
+      Pages). There is no **Clean-up failed** alert.
+
+**4. A preview order sent without a sketch (test order 4)**
+
+- [ ] Place a test order with the preview. Do **not** make a preview. Tap **Send brief**: it asks **Send without the
+      preview?** Confirm.
+- [ ] Needs you shows **Refund the $20 in Stripe: #n**. Refund the $20 in the Stripe dashboard (test mode), then tap
+      **Done** on that row. The row goes away.
+
+**5. A draft that fails (test order 5)**
+
+There is no test switch for this, so for a few minutes the drafts are given no Claude key. While the key is out, the
+client site's summaries and round notes do not work either, so put it back as soon as the alert comes.
+
+- [ ] Have your Anthropic key ready to paste back (from your notes; or make a new one in the Anthropic Console).
+      Supabase does not show it again.
+- [ ] Start a test order and answer the questions as usual (the summaries need the key). Stop at the Plan screen.
+- [ ] In Supabase → **Edge Functions** → **Secrets**, delete `ANTHROPIC_API_KEY`. Then pay for the test order.
+- [ ] Within a minute or two, Needs you shows **Draft failed: write it in the Claude app**.
+- [ ] **Right away**, add `ANTHROPIC_API_KEY` back in Supabase (**Add new secret**) and paste the key.
+- [ ] Use the fallback: tap **Copy for Claude**, write the brief in the Claude app, paste it into the brief box and
+      tap **Send brief**.
+
+**6. The locked robot (any build above)**
+
+The old network guard (harden-runner) now only watches: its report will say a subscription is needed. That is
+expected. Check the robot's own lock instead. In the studio repo → **Actions** → open the build's run → the **build**
+job:
+
+- [ ] Step **Set up Claude's sandbox and turn off sudo and Docker**: a line ending `(N s)`. Tell Claude the number and
+      how long the step took.
+- [ ] Step **Test the sandbox from inside**: every line starts with `works:` or `blocked:`. None says `NOT BLOCKED` or
+      `DOES NOT WORK`.
+- [ ] Step **Build the app with Claude**: the line `claude stderr lines: N` and the line after it, which shows
+      `"is_error":false`. Tell Claude both lines: they show whether Claude's search tools (Grep and Glob) worked.
+- [ ] The **clean-up** job says `deleted tools` and `deleted deps`, and the run's **Artifacts** list no longer shows
+      `tools` or `deps`.
+
+**7. Fold-out sections (any order)**
+
+- [ ] Open an order that needs you. Only the first section with a light is open; other lit sections show their light
+      but stay closed. Tap a section title to open or close it.
+
+**8. Examples (test order 6)**
+
+- [ ] On test order 1, open **Briefs sent** and switch on **Use as example**.
+- [ ] Place another test order. When its draft comes, it reads like that brief (layout and tone).
+
+When all eight pass, delete the test orders (**Delete test order**, which removes their previews too). **If anything
+fails:** tell Claude what you saw and the step number.
 
 ---
 
