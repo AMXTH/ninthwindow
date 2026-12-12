@@ -3,6 +3,10 @@ import type { OwnerOrder } from '../api.ts';
 /** The order screen's fold-out sections (plan 3a-3 §7). */
 export type Section = 'asked' | 'brief' | 'preview' | 'build' | 'rounds' | 'handover' | 'money' | 'sent' | 'timeline';
 
+/** The sections top to bottom as the order screen draws them. */
+const SCREEN_ORDER: Section[] = ['asked', 'brief', 'preview', 'build', 'handover', 'rounds', 'money', 'sent', 'timeline'];
+const firstLit = (lit: Set<Section>) => SCREEN_ORDER.find((s) => lit.has(s));
+
 const HOUR = 3_600_000;
 const t = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
 const briefStage = (v: OwnerOrder) => v.order.stage === 'submitted' || v.order.stage === 'brief';
@@ -42,12 +46,14 @@ export function attention(v: OwnerOrder, now = Date.now()): Set<Section> {
 }
 
 /**
- * What is open on arrival: the lit sections; with none lit, the stage's main section (The brief while the brief is
+ * What is open on arrival: the first lit section in screen order (the others keep their light but start closed); with
+ * none lit, the stage's main section (The brief while the brief is
  * made, Build from approval to testing, Handover once it is ready). Rounds opens only when lit (#36).
  */
 export function initialOpen(v: OwnerOrder, now = Date.now()): Set<Section> {
   const lit = attention(v, now);
-  if (lit.size) return lit;
+  const first = firstLit(lit);
+  if (first) return new Set([first]);
   switch (v.order.stage) {
     case 'submitted': case 'brief': return new Set(['brief']);
     case 'approved': case 'building': case 'testing': return new Set(['build']);
@@ -61,11 +67,14 @@ export type Kept = { stage: string; open: Section[]; lit: Section[] };
 
 /**
  * The sections to show open now. Nothing kept, or kept at another stage: `initialOpen`. Otherwise what the owner left
- * open, plus any section lit since (a draft that has just landed opens itself; one the owner closed while lit stays closed).
+ * open, plus the first lit section if it has just lit (a draft that has just landed opens itself; one the owner closed while lit
+ * stays closed; a later one in screen order stays closed with its light).
  */
 export function nextOpen(v: OwnerOrder, kept: Kept | null, now = Date.now()): Set<Section> {
   if (!kept || kept.stage !== v.order.stage) return initialOpen(v, now);
   const open = new Set(kept.open);
-  for (const s of attention(v, now)) if (!kept.lit.includes(s)) open.add(s);
+  const lit = attention(v, now);
+  const first = firstLit(lit);
+  if (first && !kept.lit.includes(first)) open.add(first);
   return open;
 }

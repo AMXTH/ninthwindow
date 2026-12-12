@@ -402,6 +402,9 @@ test('an order with a ready draft opens on The brief, lit; the other sections st
   await expect(fold(page, 'The brief')).toHaveAttribute('aria-expanded', 'true');
   await expect(fold(page, 'The brief')).toContainText('needs you');
   await expect(page.getByRole('textbox', { name: /Brief text/ })).toBeVisible();
+  // Clickable preview is lit too, but only the first one that needs the owner opens by itself
+  await expect(fold(page, 'Clickable preview')).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold(page, 'Clickable preview')).toContainText('needs you');
   for (const t of ['What they asked for', 'Money', 'Timeline']) await expect(fold(page, t)).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText('Client note: Darker at night')).toBeHidden();
   // tap to open, tap again to close

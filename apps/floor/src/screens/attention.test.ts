@@ -78,6 +78,12 @@ describe('initialOpen: what is open on arrival', () => {
     expect(initialOpen(submitted({ drafts: [draft(1, 'ready')] }), NOW)).toEqual(set('brief'));
   });
 
+  it('only the first lit section in screen order opens; the others keep their light', () => {
+    const v = submitted({ drafts: [draft(1, 'ready')], addPreview: true, sketches: [] });
+    expect(attention(v, NOW)).toEqual(set('brief', 'preview'));
+    expect(initialOpen(v, NOW)).toEqual(set('brief'));
+  });
+
   it("with nothing to do, the stage's main section", () => {
     expect(initialOpen(submitted(), NOW)).toEqual(set('brief'));
     expect(initialOpen(orderView({ stage: 'brief', dueAt: far }, { briefs: [sent(1, '2026-12-11T12:00:00Z')] }), NOW)).toEqual(set('brief'));
@@ -102,6 +108,9 @@ describe('nextOpen: the open sections kept on the phone until the stage changes'
     expect(nextOpen(v, { stage: 'submitted', open: ['timeline'], lit: [] }, NOW)).toEqual(set('timeline'));
     const ready = submitted({ drafts: [draft(1, 'ready')] });
     expect(nextOpen(ready, { stage: 'submitted', open: ['timeline'], lit: [] }, NOW)).toEqual(set('timeline', 'brief'));
+    // a section lit later in screen order than one already lit stays closed
+    const both = submitted({ drafts: [draft(1, 'ready')], addPreview: true, sketches: [] });
+    expect(nextOpen(both, { stage: 'submitted', open: ['brief'], lit: ['brief'] }, NOW)).toEqual(set('brief'));
     // closed by the owner while lit: it stays closed
     expect(nextOpen(ready, { stage: 'submitted', open: [], lit: ['brief'] }, NOW)).toEqual(set());
   });
