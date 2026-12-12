@@ -34,7 +34,8 @@ interface Copy {
 
 // Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
 // brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
-// until (the second chance's last day, spec §13: Confirm your card becomes the button); hold_lapsed: until.
+// until (the second chance's last day, spec §13: Confirm your card becomes the button), sketch (the Clickable preview's
+// address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out); hold_lapsed: until.
 
 /** Plan 3 design §5: how rounds work, in the delivery email and each "We've got your round". */
 export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
@@ -56,6 +57,7 @@ function briefCopy(subject: string, intro: string, v: Record<string, string>): C
       ...(v.hold_expired && v.until ? [`Do this by ${v.until}.`] : []),
     ],
     cta: { label: v.hold_expired && v.until ? 'Confirm your card' : 'Read and approve your brief', urlVar: 'link' },
+    links: [{ label: 'Tap through your preview', urlVar: 'sketch' }],
   };
 }
 const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {

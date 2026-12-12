@@ -67,8 +67,8 @@ Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a t
   assertEquals(body.summary[0].key, 'purpose');
   assertEquals(body.refLinks, [{ url: 'https://example.com/a', note: 'like this' }]);
   assertEquals(body.briefs, [
-    { version: 1, markdown: '# One', pdfUrl: 'https://signed.test/briefs/x/v1.pdf?expiresIn=600', counted: false, createdAt: '2026-12-05T10:00:00Z' },
-    { version: 2, markdown: null, pdfUrl: 'https://signed.test/briefs/x/v2.pdf?expiresIn=600', counted: true, createdAt: '2026-12-05T12:00:00Z' },
+    { version: 1, markdown: '# One', pdfUrl: 'https://signed.test/briefs/x/v1.pdf?expiresIn=600', counted: false, createdAt: '2026-12-05T10:00:00Z', draftId: null, example: false },
+    { version: 2, markdown: null, pdfUrl: 'https://signed.test/briefs/x/v2.pdf?expiresIn=600', counted: true, createdAt: '2026-12-05T12:00:00Z', draftId: null, example: false },
   ]);
   assertEquals(body.timeline, [
     { kind: 'order_created', at: '2026-12-04T10:00:00Z', text: 'Order placed' },
@@ -578,4 +578,175 @@ Deno.test('delete_test: busy while a build is open (nothing removed); a storage 
   assertEquals([res.status, await res.json()], [200, { deleted: true, cleanup: 'later' }]);
   assertEquals([m.s.db.orders.length, m.s.db.objects.size], [0, 0]);
   assertEquals(m.s.db.cleanups.map((c) => [c.status, c.attempts]), [['failed', 1]], 'the hourly job retries it within the hour');
+});
+
+// ---------- Plan 3a-3 Task 6: drafts, Redraft, examples, the preview's money ----------
+
+const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5' };
+/** A finished draft of the order: queued, claimed, then ready (or failed with an error code). */
+async function draft(s: ReturnType<typeof setupOwner>, orderId: string, note: string | null, ok = true) {
+  const { draftId } = await s.db.queueBriefDraft(orderId, note);
+  await s.db.claimBriefDraft(draftId!);
+  await s.db.finishBriefDraft(draftId!, ok ? READY : { error: 'claude_timeout', model: 'claude-opus-5-5' });
+  return draftId!;
+}
+/** The owner kit, answering the brief-draft kick (recorded). */
+function kicks() {
+  const sent: { url: string; secret: string | null; body: unknown }[] = [];
+  const s = setupOwner({
+    env: { DAILY_CRON_SECRET: 'cron-secret' },
+    other: (url, init) => {
+      if (url !== 'https://proj.supabase.co/functions/v1/brief-draft') return undefined;
+      sent.push({ url, secret: (init?.headers as Record<string, string>)['x-cron-secret'] ?? null, body: JSON.parse(String(init?.body)) });
+      return Response.json({ ok: true });
+    },
+  });
+  return { s, sent };
+}
+
+Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sketchUrl, sketches, previewRefund; briefs carry draftId and example', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, build_plan: 'Plan', preview_refund: null });
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.drafts, body.addPreview, body.sketchUrl, body.sketches, body.previewRefund], [[], true, null, [], null]);
+
+  const first = await draft(s, o.id, null);
+  for (const note of ['simpler', 'three screens', 'no maps']) await draft(s, o.id, note);
+  await draft(s, o.id, 'bolder', false);
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://sketch.nw-abcdefghij.pages.dev', commit: 'a'.repeat(40), summary: null });
+  await s.db.startBuild(o.id, 'sketch', 'owner', 'again');
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# Sent', pdfPath: 'p.pdf', force: false, draftId: first });
+  await s.db.setBriefExample(1, true);
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts.length, 5);
+  assertEquals(body.drafts.map((d: { n: number }) => d.n), [5, 4, 3, 2, 1]);
+  assertEquals(body.drafts[0], {
+    id: 5, n: 5, status: 'failed', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: 'bolder', createdAt: T0ISO,
+  });
+  assertEquals(body.drafts[4], {
+    id: first, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', brief: READY.brief, buildPlan: READY.buildPlan,
+    ownerNote: null, createdAt: T0ISO,
+  });
+  assertEquals([body.addPreview, body.sketchUrl, body.previewRefund], [true, 'https://sketch.nw-abcdefghij.pages.dev', null]);
+  assertEquals(body.sketches, [{ id: 2, status: 'starting', createdAt: T0ISO }, { id: 1, status: 'ok', createdAt: T0ISO }], 'newest first');
+  assertEquals(body.briefs.map((b: { draftId: number | null; example: boolean }) => [b.draftId, b.example]), [[first, true]]);
+  const plain = await seedOrder(s.db, { number: 2 });
+  body = await (await call(s, { orderId: plain.id })).json();
+  assertEquals([body.drafts, body.addPreview, body.sketchUrl, body.sketches, body.previewRefund], [[], false, null, [], null]);
+});
+const T0ISO = '2026-12-06T10:00:00.000Z';
+
+Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {
+  const { s, sent } = kicks();
+  const o = await seedOrder(s.db, { stage: 'submitted' });
+  await draft(s, o.id, null);
+  const res = await call(s, { orderId: o.id, action: 'redraft', note: '  simpler, 3 screens  ' });
+  assertEquals([res.status, await res.json()], [200, { draftId: 2 }]);
+  const d = s.db.briefDrafts.find((x) => x.id === 2)!;
+  assertEquals([d.n, d.status, d.owner_note], [2, 'queued', 'simpler, 3 screens']);
+  assertEquals(sent, [{ url: 'https://proj.supabase.co/functions/v1/brief-draft', secret: 'cron-secret', body: { draftId: 2 } }]);
+});
+
+Deno.test('redraft: 409 busy while a draft is open, limit after 5, wrong_stage past the brief; nothing kicked', async () => {
+  const { s, sent } = kicks();
+  const o = await seedOrder(s.db, { stage: 'brief' });
+  await s.db.queueBriefDraft(o.id, null); // draft 1, still queued
+  let res = await call(s, { orderId: o.id, action: 'redraft', note: 'simpler' });
+  assertEquals([res.status, await res.json()], [409, { error: 'busy' }]);
+  await s.db.claimBriefDraft(1);
+  await s.db.finishBriefDraft(1, READY);
+  for (const note of ['a', 'b', 'c', 'd']) await draft(s, o.id, note);
+  res = await call(s, { orderId: o.id, action: 'redraft', note: 'e' });
+  assertEquals([res.status, await res.json()], [409, { error: 'limit' }]);
+  const late = await seedOrder(s.db, { number: 2, stage: 'approved' });
+  res = await call(s, { orderId: late.id, action: 'redraft', note: 'simpler' });
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
+  res = await call(s, { orderId: crypto.randomUUID(), action: 'redraft', note: 'simpler' });
+  assertEquals(res.status, 404);
+  assertEquals(sent.length, 0);
+});
+
+Deno.test('redraft: the note must be 1 to 500 characters once trimmed (400 note), checked before the database', async () => {
+  const { s, sent } = kicks();
+  const o = await seedOrder(s.db, { stage: 'submitted' });
+  for (const note of ['', '   ', 'x'.repeat(501), '🌱'.repeat(501)]) {
+    const res = await call(s, { orderId: o.id, action: 'redraft', note });
+    assertEquals([res.status, await res.json()], [400, { error: 'note' }], `${note.length}`);
+  }
+  for (const body of [{ orderId: o.id, action: 'redraft' }, { orderId: o.id, action: 'redraft', note: 5 }, { orderId: o.id, action: 'redraft', note: 'x', reveal: true }]) {
+    assertEquals((await call(s, body)).status, 400, JSON.stringify(body));
+  }
+  assertEquals([s.db.briefDrafts.length, sent.length], [0, 0]);
+  const ok = await call(s, { orderId: o.id, action: 'redraft', note: '🌱'.repeat(500) });
+  assertEquals(ok.status, 200, 'counted in characters, as the database counts them');
+});
+
+Deno.test('example: turns Use as example on and off for a brief version; 404 unknown version, 409 pdf_only, 400 bad bodies', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted' });
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: 'a.pdf', force: false });
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 1, markdown: null, pdfPath: 'b.pdf', force: false });
+  let res = await call(s, { orderId: o.id, action: 'example', briefVersion: 1, on: true });
+  assertEquals([res.status, await res.json()], [200, { briefVersion: 1, example: true }]);
+  assertEquals(s.db.briefs[0].example, true);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_example').map((e) => e.detail), [{ version: 1, on: true }]);
+  res = await call(s, { orderId: o.id, action: 'example', briefVersion: 1, on: false });
+  assertEquals([res.status, await res.json()], [200, { briefVersion: 1, example: false }]);
+  assertEquals(s.db.briefs[0].example, false);
+  res = await call(s, { orderId: o.id, action: 'example', briefVersion: 2, on: true });
+  assertEquals([res.status, await res.json()], [409, { error: 'pdf_only' }]);
+  res = await call(s, { orderId: o.id, action: 'example', briefVersion: 3, on: true });
+  assertEquals([res.status, await res.json()], [404, { error: 'not_found' }]);
+  for (const body of [{ orderId: o.id, action: 'example', briefVersion: 1 }, { orderId: o.id, action: 'example', briefVersion: 0, on: true },
+    { orderId: o.id, action: 'example', briefVersion: 1.5, on: true }, { orderId: o.id, action: 'example', briefVersion: '1', on: true },
+    { orderId: o.id, action: 'example', briefVersion: 1, on: 'yes' }]) {
+    assertEquals((await call(s, body)).status, 400, JSON.stringify(body));
+  }
+});
+
+/** A paid order at approved whose fee payment also paid the $20 preview (the order_created event records it). */
+async function previewOrder(m: ReturnType<typeof money>, over: Record<string, unknown> = {}) {
+  const o = await seedOrder(m.s.db, { ...PAID, stage: 'approved', app_slug: null, add_preview: true, brief_version: 1, ...over });
+  m.s.db.orderEvents.push({ order_id: o.id, kind: 'order_created', detail: { fee_cents: 1500, hold_cents: 8400, preview_cents: 2000 }, at: '2026-12-04T10:00:00Z' });
+  return o;
+}
+
+Deno.test('cancel_refund feeToo, preview order, no sketch sent: the fee intent refunds fee + $20; the owed refund is recorded and its alert closed', async () => {
+  const m = money();
+  const o = await previewOrder(m, { preview_refund: 'owed' });
+  await m.s.db.addOwnerAlert({ orderId: o.id, kind: 'preview_refund', dedupeKey: `preview_refund:${o.id}`, priority: 0, title: 't' });
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals([res.status, await res.json()], [200, { stage: 'declined', paymentState: 'refunded', refundedCents: 11900, feeToo: true, cleanup: 'none' }]);
+  assertEquals(m.refunds.map((r) => [r.intent, r.amount]), [['pi_hold_1', '8400'], ['pi_fee_1', '3500']]);
+  assertEquals(o.preview_refund, 'refunded');
+  assertEquals(m.s.db.ownerAlerts.filter((a) => !a.dismissed_at).length, 0);
+  assert(m.mail[0].text.includes('refunded $119.00'), m.mail[0].text);
+});
+
+Deno.test('cancel_refund feeToo, preview order with the sketch sent: the $20 is kept (fee only)', async () => {
+  const m = money();
+  const o = await previewOrder(m, { sketch_url: 'https://sketch.nw-abcdefghij.pages.dev' });
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 9900]);
+  assertEquals(m.refunds.map((r) => [r.intent, r.amount]), [['pi_hold_1', '8400'], ['pi_fee_1', '1500']]);
+  assertEquals(o.preview_refund ?? null, null);
+});
+
+Deno.test('cancel_refund feeToo, preview order whose $20 was refunded by hand (Done): only the fee is refunded now', async () => {
+  const m = money();
+  const o = await previewOrder(m, { preview_refund: 'refunded' });
+  m.byHand('pi_fee_1', 2000); // the owner's refund in the Stripe dashboard
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: true });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 9900]);
+  assertEquals(m.refunds.map((r) => [r.intent, r.amount]), [['pi_hold_1', '8400'], ['pi_fee_1', '1500']], 'the fee intent ends fully refunded, the $20 once');
+});
+
+Deno.test('cancel_refund without feeToo never refunds the $20; a preview order not sent yet keeps its owed state', async () => {
+  const m = money();
+  const o = await previewOrder(m, { preview_refund: 'owed' });
+  const res = await call(m.s, { orderId: o.id, action: 'cancel_refund', confirm: '1001', feeToo: false });
+  assertEquals([res.status, (await res.json()).refundedCents], [200, 8400]);
+  assertEquals(m.refunds.map((r) => [r.intent, r.amount]), [['pi_hold_1', '8400']]);
+  assertEquals(o.preview_refund, 'owed');
 });

@@ -44,7 +44,7 @@ export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved',
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
 export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started' | 'handover_sent', AlertKind[]> = {
-  brief_sent: ['new_order', 'brief_due'],
+  brief_sent: ['new_order', 'brief_due', 'draft_ready', 'draft_failed'],
   approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],

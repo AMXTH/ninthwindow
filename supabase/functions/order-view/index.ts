@@ -57,6 +57,7 @@ function gistOf(markdown: string | null | undefined): string | null {
  * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
  * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and
  * downloadUrl, a 10-minute signed URL for the handover zip, only when complete and before hostedUntil.
+ * sketchUrl (plan 3a-3): the Clickable preview's address, once a brief was sent and while the sketch is ok; else null.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -115,6 +116,8 @@ export function makeHandler(deps: Deps) {
           return null;
         })
         : null,
+      // the Clickable preview (plan 3a-3 §5): only once the owner's Send brief went out, and only an ok sketch
+      sketchUrl: (o.brief_version ?? 0) > 0 && o.sketch_url ? o.sketch_url : null,
     });
     if (o.brief_path) {
       // the current version's text; a PDF-only brief (or an order from before versions) has none

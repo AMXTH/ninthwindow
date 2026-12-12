@@ -268,3 +268,14 @@ Deno.test('order_received for a preview order mentions the Clickable preview and
   const plain = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001' }, []);
   assert(!plain.html.includes('Clickable preview'));
 });
+
+Deno.test('brief emails (3a-3): an ok sketch adds the "Tap through your preview" link; none without it', () => {
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    const r = renderEmail(t, { ...BRIEF_VARS, sketch: 'https://sketch.nw-abcdefghij.pages.dev' });
+    assertStringIncludes(r.text, 'Tap through your preview: https://sketch.nw-abcdefghij.pages.dev');
+    assertStringIncludes(r.html, '<a href="https://sketch.nw-abcdefghij.pages.dev" style="color:#141518">Tap through your preview</a>');
+    for (const part of [renderEmail(t, BRIEF_VARS).text, renderEmail(t, { ...BRIEF_VARS, sketch: '' }).html]) {
+      assert(!part.includes('Tap through your preview'));
+    }
+  }
+});

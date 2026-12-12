@@ -5,8 +5,8 @@ import { makeHandler as view } from './index.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
   'secondChanceUntil', 'closedBriefOnly', 'briefGist',
-  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl'];
-const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null };
+  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'sketchUrl'];
+const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, sketchUrl: null };
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -276,4 +276,14 @@ Deno.test('order-view: a failing rounds count or list hides those parts only, wi
     assertEquals([res.status, b.roundsLeft, b.roundsMax, b.perDay, b.rounds, b.appUrl], [200, null, null, null, [], 'https://nw-abcdefghij.pages.dev']);
   });
   assertEquals(logs, 'rounds_left_failed\nrounds_list_failed');
+});
+
+Deno.test('order-view (3a-3): sketchUrl only once a brief was sent and the sketch is ok', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: 'https://sketch.nw-abcdefghij.pages.dev' });
+  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, null, 'made, but the owner has not sent the brief');
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: `${o.id}/v1-x.pdf`, force: false });
+  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, 'https://sketch.nw-abcdefghij.pages.dev');
+  o.sketch_url = null; // no ok sketch
+  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, null);
 });
