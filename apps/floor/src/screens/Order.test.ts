@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerOrder } from '../api.ts';
-import { askedSummary, briefSummary, closedWords, closePrompt, moneySummary, paymentLine, roundsSummary } from './Order.tsx';
+import { askedSummary, briefSummary, closedWords, closePrompt, moneySummary, paymentLine, previewLine, roundsSummary } from './Order.tsx';
 import { orderView, round } from './fixtures.ts';
 import { BUILD_ERROR, BUILD_WORDS } from './parts.tsx';
 
@@ -60,6 +60,18 @@ describe('the fold-out rows\' short status (plan 3a-3 §7)', () => {
     expect(moneySummary(orderView({ paymentState: 'captured' }), NOW)).toBe('$99 paid');
     expect(moneySummary(orderView({ stage: 'declined', paymentState: 'released' }, { previewRefund: 'owed' }), NOW)).toBe('Refund the $20');
     expect(moneySummary(orderView({ paymentState: 'refunding' }), NOW)).toBe('Refund needed');
+  });
+  it('money: the $20 Clickable preview counts in what was paid, until it is refunded', () => {
+    const pv = { addPreview: true };
+    expect(moneySummary(orderView({ paymentState: 'fee_paid' }, pv), NOW)).toBe('$35 paid');
+    expect(moneySummary(orderView({ paymentState: 'held' }, pv), NOW)).toBe('$35 paid · $84 held');
+    expect(moneySummary(orderView({ paymentState: 'hold_expired' }, pv), NOW)).toBe('$35 paid · hold expired');
+    expect(moneySummary(orderView({ paymentState: 'released' }, pv), NOW)).toBe('$35 paid · hold released');
+    expect(moneySummary(orderView({ paymentState: 'captured' }, pv), NOW)).toBe('$119 paid');
+    expect(moneySummary(orderView({ paymentState: 'released' }, { addPreview: true, previewRefund: 'refunded' }), NOW)).toBe('$15 paid · hold released');
+    expect(previewLine(orderView({ paymentState: 'held' }, pv))).toBe('The Clickable preview: $20 paid');
+    expect(previewLine(orderView({ paymentState: 'released' }, { addPreview: true, previewRefund: 'refunded' }))).toBe('The Clickable preview: $20 refunded');
+    expect(previewLine(orderView({ paymentState: 'held' }))).toBe(null);
   });
   it('brief: the newest draft since the last send, else the due time or the version sent', () => {
     const sub = { stage: 'submitted' as const, dueAt: '2026-12-08T15:00:00Z' };

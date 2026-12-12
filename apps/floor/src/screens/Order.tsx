@@ -74,12 +74,23 @@ export const closePrompt = (o: OwnerOrder['order']) => o.paymentState === 'held'
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-/** The Money row's short status: "$15 paid · $84 held", "Refund needed", "Refund the $20". */
+/** The Clickable preview's price (settings prices.*.preview, 2000 cents in both tiers), paid at checkout beside the fee. */
+const PREVIEW_CENTS = 2000;
+/** What the preview add-on adds to the money paid: $20 while it is kept, nothing once refunded or never bought. */
+const previewPaid = (v: OwnerOrder) => (v.addPreview && v.previewRefund !== 'refunded' ? PREVIEW_CENTS : 0);
+
+/** The Money fold's preview line: "The Clickable preview: $20 paid" (or refunded); null without the add-on. */
+export function previewLine(v: OwnerOrder): string | null {
+  if (!v.addPreview) return null;
+  return `The Clickable preview: ${dollars(PREVIEW_CENTS)} ${v.previewRefund === 'refunded' ? 'refunded' : 'paid'}`;
+}
+
+/** The Money row's short status: "$15 paid · $84 held" ("$35 paid" with the $20 preview), "Refund needed", "Refund the $20". */
 export function moneySummary(v: OwnerOrder, now = Date.now()): string {
   const o = v.order;
   if (o.paymentState === 'refunding') return 'Refund needed';
   if (v.previewRefund === 'owed') return 'Refund the $20';
-  const fee = dollars(o.feeCents);
+  const fee = dollars(o.feeCents + previewPaid(v));
   const hold = dollars(o.holdCents);
   switch (o.paymentState) {
     case 'held': return o.holdExpiresAt && Date.parse(o.holdExpiresAt) <= now ? `${fee} paid · hold ran out` : `${fee} paid · ${hold} held`;
@@ -87,7 +98,7 @@ export function moneySummary(v: OwnerOrder, now = Date.now()): string {
     case 'hold_failed': return `${fee} paid · hold failed`;
     case 'hold_expired': return `${fee} paid · hold expired`;
     case 'capturing': return `taking ${hold}`;
-    case 'captured': return `${dollars(o.feeCents + o.holdCents)} paid`;
+    case 'captured': return `${dollars(o.feeCents + o.holdCents + previewPaid(v))} paid`;
     case 'releasing': return `${fee} paid · releasing hold`;
     case 'released': return `${fee} paid · hold released`;
     case 'refunded': return 'Refunded';
@@ -448,6 +459,7 @@ export function Order({ id }: { id: string }) {
         ))}
       <Fold {...fold('money')} title="Money" summary={moneySummary(v)}>
         <p className="fl-pay" data-testid="payment">{paymentLine(o)}</p>
+        {previewLine(v) && <p className="nw-sm" data-testid="preview-paid">{previewLine(v)}</p>}
         {v.previewRefund === 'owed' && <p className="nw-error" role="status">Refund the $20 in Stripe</p>}
         <MoneyPanel key={`money-${o.id}`} order={v} onChanged={load.reload} />
       </Fold>
