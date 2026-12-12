@@ -15,7 +15,7 @@ Every plan fits inside this cap. It keeps each app to something one robot build 
 
 - **One main purpose.** "Track when I water my plants" is one purpose. "Plants, meal plans and a budget" is three apps: pick the one the client cares about most.
 - **At most 5 main screens.** Settings and an about screen do not count toward the five.
-- **Phone-only.** Data stays on the phone. No accounts, no sign-in, no sharing between people, no outside service that needs a key or a subscription.
+- **Phone-only.** Data stays on the phone. No accounts, no sign-in, no shared data or live sharing between people (that needs a server), no outside service that needs a key or a subscription. Sending something through the phone's own share sheet or an exported file is fine.
 - **Anything the phone's browser can do.** Camera, microphone, recording and playing sound, notifications, vibration, working offline, exporting and importing a file.
 - **Fits one robot build.** React and the browser's own features only. The robot cannot add libraries, so nothing in the plan may need one.
 
@@ -47,12 +47,12 @@ The draft writer names the hero gadget in the brief in one or two sentences, so 
 
 ## A second layer
 
-The app does its job and also invites a little exploring. It should leave people with an idea, a pattern or a small spark, and where it fits, bring them closer to someone.
+The app does its job and also invites a little exploring. It should leave people with an idea, a pattern or a small spark, and where it fits, bring them closer to someone through a hand-off the client makes themselves (never a server feature).
 
 - A pattern it notices: "You water most on Sundays." "Your best practice days follow a rest day."
 - A "try this" nudge, offered once and easy to dismiss.
 - A view that shows the same data a new way: a week as a ring, a year as a field of dots.
-- A way to share something by the phone's own share sheet or an exported file, never through an account.
+- A way to send something the client made through the phone's own share sheet or as an exported file they send themselves, never through an account or a server.
 
 Keep it quiet. The second layer is found, not pushed. It never blocks the main job, never nags, and never needs the network.
 
@@ -88,7 +88,7 @@ Ideas to choose from (or invent one in the same spirit):
 - Motion timed on 153 ms.
 - A loader of 9 dots.
 - A tiny cube on the about screen that, when held, shows one line of maths.
-- A total or a counter that rolls over at 9 with a soft glow.
+- A counter that glows softly each time it passes a multiple of 9 (the number itself is unchanged).
 
 Facts a mint may show (each one checked):
 
