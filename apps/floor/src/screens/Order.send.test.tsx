@@ -185,6 +185,24 @@ describe('BriefComposer: drafts', () => {
     expect(host.textContent).toContain("The build plan wasn't saved");
   });
 
+  it('keeps the plan text in the box when the server did not save it', async () => {
+    await openWith((path) => (path === 'owner-order' ? withDrafts([draft()]) : { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true, planSaved: false }));
+    act(() => button('Send brief')!.click());
+    await flush();
+    expect(host.textContent).toContain("It's still in the box");
+    expect(host.textContent).not.toContain('Build section');
+    expect(localStorage.getItem('nw-floor-plan-o1')).toBe('Screens (3): Today, Shelf, Plant');
+  });
+
+  it('a saved plan is not replaced by a landing draft; Use draft offers it', async () => {
+    await openWith(() => withDrafts([draft()], { buildPlan: 'My saved plan' }));
+    expect(planBox().value).toBe('My saved plan');
+    expect(briefBox().value).toBe('');
+    expect(button('Use draft')).toBeDefined();
+    act(() => button('Use draft')!.click());
+    expect(planBox().value).toBe('Screens (3): Today, Shelf, Plant');
+  });
+
   it('a no_preview answer asks "Send without the preview?" and Send anyway resends with withoutPreview', async () => {
     let tries = 0;
     await openWith((path) => {

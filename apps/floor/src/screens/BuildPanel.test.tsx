@@ -26,6 +26,20 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
+describe('BuildPanel plan editor', () => {
+  it('shows no plan editor before approval: the brief box is the only one', () => {
+    for (const stage of ['submitted', 'brief'] as const) {
+      render(stage);
+      expect(host.querySelector('textarea')).toBeNull();
+      expect(keys()).not.toContain('Save plan');
+      expect(host.textContent).toContain('The build plan is in The brief.');
+    }
+    render('approved');
+    expect(host.querySelector('textarea')).not.toBeNull();
+    expect(keys()).toContain('Save plan');
+  });
+});
+
 describe('BuildPanel keys by stage', () => {
   it('Deliver appears only at testing, beside Send back', () => {
     for (const stage of ['approved', 'building'] as const) {

@@ -82,10 +82,11 @@ const fromDraft = (d: BriefDraft): Box => ({ text: d.brief ?? '', plan: d.buildP
  * (a Redraft refreshes the box). Anything the owner typed or pasted wins and is never overwritten (Review Focus 2):
  * the draft is only marked seen, and "Use draft" offers it.
  */
-function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[]): Box {
+function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[], saved: string | null): Box {
   if (!d || d.id === b.seen) return b;
   const src = drafts.find((x) => x.id === b.from);
-  const empty = b.text.trim() === '' && (b.plan === null || b.plan.trim() === '');
+  // a plan already saved on the server counts as the owner's text: the draft's plan never replaces it
+  const empty = b.text.trim() === '' && (b.plan === null || b.plan.trim() === '') && (saved ?? '').trim() === '';
   const unedited = !!src && b.text === (src.brief ?? '') && (b.plan ?? '') === (src.buildPlan ?? '');
   return empty || unedited ? fromDraft(d) : { ...b, seen: d.id };
 }
@@ -112,7 +113,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged }: {
   const drafts = view.drafts ?? [];
   const { offered, pending, failed } = pickDraft(view);
   const [tab, setTab] = useState<'text' | 'pdf'>('text');
-  const [box, setBox] = useState<Box>(() => meet(readBox(order.id), offered, drafts));
+  const [box, setBox] = useState<Box>(() => meet(readBox(order.id), offered, drafts, view.buildPlan));
   const [pdf, setPdf] = useState<File | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -130,7 +131,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged }: {
 
   // A draft that lands while the screen is open (the 10 s look-again) meets the box as on arrival.
   useEffect(() => {
-    setBox((b) => meet(b, offered, drafts));
+    setBox((b) => meet(b, offered, drafts, view.buildPlan));
   }, [offered?.id]); // only when the offered draft changes: the box's own edits must not re-run it
 
   useEffect(() => {
@@ -183,10 +184,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged }: {
         ...(tab === 'pdf' ? { timeoutMs: UPLOAD_TIMEOUT_MS } : {}),
       });
       setConfirm(null);
-      setBox((b) => ({ ...b, text: tab === 'text' ? '' : b.text, plan: null, from: tab === 'text' ? null : b.from }));
+      setBox((b) => ({ ...b, text: tab === 'text' ? '' : b.text, plan: r.planSaved === false ? b.plan : null, from: tab === 'text' ? null : b.from }));
       if (tab === 'pdf') setPdf(null);
       setDone(`Sent. Emailed ${r.emailed ? '✓' : '—'} · Texted ${r.texted ? '✓' : '—'}`
-        + (r.planSaved === false ? ". The build plan wasn't saved: save it in the Build section." : ''));
+        + (r.planSaved === false ? ". The build plan wasn't saved. It's still in the box; send again or try later." : ''));
       onSent();
     } catch (e) {
       if (e instanceof OwnerError && e.code === 'stale') {

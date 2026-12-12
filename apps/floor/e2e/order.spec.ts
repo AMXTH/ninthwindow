@@ -521,7 +521,7 @@ test('a preview order with no sketch asks "Send without the preview?" before sen
   const confirm = page.getByRole('group', { name: 'Confirm' });
   await expect(confirm.getByText('Send without the preview?', { exact: true })).toBeVisible();
   await confirm.getByRole('button', { name: 'Send anyway' }).click();
-  await expect(page.getByText("Sent. Emailed ✓ · Texted —. The build plan wasn't saved: save it in the Build section.")).toBeVisible();
+  await expect(page.getByText("Sent. Emailed ✓ · Texted —. The build plan wasn't saved. It's still in the box; send again or try later.")).toBeVisible();
   const sends = fns.filter((c) => c.path === 'owner-brief').map((c) => sentAt(c.body));
   expect(sends.map((b) => b.withoutPreview)).toEqual([undefined, true]);
   expect(sends[1]).toMatchObject({ draftId: 7, buildPlan: 'Plan' });
