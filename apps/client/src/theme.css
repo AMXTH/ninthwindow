@@ -499,6 +499,12 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-order { gap: 12px; }
 .nw-order__part { display: grid; gap: 8px; margin-top: 10px; }
 .nw-order__h2 { font-size: 17px; margin: 0; }
+.nw-order__summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; list-style: none; }
+.nw-order__summary::-webkit-details-marker { display: none; }
+.nw-order__summary::after { content: ''; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--ink); margin-left: 12px; }
+.nw-order__fold[open] > .nw-order__summary::after { transform: rotate(180deg); }
+.nw-order__summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 4px; border-radius: 8px; }
+.nw-order__fold-body { display: grid; gap: 8px; margin-top: 4px; }
 .nw-order__steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; line-height: 1.5; }
 .nw-order__ask { padding: 12px 14px; display: grid; gap: 2px; }
 .nw-order__ask-title { font-weight: 600; color: var(--ink); }

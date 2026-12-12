@@ -580,8 +580,19 @@ export function Order({ token }: { token: string }) {
 }
 
 /** A titled part of the order page (a region named by its heading). */
-function Part({ title, children }: { title: string; children: ReactNode }) {
+/** One part of the receipt. A `folded` part starts closed behind its title (a native disclosure: tap the title to open). */
+function Part({ title, folded = false, children }: { title: string; folded?: boolean; children: ReactNode }) {
   const id = useId();
+  if (folded) {
+    return (
+      <section className="nw-order__part" aria-labelledby={id}>
+        <details className="nw-order__fold">
+          <summary className="nw-order__summary"><h2 id={id} className="nw-order__h2">{title}</h2></summary>
+          <div className="nw-order__fold-body">{children}</div>
+        </details>
+      </section>
+    );
+  }
   return (
     <section className="nw-order__part" aria-labelledby={id}>
       <h2 id={id} className="nw-order__h2">{title}</h2>
@@ -618,7 +629,7 @@ function OrderDetails({ view }: { view: OrderView }) {
         </Part>
       )}
       {(cards.length > 0 || links.length > 0 || photos > 0) && (
-        <Part title="What you asked for">
+        <Part title="What you asked for" folded>
           {cards.map((c) => (
             <Card key={c.key} className="nw-order__ask">
               <p className="nw-sm nw-order__ask-title">{c.title}</p>

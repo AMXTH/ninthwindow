@@ -270,7 +270,7 @@ test('Plan: ticking Clickable preview changes the Today line, and checkout carri
   mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
   const box = page.getByRole('checkbox', { name: /Clickable preview \+\$20/ });
   await expect(box).not.toBeChecked();
-  await expect(page.getByText("Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.")).toBeVisible();
+  await expect(page.getByText("A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your brief. Sample content, not the finished look. Not part of the plan price; refunded if we don't send it.")).toBeVisible();
   expect((await box.boundingBox())!.width).toBeGreaterThanOrEqual(44);
   await box.check();
   await expect(page.getByText('Today: $15 brief fee (credited) + $20 preview = $35')).toBeVisible();

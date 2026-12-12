@@ -502,6 +502,10 @@ test('submitted: what happens next, what you asked for, plan and payment, and wh
   await expect(steps.getByRole('listitem').nth(1)).toContainText("Approve, and we charge the $84 we're holding");
 
   const asked = section(page, 'What you asked for');
+  // starts folded so the approve buttons stay near the top; the title opens it
+  await expect(asked.getByText('A plant-care tracker')).toBeHidden();
+  await asked.getByText('What you asked for').click();
+  await expect(asked.getByText('A plant-care tracker')).toBeVisible();
   await expect(asked).toContainText("What it's for");
   await expect(asked).toContainText('A plant-care tracker');
   await expect(asked).toContainText('2 photos');

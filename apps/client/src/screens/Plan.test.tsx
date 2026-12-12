@@ -18,7 +18,7 @@ const PRICES: Prices = {
     thirty_days: { totalCents: 14900, holdCents: 13400 } },
 };
 const TODAY_TICKED = 'Today: $15 brief fee (credited) + $20 preview = $35';
-const SUB = "Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.";
+const SUB = "A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your brief. Sample content, not the finished look. Not part of the plan price; refunded if we don't send it.";
 
 let host: HTMLDivElement;
 let root: Root;

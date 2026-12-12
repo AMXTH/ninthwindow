@@ -180,7 +180,7 @@ export function Plan() {
               onChange={(e) => useFlow.getState().setPreview(e.target.checked)} />
             <span className="nw-preview__text">
               <span className="nw-preview__label">Clickable preview +{dollars(previewCents)}</span>
-              <span id={ids.previewSub} className="nw-preview__sub">Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.</span>
+              <span id={ids.previewSub} className="nw-preview__sub">A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your brief. Sample content, not the finished look. Not part of the plan price; refunded if we don't send it.</span>
             </span>
           </label>
         )}
