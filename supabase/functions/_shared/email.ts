@@ -158,7 +158,11 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   }),
   order_received: (v) => ({
     subject: `We have your order${v.number ? ` #${v.number}` : ''}`,
-    lines: [`Thank you${v.name ? `, ${v.name}` : ''}.`, 'Your brief will be ready in up to 72 hours, often sooner.'],
+    lines: [
+      `Thank you${v.name ? `, ${v.name}` : ''}.`,
+      'Your brief will be ready in up to 72 hours, often sooner.',
+      ...(v.preview ? ["You added the Clickable preview ($20): a tappable sketch of your main screens, sent with your brief. The $20 is kept once it's sent."] : []),
+    ],
     steps: [
       'We write your brief: a plan of your app.',
       "You read it on your order page. Approve, and we charge the amount we're holding; decline, and the hold is released and you keep the brief.",

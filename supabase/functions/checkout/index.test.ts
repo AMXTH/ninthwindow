@@ -214,3 +214,34 @@ Deno.test('texts on, consent ticked, bad or missing number: 400 bad_phone and no
     assertEquals(s.stripe.length, 0);
   }
 });
+
+Deno.test('Clickable preview: a second line item, metadata preview, and the hold stays total - fee', async () => {
+  const s = setup();
+  await seed(s.db);
+  const quote = { ...base.quote, previewCents: 2000 };
+  assertEquals((await checkout(s.deps)(post({ ...base, preview: true, quote }))).status, 200);
+  const b = s.stripe[0].body;
+  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1500');
+  assertEquals(b.get('line_items[1][quantity]'), '1');
+  assertEquals(b.get('line_items[1][price_data][currency]'), 'usd');
+  assertEquals(b.get('line_items[1][price_data][unit_amount]'), '2000');
+  assertEquals(b.get('line_items[1][price_data][product_data][name]'), 'Clickable preview: a tappable sketch of your main screens');
+  assertEquals([b.get('metadata[preview]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['2000', '1500', '9900', '8400']);
+  // without the box: one line item and preview '0'
+  const t = setup();
+  await seed(t.db);
+  assertEquals((await checkout(t.deps)(post(base))).status, 200);
+  assertEquals(t.stripe[0].body.get('line_items[1][quantity]'), null);
+  assertEquals(t.stripe[0].body.get('metadata[preview]'), '0');
+});
+
+Deno.test('Clickable preview: price_changed when the shown preview price differs or is missing; nothing is created', async () => {
+  const s = setup();
+  await seed(s.db);
+  for (const [i, previewCents] of ([1500, undefined] as (number | undefined)[]).entries()) {
+    const res = await checkout(s.deps)(post({ ...base, preview: true, quote: { ...base.quote, previewCents } }, `5.5.5.${i}`));
+    assertEquals(res.status, 409);
+    assertEquals(await res.json(), { error: 'price_changed' });
+  }
+  assertEquals(s.stripe.length, 0);
+});

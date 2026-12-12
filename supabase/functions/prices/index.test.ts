@@ -66,7 +66,7 @@ Deno.test('prices: founding tier from the default settings, the same as checkout
   assertEquals(res.headers.get('cache-control'), 'no-store');
   assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
   assertEquals(await res.json(), {
-    tier: 'founding', feeCents: 1500,
+    tier: 'founding', feeCents: 1500, previewCents: 2000,
     plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
       thirty_days: { totalCents: 14900, holdCents: 13400 } }, smsEnabled: false,
   });
@@ -129,4 +129,9 @@ Deno.test('prices: smsEnabled follows the owner setting', async () => {
   assertEquals((await (await prices(s.deps)(req())).json()).smsEnabled, false);
   s.db.ownerSettings.smsEnabled = true;
   assertEquals((await (await prices(s.deps)(req('POST', '2.2.2.2'))).json()).smsEnabled, true);
+});
+
+Deno.test('prices: previewCents is the Clickable preview price', async () => {
+  const s = setup();
+  assertEquals((await (await prices(s.deps)(req())).json()).previewCents, 2000);
 });

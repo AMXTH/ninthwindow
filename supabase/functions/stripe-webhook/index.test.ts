@@ -506,6 +506,9 @@ Deno.test('a session that fails server-side checks creates no order and records 
   const bad: [Record<string, unknown>, Record<string, string>][] = [
     [{ payment_status: 'unpaid' }, {}],
     [{ amount_total: 100 }, {}],
+    [{ amount_total: 1500 }, { preview: '2000' }], // preview paid for but not charged
+    [{ amount_total: 3500 }, { preview: '1500' }], // charged amount != fee + preview
+    [{}, { preview: '20.5' }],
     [{ currency: 'eur' }, {}],
     [{}, { plan: 'gold' }],
     [{}, { tier: 'vip' }],
@@ -882,4 +885,24 @@ Deno.test('checkout.session.completed: a retried test-mode event after a crash s
   s.db.markTestOrder = mark;
   await captureLogs(async () => assertEquals((await deliver(s.deps, ev)).status, 200));
   assertEquals(s.db.orders[0].test, true);
+});
+
+Deno.test('a preview order: amount_total = fee + preview creates an order with add_preview; the hold stays total - fee', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session({ amount_total: 3500 }, { preview: '2000' })))).status, 200);
+  assertEquals(s.db.orders.length, 1);
+  const o = s.db.orders[0];
+  assertEquals([o.add_preview, o.fee_cents, o.hold_cents, o.total_cents], [true, 1500, 8400, 9900]);
+  assertEquals(s.holdPosts()[0].body.get('amount'), '8400');
+  assert(s.emails.some((e) => e.text.includes('Clickable preview')));
+});
+
+Deno.test('no preview in metadata (older sessions) or preview 0: amount_total = fee, add_preview false', async () => {
+  for (const meta of [{}, { preview: '0' }] as Record<string, string>[]) {
+    const s = setup();
+    await seedDraft(s.db);
+    await deliver(s.deps, event('evt_1', 'checkout.session.completed', session({}, meta)));
+    assertEquals(s.db.orders[0].add_preview, false);
+  }
 });

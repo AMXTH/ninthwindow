@@ -217,6 +217,8 @@ export interface NewOrder {
   customer: string | null;
   feeIntent: string | null;
   paymentMethod: string | null;
+  /** The Clickable preview price paid with the fee, in cents; 0 when not bought. */
+  preview: number;
 }
 
 /** created: new order. existing: this session's order (retry). duplicate: the draft was already paid under another
@@ -669,7 +671,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const rows = must(await sb.rpc('create_order_from_checkout', {
         p_event_id: o.eventId, p_session_id: o.sessionId, p_draft: o.draftId, p_plan: o.plan, p_tier: o.tier,
         p_fee: o.fee, p_total: o.total, p_hold: o.hold, p_email: o.email, p_first_name: o.firstName, p_token_hash: o.tokenHash,
-        p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod, p_preview: 0,
+        p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod, p_preview: o.preview,
       })) as { order_id: string | null; created: boolean; outcome: CheckoutOutcome }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return { orderId: rows[0].order_id, created: rows[0].created, outcome: rows[0].outcome };
@@ -1576,7 +1578,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [], answers: d.answers ?? {},
         created_at: now().toISOString(), phone: d.phone ?? null, sms_consent_at: d.sms_consent_at ?? null,
-        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null, add_preview: false,
+        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null, add_preview: o.preview > 0,
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;

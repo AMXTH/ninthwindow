@@ -258,3 +258,13 @@ Deno.test('hosting_ending and order_refunded: subject and first line', () => {
   assertStringIncludes(r.text, "The brief fee ($15.00) isn't refunded.");
   assert(!renderEmail('order_refunded', { ...V, amount: '$99.00' }).text.includes('brief fee'));
 });
+
+Deno.test('order_received for a preview order mentions the Clickable preview and that it is kept once sent', () => {
+  const { html, text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', preview: '1' }, []);
+  for (const part of [html, text]) {
+    assertStringIncludes(part, 'Clickable preview');
+    assertStringIncludes(part, "kept once it's sent");
+  }
+  const plain = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001' }, []);
+  assert(!plain.html.includes('Clickable preview'));
+});
