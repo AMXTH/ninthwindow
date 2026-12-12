@@ -319,8 +319,9 @@ export interface Db {
   unsentClosedEmails(): Promise<string[]>;
   /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
-  /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
-  createUploadUrl(path: string): Promise<string>;
+  /** Signed download URL for a path in the private `uploads` bucket: 5 minutes (the owner's view of order photos), or
+   * `seconds` (brief-draft: 600, for Claude to fetch the reference photos). */
+  createUploadUrl(path: string, seconds?: number): Promise<string>;
   /** A 5-minute signed read URL for a round's note photo (the private `note-photos` bucket, paths '<order id>/…'). */
   createNotePhotoUrl(path: string): Promise<string>;
   /** A signed upload URL (Supabase's 2 hours, no upsert) for a note photo in the private `note-photos` bucket. */
@@ -563,7 +564,8 @@ export interface AlertableEvent {
 }
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
-  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy' | 'test';
+  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -730,8 +732,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         { id: string; number: number; plan: string | null; hold_intent: string | null }[] | null) ?? [];
       return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdIntent: r.hold_intent }));
     },
-    async createUploadUrl(path) {
-      const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
+    async createUploadUrl(path, seconds = 300) {
+      const r = await sb.storage.from('uploads').createSignedUrl(path, seconds);
       return must(r)!.signedUrl;
     },
     async createNotePhotoUrl(path) {
@@ -1701,7 +1703,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         && ['hold_expired', 'hold_failed'].includes(o.payment_state ?? ''))
       .sort((a, b) => a.number - b.number)
       .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
-    createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
+    createUploadUrl: (path, seconds = 300) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=${seconds}`),
     createNotePhotoUrl: (path) => Promise.resolve(`https://signed.test/note-photos/${path}?expiresIn=300`),
     createNotePhotoUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/note-photos/${path}?token=t`),
     createHandoverUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/handovers/${path}?token=t&upsert=true`),

@@ -23,6 +23,9 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   promise_missed: { sound: 'siren', priority: 2 },
   cleanup_failed: { sound: 'falling', priority: 1 },
   client_happy: { sound: 'magic', priority: 0 },
+  draft_ready: { sound: 'pianobar', priority: 0 },
+  draft_failed: { sound: 'falling', priority: 0 },
+  preview_refund: { sound: 'mechanical', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -69,6 +72,9 @@ const LABEL: Record<AlertKind, string> = {
   promise_missed: 'Promise missed',
   cleanup_failed: 'Clean-up failed',
   client_happy: 'Client is happy',
+  draft_ready: 'Draft brief ready',
+  draft_failed: 'Draft failed: write it in the Claude app',
+  preview_refund: 'Refund the $20 in Stripe',
   test: 'Test alert',
 };
 

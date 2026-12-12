@@ -2,7 +2,8 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { createFakeDb } from '../_shared/db.ts';
 import { hashToken } from '../_shared/tokens.ts';
 import { cardsFromAnswers } from '../_shared/summary.ts';
-import { makeHandler as summarize, scrub } from './index.ts';
+import { scrub } from '../_shared/scrub.ts';
+import { makeHandler as summarize } from './index.ts';
 
 const T0 = new Date('2026-12-06T10:00:00Z');
 const ANSWERS = { purpose: 'Track my plants', users: 'Just me', must_haves: 'Watering alerts' };

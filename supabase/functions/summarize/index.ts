@@ -6,12 +6,12 @@ import { callClaude } from '../_shared/claude.ts';
 import { QUESTIONS, visibleQuestions } from '../_shared/questions.ts';
 import type { Answers } from '../_shared/types.ts';
 import { cardsFromAnswers, type SummaryCard } from '../_shared/summary.ts';
+import { scrub } from '../_shared/scrub.ts';
 
 /** Card updates per draft (SQL claim_rewrite_round caps the same, migration 0012). */
 const MAX_ROUNDS = 10;
 const MAX_TITLE = 120;
 const MAX_TEXT = 1500;
-const MAX_ANSWER = 1500;
 const MAX_NOTE = 500;
 const MAX_ITEMS = 20; // entries per multi-choice answer
 const MAX_PROMPT = 32_000; // total characters of client data sent to Claude
@@ -42,30 +42,6 @@ const SCHEMA = {
   required: ['cards'],
   additionalProperties: false,
 };
-
-const EMAIL_RE = /[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+/g;
-const PHONE_RE = /\+?\d[\d\s().\-]{5,}\d/g;
-const DATE_RE = /^\d{1,4}[-.]\d{1,2}[-.]\d{1,4}$/;
-
-/**
- * Best-effort removal of email addresses and phone-like numbers, plus angle brackets (our delimiters)
- * and control characters. Dates (2026-12-06) and plain numbers under 10 digits (a 1500000 budget) are kept.
- * This is a heuristic, not a guarantee; the real protection is that only answers are ever sent.
- */
-export function scrub(s: string, max = MAX_ANSWER): string {
-  return s
-    .replace(EMAIL_RE, '[removed]')
-    .replace(PHONE_RE, (m) => {
-      const digits = m.replace(/\D/g, '').length;
-      if (digits < 7 || DATE_RE.test(m)) return m;
-      if (/^\d+$/.test(m) && digits < 10) return m;
-      return '[removed]';
-    })
-    .replace(/[<>]/g, '')
-    // deno-lint-ignore no-control-regex
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
-    .slice(0, max);
-}
 
 /** Questions these answers show only (an answer to a hidden branch is dropped), string / string[] values only
  * (anything else is skipped), each passed through `clean`. */

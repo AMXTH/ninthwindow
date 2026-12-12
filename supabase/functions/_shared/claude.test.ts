@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from 'jsr:@std/assert@1';
-import { callClaude } from './claude.ts';
+import { callClaude, callClaudeJson } from './claude.ts';
 
 const schema = { type: 'object' };
 
@@ -44,4 +44,48 @@ Deno.test('failures carry content-free codes', async () => {
   assertEquals(await code((() => Promise.reject(new TypeError('secret detail'))) as unknown as typeof fetch), 'claude_network');
   assertEquals(await code((() => Promise.reject(new DOMException('x', 'TimeoutError'))) as unknown as typeof fetch), 'claude_timeout');
   assertEquals(await code((() => Promise.reject(new Error('x'))) as unknown as typeof fetch, ''), 'claude_no_key');
+});
+
+// --- callClaudeJson: structured output, adaptive thinking, server-side fallback (brief drafts) ---
+
+const jsonOpts = { model: 'claude-opus-5-5', system: 'sys', content: [{ type: 'text', text: 'hi' }], schema, maxTokens: 16_000, effort: 'medium' as const, timeoutMs: 1000 };
+const reply = (body: unknown) => (() => Promise.resolve(Response.json(body))) as unknown as typeof fetch;
+
+Deno.test('callClaudeJson posts output_config with the schema, adaptive thinking and the fallback beta; no tools', async () => {
+  let seen: { url: string; init: RequestInit } | undefined;
+  const f = ((url: string, init: RequestInit) => {
+    seen = { url, init };
+    return Promise.resolve(Response.json({
+      stop_reason: 'end_turn',
+      content: [{ type: 'thinking', thinking: '...' }, { type: 'text', text: '{"a":1}' }],
+    }));
+  }) as unknown as typeof fetch;
+  assertEquals(await callClaudeJson(jsonOpts, f, 'k'), { a: 1 });
+  assertEquals(seen!.url, 'https://api.anthropic.com/v1/messages');
+  const h = seen!.init.headers as Record<string, string>;
+  assertEquals([h['x-api-key'], h['anthropic-version'], h['anthropic-beta'], h['content-type']],
+    ['k', '2023-06-01', 'server-side-fallback-2026-07-01', 'application/json']);
+  const body = JSON.parse(seen!.init.body as string);
+  assertEquals(body, {
+    model: 'claude-opus-5-5', max_tokens: 16_000, system: 'sys', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    thinking: { type: 'adaptive' }, output_config: { effort: 'medium', format: { type: 'json_schema', schema } }, fallbacks: 'default',
+  });
+  for (const k of ['tools', 'tool_choice', 'temperature', 'top_p']) assertEquals(k in body, false);
+});
+
+Deno.test('callClaudeJson failures carry content-free codes', async () => {
+  const code = async (f: typeof fetch, key = 'k') => {
+    try { await callClaudeJson({ ...jsonOpts, timeoutMs: 30 }, f, key); } catch (e) { return (e as Error).message; }
+  };
+  assertEquals(await code(reply({ stop_reason: 'refusal', content: [] })), 'claude_refusal');
+  assertEquals(await code(reply({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"a"' }] })), 'claude_truncated');
+  assertEquals(await code(reply({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'not json' }] })), 'claude_invalid');
+  assertEquals(await code(reply({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'x' }] })), 'claude_invalid');
+  assertEquals(await code((() => Promise.resolve(new Response('', { status: 400 }))) as unknown as typeof fetch), 'claude_http');
+  assertEquals(await code((() => Promise.resolve(new Response('not json'))) as unknown as typeof fetch), 'claude_invalid');
+  assertEquals(await code((() => Promise.reject(new TypeError('secret detail'))) as unknown as typeof fetch), 'claude_network');
+  const hang = ((_u: string, init: RequestInit) =>
+    new Promise((_, rej) => init.signal!.addEventListener('abort', () => rej(new DOMException('x', 'AbortError'))))) as unknown as typeof fetch;
+  assertEquals(await code(hang), 'claude_timeout');
+  assertEquals(await code(reply({}), ''), 'claude_no_key');
 });
