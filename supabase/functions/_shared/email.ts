@@ -208,6 +208,11 @@ const P = 'margin:0 0 12px;line-height:1.5';
 const H2 = 'font-family:Urbanist,Arial,sans-serif;font-size:16px;margin:20px 0 8px';
 const cut = (t: string) => (t.length > MAX_CARD_TEXT ? `${t.slice(0, MAX_CARD_TEXT)}…` : t);
 
+/** The logo: the "Ninth" bold, "Window" regular wordmark, with the big cube under it (alt left empty: the wordmark says it). */
+const LOGO = `<p style="margin:0 0 4px;text-align:center;font-family:Urbanist,Arial,sans-serif;font-size:26px;color:#141518">`
+  + `<b style="font-weight:700">Ninth</b><span style="font-weight:400">Window</span></p>`
+  + `<p style="margin:0 0 8px;text-align:center"><img src="${EMAIL_CUBE}" width="120" height="120" alt="" style="display:inline-block;border:0"></p>`;
+
 export function renderEmail(template: EmailTemplate, vars: Record<string, string>, cards: EmailCard[] = []) {
   const c = TEMPLATES[template](vars);
   const url = c.cta ? vars[c.cta.urlVar] : undefined;
@@ -229,7 +234,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
 
   const html = `<div style="font-family:Inter,Arial,sans-serif;background:#eef0f2;padding:24px;color:#141518">`
     + `<div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:24px">`
-    + (c.internal ? '' : `<p style="margin:0 0 8px;text-align:center"><img src="${EMAIL_CUBE}" width="120" height="120" alt="NinthWindow" style="display:inline-block;border:0"></p>`)
+    + (c.internal ? '' : LOGO)
     + `<h1 style="font-family:Urbanist,Arial,sans-serif;font-size:20px;margin:0 0 12px">${esc(c.subject)}</h1>`
     + c.lines.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')
     + (c.steps

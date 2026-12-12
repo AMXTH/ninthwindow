@@ -13,10 +13,11 @@ async function sentBody(template: Parameters<typeof sendEmail>[1]) {
   return body;
 }
 
-Deno.test('client emails carry the pearl cube and reply to team@', async () => {
+Deno.test('client emails carry the wordmark above the pearl cube and reply to team@', async () => {
   const { html } = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#resume-x' });
   assertStringIncludes(html, `src="${EMAIL_CUBE}"`);
-  assertStringIncludes(html, 'alt="NinthWindow"');
+  assertStringIncludes(html, '<b style="font-weight:700">Ninth</b><span style="font-weight:400">Window</span>');
+  assert(html.indexOf('>Ninth</b>') < html.indexOf(EMAIL_CUBE), 'the wordmark sits above the cube');
   assertEquals((await sentBody('draft_saved')).reply_to, REPLY_TO);
   assertEquals((await sentBody('order_received')).reply_to, REPLY_TO);
 });
