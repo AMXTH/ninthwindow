@@ -867,3 +867,18 @@ Deno.test('drafts: a failed draft rings only while the order still waits for a b
   assertEquals(r.body.steps.drafts, { due: 2, kicked: 0, failed: 2 });
   assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${dW}`]);
 });
+
+Deno.test('drafts: a brief sent since the draft was created, order left at brief, stale-failed draft rings no draft_failed', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1004, stage: 'brief', payment_state: 'held' });
+  const { draftId } = await s.db.queueBriefDraft(o.id, null);
+  s.setClock(new Date(T0.getTime() + 5 * 60_000));
+  s.db.briefs.push({ order_id: o.id, version: 1, created_at: s.deps.now().toISOString() } as never);
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  await run(s);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  const r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
+  assertEquals((await s.db.getBriefDraft(draftId!))!.status, 'failed');
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
+});

@@ -185,8 +185,9 @@ export interface DraftResult { brief: string; buildPlan: string; fit: 'fits' | '
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
 /** SQL finish_brief_draft (0029): alert when the order still waits for a brief sent since the draft was queued. */
 export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
-/** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). */
-export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean }
+/** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). alert is true
+ * only for such a draft whose order still waits for a brief with none sent since the draft was created (finish_brief_draft's rule). */
+export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean; alert: boolean }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -1227,8 +1228,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       })) as DraftFinishOutcome;
     },
     async staleBriefDrafts() {
-      const rows = (must(await sb.rpc('stale_brief_drafts')) as { id: number; order_id: string; attempts: number; failed: boolean }[] | null) ?? [];
-      return rows.map((r) => ({ id: r.id, orderId: r.order_id, attempts: r.attempts, failed: r.failed }));
+      const rows = (must(await sb.rpc('stale_brief_drafts')) as { id: number; order_id: string; attempts: number; failed: boolean; alert: boolean }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, orderId: r.order_id, attempts: r.attempts, failed: r.failed, alert: r.alert }));
     },
     async latestBriefDrafts(orderId, limit) {
       return (must(await sb.from('brief_drafts').select(DRAFT_COLS).eq('order_id', orderId).order('n', { ascending: false })
@@ -1322,6 +1323,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   let alertSeq = 0;
   const briefs: FakeBrief[] = [];
   const briefDrafts: BriefDraftRow[] = [];
+  // SQL draft_alert_due (0029): the order still waits for a brief and none was sent since the draft was created
+  const draftAlertDue = (d: BriefDraftRow) => ['submitted', 'brief'].includes(orders.find((x) => x.id === d.order_id)?.stage ?? '')
+    && !briefs.some((b) => b.order_id === d.order_id && b.created_at >= d.created_at);
   const rekicked = new Set<number>(); // draft ids re-kicked once by staleBriefDrafts (SQL brief_drafts.rekicks)
   const MINUTE = 60_000;
   const briefObjects = new Map<string, Uint8Array>();
@@ -2450,7 +2454,6 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     finishBriefDraft(id, r) {
       const d = briefDrafts.find((x) => x.id === id);
       if (!d || d.status !== 'running') return Promise.resolve('already' as const);
-      const o = orders.find((x) => x.id === d.order_id)!;
       d.finished_at = now().toISOString();
       d.model = r.model;
       if ('error' in r) {
@@ -2462,8 +2465,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         });
         ev(d.order_id, 'draft_ready', { draft: id, n: d.n, fit: r.fit, model: r.model });
       }
-      const sentSince = briefs.some((b) => b.order_id === d.order_id && b.created_at >= d.created_at);
-      return Promise.resolve(['submitted', 'brief'].includes(o.stage) && !sentSince ? 'alert' as const : 'quiet' as const);
+      return Promise.resolve(draftAlertDue(d) ? 'alert' as const : 'quiet' as const);
     },
     staleBriefDrafts() {
       const out: StaleDraft[] = [];
@@ -2479,7 +2481,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
           Object.assign(d, { status: 'queued', started_at: now().toISOString() });
           rekicked.add(d.id);
         }
-        out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed });
+        out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed, alert: failed && draftAlertDue(d) });
       }
       return Promise.resolve(out);
     },

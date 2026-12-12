@@ -81,13 +81,13 @@ Deno.test('staleBriefDrafts: retries a stuck draft once, then fails it', async (
   clock.set('2026-12-12T10:10:00Z');
   assertEquals(await db.staleBriefDrafts(), []);
   clock.set('2026-12-12T10:20:00Z');
-  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 1, failed: false }]);
+  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 1, failed: false, alert: false }]);
   assertEquals((await db.getBriefDraft(id))!.status, 'queued');
   assertEquals(await db.staleBriefDrafts(), []);
   assertEquals(await db.claimBriefDraft(id), true);
   assertEquals((await db.getBriefDraft(id))!.attempts, 2);
   clock.set('2026-12-12T10:40:00Z');
-  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 2, failed: true }]);
+  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 2, failed: true, alert: true }]);
   const d = (await db.getBriefDraft(id))!;
   assertEquals([d.status, d.error_code], ['failed', 'stale']);
   assertEquals(db.orderEvents.filter((e) => e.kind === 'draft_failed').map((e) => e.detail.error), ['stale']);
@@ -97,10 +97,10 @@ Deno.test('staleBriefDrafts: a draft never claimed is re-kicked once, then faile
   const { db, o, clock } = await setup();
   const id = (await db.queueBriefDraft(o.id, null)).draftId!;
   clock.set('2026-12-12T10:20:00Z');
-  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 0, failed: false }]);
+  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 0, failed: false, alert: false }]);
   assertEquals((await db.getBriefDraft(id))!.status, 'queued');
   clock.set('2026-12-12T10:40:00Z');
-  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 0, failed: true }]);
+  assertEquals(await db.staleBriefDrafts(), [{ id, orderId: o.id, attempts: 0, failed: true, alert: true }]);
   const d = (await db.getBriefDraft(id))!;
   assertEquals([d.status, d.error_code, d.attempts], ['failed', 'stale', 0]);
   assertEquals(db.orderEvents.filter((e) => e.kind === 'draft_failed').map((e) => e.detail.error), ['stale']);
@@ -186,7 +186,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
     queue_brief_draft: [{ outcome: 'busy', draft_id: 7 }],
     claim_brief_draft: true,
     finish_brief_draft: 'alert',
-    stale_brief_drafts: [{ id: 7, order_id: 'o1', attempts: 1, failed: false }, { id: 8, order_id: 'o2', attempts: 0, failed: true }],
+    stale_brief_drafts: [{ id: 7, order_id: 'o1', attempts: 1, failed: false, alert: false }, { id: 8, order_id: 'o2', attempts: 0, failed: true, alert: true }],
     set_brief_example: true,
     example_briefs: [{ markdown: '# B', build_plan: '## P' }],
     set_preview_refund: false,
@@ -207,7 +207,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   assertEquals(await db.claimBriefDraft(7), true);
   assertEquals(await db.finishBriefDraft(7, DRAFT), 'alert');
   assertEquals(await db.finishBriefDraft(7, { error: 'claude_refusal', model: 'claude-sonnet-5-5' }), 'alert');
-  assertEquals(await db.staleBriefDrafts(), [{ id: 7, orderId: 'o1', attempts: 1, failed: false }, { id: 8, orderId: 'o2', attempts: 0, failed: true }]);
+  assertEquals(await db.staleBriefDrafts(), [{ id: 7, orderId: 'o1', attempts: 1, failed: false, alert: false }, { id: 8, orderId: 'o2', attempts: 0, failed: true, alert: true }]);
   assertEquals(await db.setBriefExample(3, true), true);
   assertEquals(await db.exampleBriefs(3), [{ markdown: '# B', build_plan: '## P' }]);
   assertEquals(await db.setPreviewRefund('o1', 'owed'), false);

@@ -1,6 +1,6 @@
 -- 0029: brief drafts, example briefs, the Clickable preview add-on and sketch builds
 begin;
-select plan(134);
+select plan(137);
 
 -- a1: submitted, fee paid (automatic draft, Redrafts, the 5-draft limit); a2: approved (wrong_stage); a3: submitted,
 -- held (a brief is sent before the draft lands); a4: brief, held, a slug (declined before the draft lands); a5: brief,
@@ -218,6 +218,25 @@ select is((select count(*)::int from order_events where order_id = '00000000-000
 select is((select string_agg(right(order_id::text, 2) || ':' || failed, ',' order by order_id) from s1), 'c1:false,c2:true,c4:false',
   'first sighting: c1 and c4 re-kicked (failed false), c2 failed');
 
+-- alert follows finish_brief_draft's rule: only a just-failed draft, order at submitted or brief, no brief sent since the draft
+select is((select string_agg(right(order_id::text, 2) || ':' || alert, ',' order by order_id) from s1), 'c1:false,c2:true,c4:false',
+  'first sighting: only the failed c2 (order submitted, no brief) alerts');
+select is((select alert from s2), true, 'c4 failed at stage submitted: alert');
+insert into orders(id, token_hash, stage, payment_state) values
+  ('00000000-0000-0000-0000-0000000029d1', 'h29d1', 'brief', 'fee_paid'),
+  ('00000000-0000-0000-0000-0000000029d2', 'h29d2', 'brief', 'fee_paid'),
+  ('00000000-0000-0000-0000-0000000029d3', 'h29d3', 'approved', 'held');
+insert into brief_drafts(order_id, n, status, attempts, created_at, started_at) values
+  ('00000000-0000-0000-0000-0000000029d1', 1, 'running', 2, now() - interval '40 minutes', now() - interval '20 minutes'),
+  ('00000000-0000-0000-0000-0000000029d2', 1, 'running', 2, now() - interval '40 minutes', now() - interval '20 minutes'),
+  ('00000000-0000-0000-0000-0000000029d3', 1, 'running', 2, now() - interval '40 minutes', now() - interval '20 minutes');
+insert into briefs(order_id, version, markdown, pdf_path, counted, created_at) values
+  ('00000000-0000-0000-0000-0000000029d1', 1, '# d1', 'd1/v1.pdf', true, now() - interval '30 minutes');
+create temp table s3 as select * from stale_brief_drafts();
+select is((select string_agg(right(order_id::text, 2) || ':' || failed || ':' || alert, ',' order by order_id) from s3),
+  'd1:true:false,d2:true:true,d3:true:false',
+  'failed stale: brief sent since the draft (d1) and order past brief (d3) do not alert; d2 at stage brief, no brief, does');
+
 -- start_build sketch: b1 no preview; b2 no plan; b3 the sketch flow; b4 the order moves on while a sketch runs
 insert into orders(id, token_hash, stage, payment_state, add_preview, build_plan) values
   ('00000000-0000-0000-0000-0000000029b1', 'h29b1', 'submitted', 'fee_paid', false, 'plan b1'),
@@ -311,7 +330,7 @@ select is(set_preview_refund('00000000-0000-0000-0000-0000000029f1', 'maybe'), f
 select ok((select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
     and not has_function_privilege('authenticated', f, 'execute'))
   from unnest(array['queue_brief_draft(uuid,text)', 'claim_brief_draft(bigint)',
-    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text)', 'stale_brief_drafts()', 'set_brief_example(bigint,boolean)',
+    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text)', 'stale_brief_drafts()', 'draft_alert_due(uuid,timestamptz)', 'set_brief_example(bigint,boolean)',
     'example_briefs(int)', 'set_preview_refund(uuid,text)', 'send_brief(uuid,int,text,text,boolean,bigint)',
     'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)']) f),
   'the 0029 functions: service_role only');

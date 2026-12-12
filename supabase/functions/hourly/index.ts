@@ -461,8 +461,9 @@ async function drafts(deps: Deps, run: Run) {
         continue;
       }
       c.failed++;
+      if (!d.alert) continue; // SQL decided: a brief was sent since the draft, or the order moved on
       const o = await deps.db.getOrder(d.orderId);
-      if (o && ['submitted', 'brief'].includes(o.stage)) await raiseOne(deps, run, { failed: 0 }, draftFailedAlert(o, d.id));
+      if (o) await raiseOne(deps, run, { failed: 0 }, draftFailedAlert(o, d.id));
     } catch {
       console.warn('draft_step_failed', 'error');
     }

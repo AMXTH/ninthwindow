@@ -128,6 +128,14 @@ begin
   return true;
 end $$;
 
+-- The one rule for ringing draft_ready / draft_failed: the order still waits for a brief (stage submitted or brief) and no
+-- brief was sent since the draft was created. finish_brief_draft and stale_brief_drafts both ask here.
+create function public.draft_alert_due(p_order uuid, p_draft_created timestamptz) returns boolean
+language sql stable security invoker set search_path = public, pg_temp as $$
+  select exists (select 1 from orders o where o.id = p_order and o.stage in ('submitted', 'brief'))
+    and not exists (select 1 from briefs b where b.order_id = p_order and b.created_at >= p_draft_created)
+$$;
+
 create function public.finish_brief_draft(p_id bigint, p_ok boolean, p_brief text, p_plan text, p_fit text, p_fit_note text,
   p_title text, p_model text, p_error text) returns text
 language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -151,14 +159,11 @@ begin
     insert into order_events(order_id, kind, detail)
     values (d.order_id, 'draft_failed', jsonb_build_object('draft', p_id, 'n', d.n, 'error', p_error, 'model', p_model));
   end if;
-  if o.stage in ('submitted', 'brief')
-     and not exists (select 1 from briefs b where b.order_id = d.order_id and b.created_at >= d.created_at) then
-    return 'alert';
-  end if;
+  if draft_alert_due(d.order_id, d.created_at) then return 'alert'; end if;
   return 'quiet';
 end $$;
 
-create function public.stale_brief_drafts() returns table(id bigint, order_id uuid, attempts int, failed boolean)
+create function public.stale_brief_drafts() returns table(id bigint, order_id uuid, attempts int, failed boolean, alert boolean)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 declare
@@ -185,7 +190,9 @@ begin
       insert into order_events(order_id, kind, detail)
       values (d.order_id, 'draft_retry', jsonb_build_object('draft', d.id, 'n', d.n, 'attempts', d.attempts, 'from', d.status));
     end if;
-    return query select d.id, d.order_id, d.attempts, (d.rekicks >= 1 or d.attempts >= 2);
+    -- alert: only for a draft this call just failed, by the same rule as finish_brief_draft
+    return query select d.id, d.order_id, d.attempts, (d.rekicks >= 1 or d.attempts >= 2),
+      (d.rekicks >= 1 or d.attempts >= 2) and draft_alert_due(d.order_id, d.created_at);
   end loop;
 end $$;
 
@@ -639,12 +646,14 @@ end $$;
 
 revoke all on function public.queue_brief_draft(uuid, text), public.claim_brief_draft(bigint),
   public.finish_brief_draft(bigint, boolean, text, text, text, text, text, text, text), public.stale_brief_drafts(),
+  public.draft_alert_due(uuid, timestamptz),
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
   public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int)
   from public, anon, authenticated;
 grant execute on function public.queue_brief_draft(uuid, text), public.claim_brief_draft(bigint),
   public.finish_brief_draft(bigint, boolean, text, text, text, text, text, text, text), public.stale_brief_drafts(),
+  public.draft_alert_due(uuid, timestamptz),
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
   public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int)
