@@ -106,6 +106,13 @@ export type OrderRow = {
   closing?: boolean;
 };
 
+export type DraftStatus = 'queued' | 'running' | 'ready' | 'failed';
+/** One of Claude's drafts of an order's brief (owner-order, plan 3a-3). */
+export type BriefDraft = {
+  id: number; n: number; status: DraftStatus; fit: 'fits' | 'trimmed' | null; fitNote: string | null; title: string | null;
+  brief: string | null; buildPlan: string | null; ownerNote: string | null; createdAt: string;
+};
+
 /** owner-order { orderId } */
 export type OwnerOrder = {
   order: {
@@ -120,7 +127,11 @@ export type OwnerOrder = {
   summary: { key: string; title: string; text: string; flagged: boolean; note: string }[];
   refLinks: { url: string; note: string }[];
   photos: { url: string }[];
-  briefs: { version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string }[];
+  /** Plan 3a-3: the draft a version was sent from, and whether it is an example brief for Claude. */
+  briefs: {
+    version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string;
+    draftId?: number | null; example?: boolean;
+  }[];
   timeline: { kind: string; at: string; text: string }[];
   /** The latest build of this order, sketches aside (owner-build starts and stops them), or null when none has run. */
   build: {
@@ -151,6 +162,14 @@ export type OwnerOrder = {
     /** What the zip holds, oldest first: the first build and each delivered round's version. */
     versions?: { tag: string; kind: 'first' | 'round'; round: number | null; deliveredAt: string | null }[];
   } | null;
+  /** Plan 3a-3: Claude's drafts of the brief and build plan, newest first (at most 5). Absent from an older server. */
+  drafts?: BriefDraft[];
+  /** The client bought the Clickable preview. */
+  addPreview?: boolean;
+  /** The latest ok sketch's link. */
+  sketchUrl?: string | null;
+  /** The $20 preview: owed back to the client (a decline after paying for it), refunded, or null. */
+  previewRefund?: 'owed' | 'refunded' | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
 };

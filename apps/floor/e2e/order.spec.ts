@@ -47,6 +47,11 @@ async function open(page: Page) {
   await signIn(page);
   await expect(page.getByRole('heading', { name: '#12 · Maria' })).toBeVisible();
 }
+/** Opens a fold-out section by its title, if it is closed (plan 3a-3 §7). */
+async function unfold(page: Page, title: string) {
+  const row = page.getByRole('button', { name: new RegExp(`^${title}\\b`) });
+  if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
+}
 
 test('the order: belt, header, payment line, cards, links and timeline', async ({ page }) => {
   await mockAuth(page);
@@ -54,6 +59,7 @@ test('the order: belt, header, payment line, cards, links and timeline', async (
   await open(page);
   expect(fns.find((c) => c.path === 'owner-order')?.body).toEqual({ orderId: ID });
   await expect(page.getByRole('img', { name: 'Order progress: Submitted, step 1 of 5' })).toBeVisible();
+  for (const t of ['What they asked for', 'Money', 'Timeline']) await unfold(page, t);
   await expect(page.getByTestId('payment')).toHaveText('$15 paid · $84 held · approve by Tue 10 Dec, 7:00 am ET');
   await expect(page.getByText('Client note: Darker at night')).toBeVisible();
   await expect(page.getByRole('link', { name: 'example.com/plants' })).toBeVisible();
@@ -67,6 +73,7 @@ test('Copy for Claude puts the order on the clipboard', async ({ page, context }
   await mockAuth(page);
   await mockFunctions(page, { 'owner-order': () => ({ json: orderView() }) });
   await open(page);
+  await unfold(page, 'What they asked for');
   await page.getByRole('button', { name: 'Copy for Claude' }).click();
   await expect(page.getByText('Copied. Paste it into the Claude app.')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CLAUDE_TEXT);
@@ -207,6 +214,7 @@ test('photos open full size, and Save photos downloads each one', async ({ page 
   await open(page);
   // the sign-in key swallows the ghost click at its spot for 600 ms, and photo 2 can land right there
   await page.waitForTimeout(700);
+  await unfold(page, 'What they asked for');
   await page.getByRole('button', { name: 'Open photo 2 of 2' }).click();
   await expect(page.getByRole('dialog', { name: 'Photo 2 of 2' }).getByRole('img')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
@@ -379,3 +387,47 @@ for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
     }
   });
 }
+
+// Plan 3a-3 §7 (owner notes #34, #36): the sections fold, and what needs the owner is lit and open.
+const fold = (page: Page, title: string) => page.getByRole('button', { name: new RegExp(`^${title}\\b`) });
+const READY_DRAFT = { id: 7, n: 2, status: 'ready', fit: 'fits', fitNote: null, title: 'Plant Shelf', brief: 'A calm shelf.', buildPlan: 'Plan', ownerNote: null,
+  createdAt: new Date(Date.now() - 600_000).toISOString() };
+
+test('an order with a ready draft opens on The brief, lit; the other sections start closed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ dueAt: '2030-12-20T10:00:00Z' }, {
+    drafts: [READY_DRAFT], addPreview: true, sketches: [], sketchUrl: null, previewRefund: null }) }) });
+  await open(page);
+  await expect(fold(page, 'The brief')).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold(page, 'The brief')).toContainText('needs you');
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toBeVisible();
+  for (const t of ['What they asked for', 'Money', 'Timeline']) await expect(fold(page, t)).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('Client note: Darker at night')).toBeHidden();
+  // tap to open, tap again to close
+  await fold(page, 'What they asked for').click();
+  await expect(page.getByText('Client note: Darker at night')).toBeVisible();
+  await fold(page, 'What they asked for').click();
+  await expect(page.getByText('Client note: Darker at night')).toBeHidden();
+  // the header stays: number, name, plan, stage, belt
+  await expect(page.getByRole('img', { name: /Order progress/ })).toBeVisible();
+  // the open state is kept on this phone until the stage changes
+  await fold(page, 'Timeline').click();
+  await page.reload();
+  await expect(fold(page, 'Timeline')).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});
+
+test('Rounds stays closed on a delivered order with no rounds (#36), and opens itself when a round waits', async ({ page }) => {
+  await mockAuth(page);
+  let rounds: unknown[] = [];
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ stage: 'delivered', paymentState: 'captured', briefVersion: 1 }, {
+    previewUrl: 'https://p.example.test', appSlug: 'nw-abcdefghij', rounds, roundsLeft: { left: 12, perDay: false, open: true, reason: null }, handover: null }) }) });
+  await open(page);
+  await expect(fold(page, 'Rounds')).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold(page, 'Rounds')).not.toContainText('needs you');
+  rounds = [{ id: 1, number: 1, status: 'queued', sentAt: '2026-12-09T15:00:00Z', dueAt: null, deliveredAt: null, rawWords: null, notes: [] }];
+  await page.reload();
+  await expect(fold(page, 'Rounds')).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold(page, 'Rounds')).toContainText('needs you');
+});
