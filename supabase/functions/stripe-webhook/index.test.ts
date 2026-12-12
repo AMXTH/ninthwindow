@@ -16,6 +16,7 @@ interface Opts {
   hold?: (n: number) => HoldReply; emailFailFirst?: number; emailStatus?: number; feePm?: string | null; tokenSecret?: string;
   /** The hold PaymentIntent as GET /v1/payment_intents/<id>?expand[]=latest_charge answers it. */
   retrieveHold?: (id: string) => HoldReply;
+  kickFails?: boolean;
 }
 /** Stripe's card authorization deadline for the hold (latest_charge.payment_method_details.card.capture_before). */
 const CAPTURE_BEFORE = Date.parse('2026-12-12T22:00:00Z') / 1000;
@@ -27,6 +28,7 @@ function setup(opts: Opts = {}) {
   const db = createFakeDb(() => T0);
   const stripe: { method: string; url: string; body: URLSearchParams; headers: Record<string, string> }[] = [];
   const emails: { to: string; subject: string; text: string }[] = [];
+  const kicks: { url: string; secret: string | null; body: unknown }[] = [];
   const byKey = new Map<string, HoldReply>();
   let holds = 0;
   let emailFails = opts.emailFailFirst ?? 0;
@@ -56,6 +58,10 @@ function setup(opts: Opts = {}) {
       }
       return Promise.resolve(Response.json({ error: { type: 'invalid_request_error' } }, { status: 404 }));
     }
+    if (url.endsWith('/functions/v1/brief-draft')) {
+      kicks.push({ url, secret: (headers['x-cron-secret'] ?? null), body: JSON.parse(init.body as string) });
+      return opts.kickFails ? Promise.reject(new Error('down')) : Promise.resolve(Response.json({ outcome: 'ready' }));
+    }
     if (url.includes('resend')) {
       if (emailFails > 0) {
         emailFails--;
@@ -69,11 +75,12 @@ function setup(opts: Opts = {}) {
   }) as unknown as typeof fetch;
   const env = (k: string) => ({
     STRIPE_SECRET_KEY: 'sk_test_123', STRIPE_WEBHOOK_SECRET: SECRET, RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>',
+    SUPABASE_URL: 'https://proj.supabase.co', DAILY_CRON_SECRET: 'cron-secret-'.padEnd(40, 'c'),
     ...(opts.tokenSecret === '' ? {} : { ORDER_TOKEN_SECRET: opts.tokenSecret ?? TOKEN_SECRET }),
   } as Record<string, string>)[k];
   const deps = { db, fetch: f, now: () => T0, env };
   return {
-    db, stripe, emails, deps,
+    db, stripe, emails, deps, kicks,
     holdPosts: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/v1/payment_intents')),
     cancels: () => stripe.filter((c) => c.method === 'POST' && c.url.endsWith('/cancel')),
   };
@@ -181,7 +188,7 @@ Deno.test('checkout.session.completed: order from draft, uploads moved, manual-c
   const token = tokenFromLink(s.emails[0].text)!;
   assertEquals(await hashToken(token), o.token_hash);
   const kinds = s.db.orderEvents.filter((e) => e.order_id === o.id).map((e) => e.kind).filter((k) => !k.startsWith('owner_alert'));
-  assertEquals(kinds, ['order_created', 'email_order_received', 'hold_placed', 'uploads_moved']);
+  assertEquals(kinds, ['order_created', 'email_order_received', 'hold_placed', 'uploads_moved', 'draft_queued']);
   assert(s.db.stripeEvents.get('evt_1')?.processed_at, 'event marked processed at the end');
   // never logs secrets, email, token or body
   const all = logs.join('\n');
@@ -905,4 +912,37 @@ Deno.test('no preview in metadata (older sessions) or preview 0: amount_total = 
     await deliver(s.deps, event('evt_1', 'checkout.session.completed', session({}, meta)));
     assertEquals(s.db.orders[0].add_preview, false);
   }
+});
+
+Deno.test('the same Checkout event delivered twice queues one draft and kicks it once', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
+  assertEquals((await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status, 200);
+  assertEquals((await deliver(s.deps, event('evt_2', 'checkout.session.completed', session()))).status, 200);
+  assertEquals(s.db.briefDrafts.length, 1);
+  assertEquals(s.kicks.length, 1);
+  assertEquals(s.kicks[0].url, 'https://proj.supabase.co/functions/v1/brief-draft');
+  assertEquals(s.kicks[0].secret, 'cron-secret-'.padEnd(40, 'c'));
+  assertEquals(s.kicks[0].body, { draftId: s.db.briefDrafts[0].id });
+  assertEquals(s.db.briefDrafts[0].owner_note, null);
+});
+
+Deno.test('a kick that fails still answers 200 and marks the event done; logs carry a reason code only', async () => {
+  const s = setup({ kickFails: true });
+  await seedDraft(s.db);
+  let status = 0;
+  const logs = await captureLogs(async () => void (status = (await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()))).status));
+  assertEquals(status, 200);
+  assert(s.db.stripeEvents.get('evt_1')?.processed_at);
+  assertEquals(s.db.briefDrafts.length, 1);
+  assert(logs.includes('draft_kick_failed'));
+  assert(!logs.includes('cron-secret-') && !logs.includes('down'), 'no secret or error text in logs');
+});
+
+Deno.test('a kick is made after the uploads are moved', async () => {
+  const s = setup();
+  await seedDraft(s.db);
+  await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
+  assert(s.db.orderEvents.findIndex((e) => e.kind === 'uploads_moved') < s.db.orderEvents.findIndex((e) => e.kind === 'draft_queued'));
 });

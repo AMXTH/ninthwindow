@@ -7,6 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { deadline, isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
+import { kickInBackground } from '../_shared/briefDraft.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -190,6 +191,20 @@ async function moveUploads(db: Db, o: OrderRow): Promise<void> {
   await db.addOrderEvent(o.id, 'uploads_moved', { moved: next.length, dropped });
 }
 
+/**
+ * R2: the order's first draft starts once the photos are in place. queue_brief_draft answers 'queued' only for the first
+ * automatic call (a second delivery of the event gets 'busy' with the same draft), so exactly one kick goes out. The kick
+ * runs after the answer (EdgeRuntime.waitUntil) and never fails the event: a lost kick is re-kicked by the hourly job.
+ */
+async function startDraft(deps: Deps, orderId: string): Promise<void> {
+  try {
+    const q = await deps.db.queueBriefDraft(orderId, null);
+    if (q.outcome === 'queued' && q.draftId !== null) await kickInBackground(deps, q.draftId);
+  } catch {
+    console.warn('draft_queue_failed', 'error');
+  }
+}
+
 async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode: unknown): Promise<void> {
   const secret = deps.env('ORDER_TOKEN_SECRET');
   if (!secret || secret.length < 32) throw new Error('no_token_secret'); // fail closed before anything is written
@@ -241,6 +256,7 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode
   const o = await load();
   if (o.payment_state === 'hold_failed' && o.hold_intent) await mail(o, 'hold_confirm');
   await moveUploads(deps.db, await load());
+  await startDraft(deps, orderId);
   if (mailError) throw mailError;
 }
 

@@ -22,6 +22,7 @@ function setup(opts: {
   const mail: string[] = [];
   const mailText: string[] = [];
   const stripeCalls: string[] = [];
+  const kicks: { secret: string; body: unknown }[] = [];
   const ghCalls: string[] = [];
   /** Each dispatch's workflow file and inputs, e.g. 'ops.yml {"cleanup_id":"1"}'. */
   const ghDispatches: string[] = [];
@@ -42,6 +43,10 @@ function setup(opts: {
       mailText.push(JSON.parse(String(init.body)).text);
       return Promise.resolve(Response.json({ id: 'e1' }));
     }
+    if (url.endsWith('/functions/v1/brief-draft')) {
+      kicks.push({ secret: (init.headers as Record<string, string>)['x-cron-secret'], body: JSON.parse(String(init.body)) });
+      return Promise.resolve(Response.json({ outcome: 'ready' }));
+    }
     if (url.startsWith('https://api.github.com/')) {
       ghCalls.push(url);
       const wf = /\/workflows\/([\w.]+)\/dispatches$/.exec(url)?.[1];
@@ -57,11 +62,11 @@ function setup(opts: {
   }) as unknown as typeof fetch;
   const vars: Record<string, string | undefined> = {
     DAILY_CRON_SECRET: CRON, PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app',
-    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1',
+    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1', SUPABASE_URL: 'https://proj.supabase.co',
     ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, ghCalls, ghDispatches, setGithub: (n: number) => (github = n), pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, kicks, ghCalls, ghDispatches, setGithub: (n: number) => (github = n), pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -827,4 +832,38 @@ Deno.test('cleanups: a fifth try the robot reported failed, or one stuck running
   const e = Math.floor(new Date(ago(1)).getTime() / 1000);
   assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${e}`, `cleanup_failed:2:${e}`]);
   assertEquals(s.ghDispatches.length, 0);
+});
+
+Deno.test('drafts: a stale draft is re-kicked once; the next sighting fails it and rings draft_failed, no third kick', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held' });
+  const { draftId } = await s.db.queueBriefDraft(o.id, null);
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  let r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 1, failed: 0 });
+  assertEquals(s.kicks, [{ secret: CRON, body: { draftId } }]);
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
+  assertEquals(s.kicks.length, 1);
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${draftId}`]);
+  assertEquals(s.db.ownerAlerts.find((a) => a.kind === 'draft_failed')!.title, 'Draft failed: write it in the Claude app: #1001');
+  r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 0, kicked: 0, failed: 0 });
+});
+
+Deno.test('drafts: a failed draft rings only while the order still waits for a brief (submitted or brief), not after a decline', async () => {
+  const s = setup();
+  const waiting = await seedOrder(s.db, { number: 1002, stage: 'submitted', payment_state: 'held' });
+  const declined = await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held' });
+  const dW = (await s.db.queueBriefDraft(waiting.id, null)).draftId;
+  await s.db.queueBriefDraft(declined.id, null);
+  s.db.orders.find((x) => x.id === declined.id)!.stage = 'declined';
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  await run(s);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  const r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 2, kicked: 0, failed: 2 });
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${dW}`]);
 });

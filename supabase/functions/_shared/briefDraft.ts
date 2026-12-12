@@ -1,4 +1,4 @@
-import type { BriefDraftRow, DraftResult, OrderRow } from './db.ts';
+import type { BriefDraftRow, Deps, DraftResult, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
 import { MAX_BRIEF_CHARS } from './markdown.ts';
 import { refLinks } from './orderRefs.ts';
@@ -151,4 +151,41 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
     console.warn('draft_scrubbed'); // a reason code only
   }
   return { ...out, fit, model: '' };
+}
+
+/** The owner's alert for a draft that failed (shared by brief-draft and the hourly job): "Draft failed: write it in the Claude app: #<n>". */
+export const draftFailedAlert = (o: { id: string; number: number; plan: string | null }, draftId: number) => ({
+  orderId: o.id, kind: 'draft_failed' as const, dedupeKey: `draft_failed:${draftId}`, order: { number: o.number, plan: o.plan },
+  title: `Draft failed: write it in the Claude app: #${o.number}`,
+});
+
+/**
+ * Starts brief-draft for one draft (POST ${SUPABASE_URL}/functions/v1/brief-draft, header x-cron-secret) and waits for the
+ * answer. Never throws; logs a reason code only (never the secret, the URL or any body).
+ */
+export async function kickDraft(deps: Deps, draftId: number): Promise<void> {
+  const base = deps.env('SUPABASE_URL');
+  const secret = deps.env('DAILY_CRON_SECRET');
+  if (!base || !secret) {
+    console.warn('draft_kick_failed', 'not_configured');
+    return;
+  }
+  try {
+    const res = await deps.fetch(`${base}/functions/v1/brief-draft`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-cron-secret': secret }, body: JSON.stringify({ draftId }),
+    });
+    if (!res.ok) console.warn('draft_kick_failed', `status_${res.status}`);
+    await res.body?.cancel().catch(() => {});
+  } catch {
+    console.warn('draft_kick_failed', 'error');
+  }
+}
+
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
+
+/** kickDraft without making the caller wait (R2: EdgeRuntime.waitUntil); a plain await where EdgeRuntime does not exist (tests). */
+export async function kickInBackground(deps: Deps, draftId: number): Promise<void> {
+  const p = kickDraft(deps, draftId);
+  if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime) EdgeRuntime.waitUntil(p);
+  else await p;
 }

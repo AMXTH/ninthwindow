@@ -6,6 +6,7 @@ import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
+import { draftFailedAlert, kickInBackground } from '../_shared/briefDraft.ts';
 import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
@@ -63,6 +64,10 @@ import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/s
  *   Every step that starts a build counts { started, failed, skipped } (+ deferred past the budget); skipped is a
  *   start_build refusal (busy: the owner got there first, wrong_stage, ...). Started builds are never delivered by the
  *   hourly job except the handover's final deliver.
+ *   drafts      staleBriefDrafts (R2): a draft left queued or running over 15 minutes is put back to queued and kicked again
+ *               (once; the retry uses BRIEF_RETRY_MODEL); one stale a second time is failed by the call, and rings
+ *               draft_failed:<draftId> "Draft failed: write it in the Claude app: #<n>" while the order still waits for its
+ *               brief (submitted or brief). Counts { due, kicked, failed }.
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  */
@@ -445,6 +450,26 @@ async function cleanups(deps: Deps, run: Run) {
   return c;
 }
 
+async function drafts(deps: Deps, run: Run) {
+  const rows = await deps.db.staleBriefDrafts();
+  const c = { due: rows.length, kicked: 0, failed: 0 };
+  for (const d of rows) {
+    try {
+      if (!d.failed) {
+        await kickInBackground(deps, d.id);
+        c.kicked++;
+        continue;
+      }
+      c.failed++;
+      const o = await deps.db.getOrder(d.orderId);
+      if (o && ['submitted', 'brief'].includes(o.stage)) await raiseOne(deps, run, { failed: 0 }, draftFailedAlert(o, d.id));
+    } catch {
+      console.warn('draft_step_failed', 'error');
+    }
+  }
+  return c;
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -477,6 +502,7 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['handoverRemind', handoverRemind],
   ['promises', promises],
   ['cleanups', cleanups],
+  ['drafts', drafts],
   ['retry', retry],
 ];
 

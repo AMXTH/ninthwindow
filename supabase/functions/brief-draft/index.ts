@@ -5,7 +5,7 @@ import { raiseAlert } from '../_shared/alerts.ts';
 import { callClaudeJson } from '../_shared/claude.ts';
 import { photoPaths } from '../_shared/orderRefs.ts';
 import {
-  BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, MAX_EXAMPLES, MAX_REFS,
+  BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, draftFailedAlert, MAX_EXAMPLES, MAX_REFS,
 } from '../_shared/briefDraft.ts';
 
 /**
@@ -76,11 +76,13 @@ export function makeHandler(deps: Deps) {
       if (fin === 'alert' && o) {
         const ready = !('error' in result);
         const kind = ready ? 'draft_ready' : 'draft_failed';
-        const title = ready
-          ? `Draft brief ready: #${o.number} · ${(result as DraftResult).fit === 'trimmed' ? 'Trimmed' : 'Fits'}`
-          : `Draft failed: write it in the Claude app: #${o.number}`;
         try {
-          await raiseAlert(deps, { orderId: o.id, kind, dedupeKey: `${kind}:${id}`, order: { number: o.number, plan: o.plan }, title });
+          await raiseAlert(deps, ready
+            ? {
+              orderId: o.id, kind, dedupeKey: `${kind}:${id}`, order: { number: o.number, plan: o.plan },
+              title: `Draft brief ready: #${o.number} · ${(result as DraftResult).fit === 'trimmed' ? 'Trimmed' : 'Fits'}`,
+            }
+            : draftFailedAlert(o, id));
         } catch {
           console.warn('alert_failed', kind);
         }
