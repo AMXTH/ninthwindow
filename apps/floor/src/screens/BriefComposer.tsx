@@ -106,8 +106,10 @@ type Confirm = { kind: 'limit' | 'preview'; extra: { force?: boolean; withoutPre
  * send `onSent` runs (the order screen reloads and returns to the top); a brief sent meanwhile from another device
  * answers stale: `onStale` reloads the order to check, and the screen stays where it is.
  */
-export function BriefComposer({ view, onSent, onStale, onChanged }: {
+export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
+  /** The build plan the box shows now (this phone's copy, else the saved one), for Make preview. */
+  onPlan?: (plan: string) => void;
 }) {
   const order = view.order;
   const drafts = view.drafts ?? [];
@@ -145,6 +147,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged }: {
 
   const text = box.text;
   const planShown = box.plan ?? view.buildPlan ?? '';
+  useEffect(() => { onPlan?.(planShown); }, [planShown, onPlan]);
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const beyond = order.briefChanges >= 3;
   const label = order.briefVersion === 0 ? 'Send brief'

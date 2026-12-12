@@ -221,3 +221,36 @@ textarea.fl-redraft__note { min-height: 72px; resize: vertical; }
 .fl-fold__body .fl-ask { background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
 .fl-fold__body .fl-ask.nw-card--flag { background: #fff8e6; box-shadow: inset 0 0 0 2px var(--flag); }
 @media (prefers-reduced-motion: reduce) { .fl-fold__chev { transition: none !important; } }
+
+/* Plan 3a-3 Task 10: the Clickable preview, Use as example, the purple Needs you light */
+.fl-led--purple { background: radial-gradient(#e6d4ff, #8a5cf6); box-shadow: 0 0 8px #8a5cf6; }
+.fl-sketchpanel { display: grid; gap: 12px; min-width: 0; }
+.fl-sketchpanel__top { display: flex; align-items: flex-start; gap: 10px; }
+.fl-sketchpanel__top .nw-sm { margin: 0; }
+.fl-paid { flex: none; padding: 6px 12px; border-radius: 99px; background: #e3f7ee; color: #116b4a; font-weight: 700; font-size: 14px; white-space: nowrap; }
+.fl-sketch { display: flex; align-items: center; gap: 14px; padding: 12px; border-radius: 20px; background: #1e2128; color: #fff; min-width: 0; }
+.fl-sketch__thumb {
+  flex: none; display: block; width: 64px; height: 108px; border-radius: 10px; padding-top: 8px; box-sizing: border-box;
+  background: linear-gradient(#ffd3a0, #ff9f6a);
+}
+.fl-sketch[data-state='failed'] .fl-sketch__thumb, .fl-sketch[data-state='stopped'] .fl-sketch__thumb { background: linear-gradient(#5a5e66, #3b3e44); }
+.fl-sketch[data-state='making'] .fl-sketch__thumb { background: linear-gradient(#ffe7c9, #ffc79e); }
+.fl-sketch__thumb i {
+  display: inline-block; margin-left: -4px; padding: 3px 6px; border-radius: 6px; background: #141518; color: #fff;
+  font: 700 11px/1.2 var(--display); font-style: normal;
+}
+.fl-sketch__text { display: grid; gap: 3px; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
+.fl-sketch__text b { font: 800 18px/1.2 var(--display); }
+.fl-sketch__when { color: #b9bdc5; }
+.fl-sketch__link { justify-self: start; min-height: 44px; display: inline-flex; align-items: center; overflow-wrap: anywhere; font-weight: 700; }
+.fl-sketchpanel .nw-key { justify-content: center; text-align: center; min-height: 44px; }
+.fl-sketchpanel__again { justify-self: start; padding: 0 22px; }
+.fl-sketchpanel p { margin: 0; overflow-wrap: anywhere; }
+.fl-sent { gap: 0; }
+.fl-sent .fl-sent__item { display: grid; gap: 10px; padding: 10px 0; font-size: 15px; }
+.fl-sent .fl-sent__item + .fl-sent__item { border-top: 1px solid var(--line); }
+.fl-sent__what { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.fl-sent .fl-link { min-height: 44px; display: inline-flex; align-items: center; font-weight: 700; }
+.fl-example { align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.fl-example > span { display: grid; gap: 2px; min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .fl-switch, .fl-switch span { transition: none !important; } }

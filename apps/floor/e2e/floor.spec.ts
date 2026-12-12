@@ -334,3 +334,44 @@ test('Idle: tapping "I\'m here" or the backdrop dismisses "Still there?" without
   expect(new URL(page.url()).hash).not.toBe('#orders');
   await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
 });
+
+// Plan 3a-3 Task 10: the draft and preview-refund rows; Briefs owed and On the line stay as they are.
+test('Needs you: Draft brief ready, Draft failed and Refund the $20, with their lights; the refund row has Done', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+  const fns = await mockFunctions(page, {
+    'owner-floor': () => ({ json: { ...floorView(), keys: [], needsYou: [
+      { id: 21, kind: 'draft_ready', orderId: ORDER_A, number: 1009, title: 'Draft brief ready: #1009 · Fits', createdAt: ago(5), priority: 0 },
+      { id: 22, kind: 'draft_ready', orderId: ORDER_B, number: 1010, title: 'Draft brief ready: #1010 · Trimmed', createdAt: ago(20), priority: 0 },
+      { id: 23, kind: 'draft_failed', orderId: ORDER_A, number: 1011, title: 'Draft failed: write it in the Claude app: #1011', createdAt: ago(90), priority: 0 },
+      { id: 24, kind: 'preview_refund', orderId: ORDER_B, number: 1007, title: 'Refund the $20 in Stripe: #1007', createdAt: ago(200), priority: 0 },
+    ] } }),
+    'owner-order': () => ({ json: { orders: ORDERS } }),
+    'owner-alerts': () => ({ json: { dismissed: true } }),
+  });
+  await signIn(page);
+  await expect(page.getByTestId('briefs-owed')).toHaveText('3');
+  await expect(page.locator('.fl-line').getByRole('link')).toHaveCount(5);
+  const rows = page.getByRole('list', { name: 'Needs you' }).getByRole('listitem');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(0).locator('b')).toHaveText('Draft brief ready');
+  await expect(rows.nth(0)).toContainText('#1009 · Fits');
+  await expect(rows.nth(0).locator('.nw-led')).toHaveClass(/nw-led--on/);
+  await expect(rows.nth(1).locator('.nw-led')).toHaveClass(/nw-led--amber/);
+  await expect(rows.nth(2).locator('b')).toHaveText('Draft failed: write it in the Claude app');
+  await expect(rows.nth(2).locator('.nw-led')).toHaveClass(/fl-led--red/);
+  await expect(rows.nth(3).locator('b')).toHaveText('Refund the $20 in Stripe');
+  await expect(rows.nth(3)).toContainText('#1007 · brief went without the preview');
+  await expect(rows.nth(3).locator('.nw-led')).toHaveClass(/fl-led--purple/);
+  for (const i of [0, 1, 2]) await expect(rows.nth(i).getByRole('button')).toHaveCount(0);
+  const done = rows.nth(3).getByRole('button', { name: /^Done/ });
+  expect((await done.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  if (process.env.TASK10_SHOTS) {
+    await page.evaluate(() => document.querySelector('.fl-head')!.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: `${process.env.TASK10_SHOTS}/task-10-home-360.png` });
+  }
+  await done.click();
+  await expect.poll(() => fns.find((c) => c.path === 'owner-alerts')?.body).toEqual({ dismiss: 24 });
+});

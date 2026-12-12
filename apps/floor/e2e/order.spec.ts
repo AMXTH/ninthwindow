@@ -536,3 +536,68 @@ test('a failed draft says to write it in the Claude app, with Copy for Claude an
   await expect(page.locator('.fl-brief').getByRole('button', { name: 'Copy for Claude' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Redraft…' })).toHaveCount(0);
 });
+
+// Plan 3a-3 Task 10: the Clickable preview panel and Use as example.
+const SHOT_DIR = process.env.TASK10_SHOTS;
+const SKETCH_URL = 'https://sketch.nw-7k2q9xw4fd.pages.dev';
+
+test('Clickable preview: Make preview sends the brief box plan; a ready sketch shows its link and Make again…', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  let sketches: { id: number; status: string; createdAt: string }[] = [];
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage: 'brief', briefVersion: 1, dueAt: '2030-12-20T10:00:00Z' }, {
+      buildPlan: 'Screens (3): Today, Shelf, Plant', addPreview: true, sketches, sketchUrl: sketches[0]?.status === 'ok' ? SKETCH_URL : null,
+      previewRefund: null, drafts: [{ ...READY_DRAFT, createdAt: '2026-12-12T01:00:00Z' }],
+      briefs: [{ version: 1, markdown: '# Plan', pdfUrl: 'https://pdf.example.test/1', counted: false, createdAt: '2026-12-13T02:58:00Z', draftId: 7, example: true }],
+    }) }),
+    'owner-build': () => {
+      sketches = [{ id: 4, status: 'ok', createdAt: new Date(Date.now() - 60_000).toISOString() }];
+      return { json: { buildId: 4 } };
+    },
+  });
+  await open(page);
+  await unfold(page, 'Clickable preview');
+  await expect(fold(page, 'Clickable preview')).toContainText('after the brief');
+  const make = page.getByRole('button', { name: 'Make preview' });
+  expect((await make.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await make.click();
+  await expect(page.locator('.fl-sketch').getByText('Sketch 1 ready')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-build')?.body).toEqual({ orderId: ID, action: 'sketch', plan: 'Screens (3): Today, Shelf, Plant' });
+  await expect(page.getByRole('link', { name: 'sketch.nw-7k2q9xw4fd.pages.dev' })).toHaveAttribute('href', SKETCH_URL);
+  await expect(page.getByText('It goes out with Send brief. 2 more sketches allowed.')).toBeVisible();
+  const again = page.getByRole('button', { name: 'Make again…' });
+  expect((await again.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Briefs sent: the example switch, on, with the reminder
+  await unfold(page, 'Briefs sent');
+  const sw = page.getByRole('switch', { name: 'Use as example' });
+  await expect(sw).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByText('Claude reads your 3 latest examples on every new draft. Check it has no contact details.')).toBeVisible();
+  await expect(page.getByText('from Draft 2 · the client sees this')).toBeVisible();
+  expect((await sw.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  if (SHOT_DIR) {
+    await fold(page, 'The brief').click();
+    await page.evaluate(() => document.querySelector('[data-section="preview"]')!.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: `${SHOT_DIR}/task-10-preview-360.png` });
+    await page.evaluate(() => document.querySelector('[data-section="sent"]')!.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: `${SHOT_DIR}/task-10-sent-360.png` });
+  }
+  // Make again… asks for a note
+  await again.click();
+  await page.getByRole('textbox', { name: 'What should change?' }).fill('bigger buttons');
+  await page.getByRole('button', { name: 'Make again', exact: true }).click();
+  await expect.poll(() => fns.filter((c) => c.path === 'owner-build').length).toBe(2);
+  expect(fns.filter((c) => c.path === 'owner-build')[1]!.body).toMatchObject({ action: 'sketch', note: 'bigger buttons' });
+});
+
+test('Clickable preview: nothing scrolls sideways at 640×360', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 360 });
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, {
+    buildPlan: 'Plan', addPreview: true, sketches: [{ id: 4, status: 'running', createdAt: new Date().toISOString() }], sketchUrl: null, previewRefund: null }) }) });
+  await open(page);
+  await unfold(page, 'Clickable preview');
+  await expect(page.locator('.fl-sketch').getByText('Making sketch 1…')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});

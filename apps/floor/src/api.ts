@@ -190,3 +190,7 @@ export type OwnerSettings = {
   /** Plan 3a-2: hours before a checked handover sends by itself (1-47), and the handover email's optional block. */
   handoverAutoHours?: number; handoverExtra?: string;
 };
+/** owner-build { action: 'sketch' } (Make preview, plan 3a-3 §5) */
+export type SketchAnswer = { buildId: number };
+/** owner-order { action: 'example' } (Use as example, plan 3a-3 §4) */
+export type ExampleAnswer = { briefVersion: number; example: boolean };

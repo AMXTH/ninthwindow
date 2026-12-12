@@ -12,7 +12,7 @@ const ALWAYS_SHOWN = ['submitted', 'brief', 'approved'];
 const SEGMENTS = 8;
 const SOON_HOURS = 12;
 /** Needs-you kinds whose work happens outside the app, so they carry a Done key. */
-const DONE_KINDS = new Set(['stuck', 'refund_needed']);
+const DONE_KINDS = new Set(['stuck', 'refund_needed', 'preview_refund']);
 
 /** Needs-you kinds that are about the brief being owed. */
 const BRIEF_KINDS = new Set(['new_order', 'brief_due']);
@@ -25,6 +25,21 @@ export function yearOn(date: string): string {
 }
 
 const ledFor = (priority: number) => (priority >= 2 ? 'fl-led--red' : priority === 1 ? 'nw-led--amber' : 'nw-led--on');
+
+/**
+ * The plan 3a-3 rows (draft_ready, draft_failed, preview_refund): the server's title "<words>: #<n>[ · Fits|Trimmed]"
+ * split into the words (bold) and the order line, and each kind's own light: a draft that fits mint, a trimmed one
+ * amber, a failed one red, the $20 refund purple (it is done in Stripe, so it carries Done).
+ */
+const SPLIT_KINDS = new Set(['draft_ready', 'draft_failed', 'preview_refund']);
+export function needRow(n: { kind: string; title: string; priority: number }): { head: string; sub: string | null; led: string } {
+  const m = SPLIT_KINDS.has(n.kind) ? /^(.*?): (#\d+.*)$/.exec(n.title) : null;
+  if (!m) return { head: titleWords(n.title), sub: null, led: ledFor(n.priority) };
+  const [, head, line] = m as unknown as [string, string, string];
+  if (n.kind === 'draft_failed') return { head, sub: line, led: 'fl-led--red' };
+  if (n.kind === 'preview_refund') return { head, sub: `${line} · brief went without the preview`, led: 'fl-led--purple' };
+  return { head, sub: line, led: /Trimmed/.test(line) ? 'nw-led--amber' : 'nw-led--on' };
+}
 const PRIORITY_WORDS = ['', 'High', 'Emergency'];
 
 function ago(iso: string): string {
@@ -129,18 +144,22 @@ export function Floor() {
           {doneError && <p className="nw-error" role="alert">{doneError}</p>}
           {rows.length === 0 && v.keys.length === 0 && <p className="nw-sm">Nothing needs you right now.</p>}
           <ul className="fl-needs" aria-label="Needs you">
-            {rows.map((n) => (
-              <li key={n.id} className={`nw-card fl-need${n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) ? ' fl-overdue' : ''}`}>
-                <a className="fl-need__open" href={n.orderId ? `#order-${n.orderId}` : '#orders'}>
-                  <span className={`nw-led ${ledFor(n.priority)}`} />
-                  {PRIORITY_WORDS[n.priority] && <span className="nw-sr">{PRIORITY_WORDS[n.priority]}: </span>}
-                  <span className="nw-grow fl-need__text"><b>{titleWords(n.title)}</b><span className="nw-sm">{ago(n.createdAt)}</span>
-                    {n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) && <span className="fl-due">Brief overdue</span>}</span>
-                  {!DONE_KINDS.has(n.kind) && <Chevron />}
-                </a>
-                {DONE_KINDS.has(n.kind) && <Key label={`Done: ${titleWords(n.title)}`} onPress={() => void done(n.id)}>Done</Key>}
-              </li>
-            ))}
+            {rows.map((n) => {
+              const r = needRow(n);
+              return (
+                <li key={n.id} className={`nw-card fl-need${n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) ? ' fl-overdue' : ''}`}>
+                  <a className="fl-need__open" href={n.orderId ? `#order-${n.orderId}` : '#orders'}>
+                    <span className={`nw-led ${r.led}`} />
+                    {PRIORITY_WORDS[n.priority] && <span className="nw-sr">{PRIORITY_WORDS[n.priority]}: </span>}
+                    <span className="nw-grow fl-need__text"><b>{r.head}</b>
+                      <span className="nw-sm">{r.sub ? `${r.sub} · ${ago(n.createdAt)}` : ago(n.createdAt)}</span>
+                      {n.orderId && lateOrders.has(n.orderId) && BRIEF_KINDS.has(n.kind) && <span className="fl-due">Brief overdue</span>}</span>
+                    {!DONE_KINDS.has(n.kind) && <Chevron />}
+                  </a>
+                  {DONE_KINDS.has(n.kind) && <Key label={`Done: ${titleWords(n.title)}`} onPress={() => void done(n.id)}>Done</Key>}
+                </li>
+              );
+            })}
             {v.keys.map((k) => <KeyRow key={`key-${k.key}`} k={k} onSaved={floor.reload} />)}
           </ul>
         </>

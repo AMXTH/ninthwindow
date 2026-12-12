@@ -1,18 +1,19 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { Belt } from '@nw/ui/Belt.tsx';
 import { Card } from '@nw/ui/Card.tsx';
 import { HoldButton } from '@nw/ui/HoldButton.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { Sheet } from '@nw/ui/Sheet.tsx';
-import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
+import { ownerFetch, OwnerError, type ExampleAnswer, type OwnerOrder } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { attention, nextOpen, type Kept, type Section } from './attention.ts';
-import { BriefComposer, pickDraft } from './BriefComposer.tsx';
+import { BriefComposer, pickDraft, planKey } from './BriefComposer.tsx';
 import { BuildPanel } from './BuildPanel.tsx';
 import { Fold } from './Fold.tsx';
 import { HandoverPanel } from './HandoverPanel.tsx';
 import { MoneyPanel } from './MoneyPanel.tsx';
+import { PreviewPanel } from './PreviewPanel.tsx';
 import { RoundsPanel } from './RoundsPanel.tsx';
 import { dollars, dueWords, failWords, Loading, roundBadge, shortDate, stamp, StagePill, useOwner } from './parts.tsx';
 
@@ -107,13 +108,86 @@ export function briefSummary(v: OwnerOrder, now = Date.now()): string {
   return `Version ${v.order.briefVersion} sent`;
 }
 
-/** The preview row's short status, from the newest sketch. */
+/** The preview row's short status, from the newest sketch: none is made until the brief (and its plan) is ready. */
 export function previewSummary(v: OwnerOrder): string {
   const s = v.sketches?.[0];
-  if (!s) return 'Not made yet';
-  if (s.status === 'starting' || s.status === 'running') return 'Making…';
-  if (s.status === 'ok') return 'Ready to check';
-  return 'Last one failed';
+  if (!s) return 'after the brief';
+  const n = v.sketches!.length;
+  if (s.status === 'starting' || s.status === 'running') return `Making sketch ${n}…`;
+  if (s.status === 'ok') return `Sketch ${n} ready`;
+  return `Sketch ${n} failed`;
+}
+
+const EXAMPLE_WORDS: Record<string, string> = {
+  pdf_only: "A PDF-only brief can't be an example: Claude only reads typed briefs.",
+  not_found: 'That brief is no longer there.',
+};
+
+/**
+ * Briefs sent, oldest first: each version's time (ET), the draft it came from, its PDF, and the "Use as example" switch
+ * (plan 3a-3 §4, owner-order 'example'): the draft writer reads the 3 latest examples on every new draft. The switch
+ * moves at once and goes back if the server refuses (a PDF-only brief answers pdf_only).
+ */
+export function BriefsSent({ view, onChanged }: { view: OwnerOrder; onChanged: () => void | Promise<void> }) {
+  const [mine, setMine] = useState<Record<number, boolean>>({});
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState<{ version: number; text: string } | null>(null);
+  const ids = useId();
+  const latest = view.briefs.length ? view.briefs[view.briefs.length - 1] : null;
+  const draftN = (id: number | null | undefined) => (id == null ? null : view.drafts?.find((d) => d.id === id)?.n ?? null);
+
+  const flip = async (version: number, on: boolean) => {
+    if (busy !== null) return;
+    setBusy(version);
+    setError(null);
+    setMine((m) => ({ ...m, [version]: on }));
+    try {
+      const r = await ownerFetch<ExampleAnswer>('owner-order', {
+        body: JSON.stringify({ orderId: view.order.id, action: 'example', briefVersion: version, on }),
+      });
+      setMine((m) => ({ ...m, [version]: r.example }));
+      void onChanged();
+    } catch (e) {
+      setMine((m) => ({ ...m, [version]: !on }));
+      const words = e instanceof OwnerError && EXAMPLE_WORDS[e.code] ? EXAMPLE_WORDS[e.code]! : failWords(e);
+      if (words) setError({ version, text: words });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <ul className="fl-plain fl-sent">
+      {view.briefs.map((b) => {
+        const on = mine[b.version] ?? b.example === true;
+        const n = draftN(b.draftId);
+        const from = [n !== null && `from Draft ${n}`, b === latest && 'the client sees this'].filter(Boolean).join(' · ');
+        const label = `${ids}-${b.version}`;
+        return (
+          <li key={b.version} className="fl-sent__item">
+            <div className="nw-row">
+              <span className="nw-grow fl-sent__what">
+                <span>Version {b.version} · {stamp(b.createdAt)}</span>
+                {from && <span className="nw-sm">{from}</span>}
+              </span>
+              {b.pdfUrl && <a className="fl-link" href={b.pdfUrl} target="_blank" rel="noopener noreferrer">PDF</a>}
+            </div>
+            <div className="nw-row fl-example">
+              <span className="nw-grow">
+                <b id={label}>Use as example</b>
+                <span className="nw-sm" id={`${label}-d`}>Claude reads your 3 latest examples on every new draft. Check it has no contact details.</span>
+              </span>
+              <button type="button" role="switch" aria-checked={on} aria-labelledby={label} aria-describedby={`${label}-d`}
+                className="fl-switch" disabled={busy !== null} onClick={() => void flip(b.version, !on)}>
+                <span />
+              </button>
+            </div>
+            {error?.version === b.version && <p className="nw-error" role="alert">{error.text}</p>}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 /** The Build row's short status. */
@@ -179,6 +253,10 @@ export function Order({ id }: { id: string }) {
   const [note, setNote] = useState<{ text: string; error?: boolean; at: 'asked' | 'brief' | 'contact' } | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
+  /** The brief box's build plan as it stands (this phone's copy, else the saved one): what Make preview sends. */
+  const [boxPlan, setBoxPlan] = useState<string | null>(() => {
+    try { return localStorage.getItem(planKey(id)); } catch { return null; }
+  });
   const heading = useRef<HTMLHeadingElement>(null);
   const v = load.data;
   const lit = useMemo(() => (v ? attention(v) : new Set<Section>()), [v]);
@@ -279,7 +357,6 @@ export function Order({ id }: { id: string }) {
     });
   };
 
-  const latest = v.briefs.length ? v.briefs[v.briefs.length - 1] : null;
   const briefStage = o.stage === 'submitted' || o.stage === 'brief';
 
   return (
@@ -338,7 +415,7 @@ export function Order({ id }: { id: string }) {
 
       {briefStage && (
         <Fold {...fold('brief')} title="The brief" summary={briefSummary(v)}>
-          <BriefComposer key={o.id} view={v} onSent={briefSent} onStale={load.reload} onChanged={load.reload} />
+          <BriefComposer key={o.id} view={v} onSent={briefSent} onStale={load.reload} onChanged={load.reload} onPlan={setBoxPlan} />
           {o.stage === 'brief' && (
             <div className="fl-close">
               <p className="nw-body">{closePrompt(o)}</p>
@@ -350,9 +427,7 @@ export function Order({ id }: { id: string }) {
       )}
       {v.addPreview && briefStage && (
         <Fold {...fold('preview')} title="Clickable preview" summary={previewSummary(v)}>
-          {v.sketchUrl
-            ? <a className="fl-link" href={v.sketchUrl} target="_blank" rel="noopener noreferrer">Open the sketch</a>
-            : <p className="nw-sm">The client added the Clickable preview. No sketch yet.</p>}
+          <PreviewPanel key={`preview-${o.id}`} order={v} plan={boxPlan ?? v.buildPlan ?? ''} onChanged={load.reload} />
         </Fold>
       )}
       {BUILD_STAGES.includes(o.stage) && (
@@ -378,14 +453,7 @@ export function Order({ id }: { id: string }) {
       </Fold>
       {v.briefs.length > 0 && (
         <Fold {...fold('sent')} title="Briefs sent" summary={plural(v.briefs.length, 'version')}>
-          <ul className="fl-plain fl-sent">
-            {v.briefs.map((b) => (
-              <li key={b.version} className="nw-row">
-                <span className="nw-grow">Version {b.version} · {stamp(b.createdAt)}{b === latest ? ' · the client sees this' : ''}</span>
-                {b.pdfUrl && <a className="fl-link" href={b.pdfUrl} target="_blank" rel="noopener noreferrer">PDF</a>}
-              </li>
-            ))}
-          </ul>
+          <BriefsSent key={`sent-${o.id}`} view={v} onChanged={load.reload} />
         </Fold>
       )}
       <Fold {...fold('timeline')} title="Timeline" summary={plural(v.timeline.length, 'event')}>
