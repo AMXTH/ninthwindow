@@ -2,7 +2,7 @@ import type { BriefDraftRow, Deps, DraftResult, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
 import { MAX_BRIEF_CHARS } from './markdown.ts';
 import { refLinks } from './orderRefs.ts';
-import { scrub } from './scrub.ts';
+import { scrub, scrubOutput } from './scrub.ts';
 
 /** The draft writer (plan 3a-3 §1): the first attempt, and the retry after a crash (the hourly re-kick). */
 export const BRIEF_MODEL = 'claude-opus-5-5';
@@ -67,13 +67,19 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Removes the client's first name (whole word, any case, with a possessive 's): "Sam's" becomes "your", "Sam" "you",
- * capitalised at the start of a line or a sentence. Best-effort: a first name that is also a word ("Will") goes too.
+ * Removes the client's first name (whole word, with a possessive 's): "Sam's" becomes "your", "Sam" "you", capitalised at
+ * the start of a line or a sentence. Only the Capitalised form ("Sam", also "McKenzie" as stored) and the ALL-CAPS form
+ * ("SAM") match, never a lower-case word: a name that is also a word ("An", "Will", "May") leaves "add an item" and "the
+ * timer will start" alone. Best-effort: a Capitalised "Will" at the start of a sentence still goes.
  */
 export function removeName(s: string, name: string | null | undefined): string {
   const n = (name ?? '').trim();
   if (!n) return s;
-  const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(n)}(['’]s)?(?![\\p{L}\\p{N}_])`, 'giu');
+  const [first, ...rest] = [...n];
+  const tail = rest.join('');
+  const forms = [...new Set([first.toUpperCase() + tail, first.toUpperCase() + tail.toLowerCase(), n.toUpperCase()])]
+    .sort((a, b) => b.length - a.length).map(escapeRe);
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${forms.join('|')})(['’]s)?(?![\\p{L}\\p{N}_])`, 'gu');
   return s.replace(re, (_m, poss: string | undefined, offset: number, whole: string) => {
     const word = poss ? 'your' : 'you';
     const start = /(^|[.!?]\s+|\n[\s#>*\-\d.]*)$/u.test(whole.slice(0, offset));
@@ -130,8 +136,8 @@ export function buildDraftRequest(
 const LATER_RE = new RegExp(`^#{1,6}\\s*${escapeRe(LATER_HEADING)}\\s*$`, 'm');
 
 /**
- * Checks Claude's answer (the five string fields, nothing else; lengths; fit) and cleans it: scrub (emails, phones,
- * angle brackets) and the client's first name out of every field. A trimmed draft must end with the Later section.
+ * Checks Claude's answer (the five string fields, nothing else; lengths; fit) and cleans it: scrubOutput (emails and
+ * phone numbers; code, arrows, quotes and number lists kept) and the client's first name out of every field. A trimmed draft must end with the Later section.
  * Null when anything is off. `model` is left '' for the caller to fill in.
  */
 export function cleanDraft(raw: unknown, firstName: string): DraftResult | null {
@@ -141,7 +147,7 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   const { brief, buildPlan, fit, fitNote, title } = raw;
   if (typeof brief !== 'string' || typeof buildPlan !== 'string' || typeof fitNote !== 'string' || typeof title !== 'string') return null;
   if (fit !== 'fits' && fit !== 'trimmed') return null;
-  const fix = (s: string) => removeName(scrub(s.trim(), Infinity), firstName).trim();
+  const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();
   const out = { brief: fix(brief), buildPlan: fix(buildPlan), fitNote: fix(fitNote), title: fix(title) };
   if (!out.brief || out.brief.length > MAX_BRIEF_CHARS) return null;
   if (!out.buildPlan || out.buildPlan.length > MAX_BUILD_PLAN_CHARS) return null;
