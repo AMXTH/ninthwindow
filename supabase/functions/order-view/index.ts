@@ -72,7 +72,8 @@ async function sketchSent(deps: Deps, orderId: string): Promise<boolean> {
  * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
  * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and
  * downloadUrl, a 10-minute signed URL for the handover zip, only when complete and before hostedUntil.
- * sketchUrl (plan 3a-3): the Clickable preview's address, while the sketch is ok and only after a Send brief that came after the first ok sketch; else null.
+ * sketchUrl (plan 3a-3): the Clickable preview's address, while the sketch is ok and only after a Send brief that came after the first ok sketch,
+ * and never once the order is declined, closed or being cancelled (refunding or refunded); else null.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -131,8 +132,10 @@ export function makeHandler(deps: Deps) {
           return null;
         })
         : null,
-      // the Clickable preview (plan 3a-3 §5): an ok sketch, and only after a send that carried it (see sketchSent)
-      sketchUrl: o.sketch_url && await sketchSent(deps, o.id) ? o.sketch_url : null,
+      // the Clickable preview (plan 3a-3 §5): an ok sketch, and only after a send that carried it (see sketchSent); never
+      // once the order is declined or closed, or being cancelled (its project is cleaned up)
+      sketchUrl: o.sketch_url && o.stage !== 'declined' && o.payment_state !== 'refunding' && o.payment_state !== 'refunded'
+          && await sketchSent(deps, o.id) ? o.sketch_url : null,
     });
     if (o.brief_path) {
       // the current version's text; a PDF-only brief (or an order from before versions) has none

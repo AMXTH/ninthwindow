@@ -313,3 +313,20 @@ Deno.test('order-view (3a-3): sketchUrl only after a send that came after the fi
   ok(s, o.id);
   assertEquals(await get(s), URL);
 });
+
+Deno.test('order-view (3a-3): no sketchUrl once the order is declined, closed or being cancelled', async () => {
+  const URL = 'https://sketch.nw-abcdefghij.pages.dev';
+  const get = async (s: ReturnType<typeof setupOrder>) => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl;
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'sketch_ok', detail: {} });
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: `${o.id}/v1-x.pdf`, force: false });
+  assertEquals(await get(s), URL);
+  o.stage = 'declined'; // declined by the client, or closed by the owner
+  assertEquals(await get(s), null);
+  o.stage = 'brief';
+  for (const p of ['refunding', 'refunded'] as const) {
+    o.payment_state = p as never; // cancel and refund
+    assertEquals(await get(s), null, p);
+  }
+});
