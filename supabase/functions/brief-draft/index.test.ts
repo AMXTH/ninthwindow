@@ -99,11 +99,12 @@ Deno.test('attempt 2 (the hourly re-kick) uses claude-sonnet-5-5', async () => {
   assertEquals(t.db.briefDrafts[0].model, 'claude-sonnet-5-5');
 });
 
-Deno.test('a quiet finish (the order moved on) stores the draft and raises no alert', async () => {
+Deno.test('a draft of an order that moved on (declined) is not claimed: failed not_needed, no Claude call, no alert', async () => {
   const t = await setup();
   t.o.stage = 'declined';
-  assertEquals(await (await call(t.handler, { draftId: t.draftId })).json(), { outcome: 'ready' });
-  assertEquals(t.db.briefDrafts[0].status, 'ready');
+  assertEquals(await (await call(t.handler, { draftId: t.draftId })).json(), { outcome: 'skipped' });
+  assertEquals([t.db.briefDrafts[0].status, t.db.briefDrafts[0].error_code], ['failed', 'not_needed']);
+  assertEquals(t.sent.length, 0);
   assertEquals(t.db.ownerAlerts, []);
 });
 

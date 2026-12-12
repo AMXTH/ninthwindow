@@ -1,6 +1,6 @@
 -- 0029: brief drafts, example briefs, the Clickable preview add-on and sketch builds
 begin;
-select plan(140);
+select plan(162);
 
 -- a1: submitted, fee paid (automatic draft, Redrafts, the 5-draft limit); a2: approved (wrong_stage); a3: submitted,
 -- held (a brief is sent before the draft lands); a4: brief, held, a slug (declined before the draft lands); a5: brief,
@@ -237,6 +237,40 @@ select is((select string_agg(right(order_id::text, 2) || ':' || failed || ':' ||
   'd1:true:false,d2:true:true,d3:true:false',
   'failed stale: brief sent since the draft (d1) and order past brief (d3) do not alert; d2 at stage brief, no brief, does');
 
+-- claim_brief_draft and stale_brief_drafts skip a draft nobody needs any more (declined or closed, or a brief sent since
+-- it was queued): failed with error_code not_needed, never claimed or re-kicked, no alert. g1: brief, held, declined
+-- after its draft was queued; g2: submitted, a brief sent after its draft was queued; g3: brief, declined while its
+-- draft sat queued (stale); g4: submitted, a brief sent while its draft sat running (stale)
+insert into orders(id, token_hash, stage, payment_state, hold_intent) values
+  ('00000000-0000-0000-0000-0000000029f4', 'h29f4', 'brief', 'held', 'pi_h29f4'),
+  ('00000000-0000-0000-0000-0000000029f5', 'h29f5', 'submitted', 'held', 'pi_h29f5'),
+  ('00000000-0000-0000-0000-0000000029f6', 'h29f6', 'brief', 'held', 'pi_h29f6'),
+  ('00000000-0000-0000-0000-0000000029f7', 'h29f7', 'submitted', 'held', 'pi_h29f7');
+create temp table g1 as select * from queue_brief_draft('00000000-0000-0000-0000-0000000029f4', 'redo');
+select is((select new_state from claim_decline('00000000-0000-0000-0000-0000000029f4')), 'releasing', 'g1 declined');
+select is(claim_brief_draft((select draft_id from g1)), false, 'a draft of a declined order is not claimed');
+select is((select (status, error_code, attempts, finished_at = now())::text from brief_drafts where id = (select draft_id from g1)),
+  '(failed,not_needed,0,t)', 'g1 draft failed: not_needed, never attempted');
+select is((select detail->>'error' from order_events where order_id = '00000000-0000-0000-0000-0000000029f4' and kind = 'draft_failed'),
+  'not_needed', 'g1 draft_failed event: not_needed');
+create temp table g2 as select * from queue_brief_draft('00000000-0000-0000-0000-0000000029f5', null);
+select is((select outcome from send_brief('00000000-0000-0000-0000-0000000029f5', 0, '# By hand', 'g2/v1.pdf', false, null)), 'sent',
+  'g2: the owner sends a brief first');
+select is(claim_brief_draft((select draft_id from g2)), false, 'a draft whose brief was already sent is not claimed');
+select is((select (status, error_code)::text from brief_drafts where id = (select draft_id from g2)), '(failed,not_needed)', 'g2 draft failed: not_needed');
+insert into brief_drafts(order_id, n, status, attempts, created_at, started_at) values
+  ('00000000-0000-0000-0000-0000000029f6', 1, 'queued', 0, now() - interval '30 minutes', null),
+  ('00000000-0000-0000-0000-0000000029f7', 1, 'running', 1, now() - interval '30 minutes', now() - interval '20 minutes');
+select is((select new_state from claim_decline('00000000-0000-0000-0000-0000000029f6')), 'releasing', 'g3 declined');
+insert into briefs(order_id, version, markdown, pdf_path, counted, created_at) values
+  ('00000000-0000-0000-0000-0000000029f7', 1, '# g4', 'g4/v1.pdf', true, now() - interval '25 minutes');
+create temp table s4 as select * from stale_brief_drafts();
+select is((select string_agg(right(order_id::text, 2) || ':' || failed || ':' || alert, ',' order by order_id) from s4),
+  'f6:true:false,f7:true:false', 'stale but not needed: failed, nothing to kick, no alert');
+select is((select string_agg(right(order_id::text, 2) || ':' || status || ':' || error_code || ':' || rekicks, ',' order by order_id)
+  from brief_drafts where order_id in ('00000000-0000-0000-0000-0000000029f6', '00000000-0000-0000-0000-0000000029f7')),
+  'f6:failed:not_needed:0,f7:failed:not_needed:0', 'not re-kicked: failed not_needed');
+
 -- start_build sketch: b1 no preview; b2 no plan; b3 the sketch flow; b4 the order moves on while a sketch runs
 insert into orders(id, token_hash, stage, payment_state, add_preview, build_plan) values
   ('00000000-0000-0000-0000-0000000029b1', 'h29b1', 'submitted', 'fee_paid', false, 'plan b1'),
@@ -289,10 +323,38 @@ select is((select count(*)::int from studio_cleanups where reason = 'declined'),
 select is((select new_state from claim_decline('00000000-0000-0000-0000-0000000029a4')), 'releasing', 'a release retry');
 select is((select count(*)::int from studio_cleanups where slug = 'nw-dddddddddd'), 1, 'a retry queues nothing more');
 
+-- the clean-up waits while a build is open: a declined order's sketch still running would re-create the Pages project
+-- and commit the app after the clean-up deleted them. h1: brief, held, the add-on, a plan; a sketch starts, the client
+-- declines, the clean-up is queued but not due; the sketch finishes (dropped), and the clean-up is due
+insert into orders(id, token_hash, stage, payment_state, hold_intent, add_preview, build_plan) values
+  ('00000000-0000-0000-0000-0000000029f8', 'h29f8', 'brief', 'held', 'pi_h29f8', true, 'plan h1');
+create temp table h1 as select * from start_build('00000000-0000-0000-0000-0000000029f8', 'sketch', 'owner', null);
+select is((select outcome from h1), 'started', 'h1 sketch started');
+create temp table h1slug as select app_slug from orders where id = '00000000-0000-0000-0000-0000000029f8';
+select is((select new_state from claim_decline('00000000-0000-0000-0000-0000000029f8')), 'releasing', 'h1 declined while the sketch runs');
+select is((select status from studio_cleanups where slug = (select app_slug from h1slug)), 'pending', 'h1 clean-up queued');
+select ok(not exists (select 1 from cleanups_due() where slug = (select app_slug from h1slug)), 'a build is open: the clean-up is not due');
+select is(claim_cleanup((select id from studio_cleanups where slug = (select app_slug from h1slug))), false,
+  'a build is open: the clean-up is not claimable');
+update builds set status = 'running' where id = (select build_id from h1);
+select ok(not exists (select 1 from cleanups_due() where slug = (select app_slug from h1slug)), 'running too: not due');
+select is(finish_build((select build_id from h1), true, 'https://sketch.nw-h.pages.dev', 'sha', 's'), 'already', 'the sketch lands: dropped');
+select ok(exists (select 1 from cleanups_due() where slug = (select app_slug from h1slug)), 'the build finished: the clean-up is due');
+select is(claim_cleanup((select id from studio_cleanups where slug = (select app_slug from h1slug))), true, 'and claimable');
+select is((select string_agg(p.proname || ':' || p.prosecdef, ',' order by p.proname) from pg_proc p
+  where p.oid in ('public.cleanups_due()'::regprocedure, 'public.claim_cleanup(bigint)'::regprocedure)),
+  'claim_cleanup:false,cleanups_due:false', 'the clean-up functions stay security invoker');
+select ok(has_function_privilege('service_role', 'public.cleanups_due()', 'execute')
+  and has_function_privilege('service_role', 'public.claim_cleanup(bigint)', 'execute')
+  and not has_function_privilege('anon', 'public.cleanups_due()', 'execute')
+  and not has_function_privilege('authenticated', 'public.claim_cleanup(bigint)', 'execute')
+  and not has_function_privilege('anon', 'public.claim_cleanup(bigint)', 'execute')
+  and not has_function_privilege('authenticated', 'public.cleanups_due()', 'execute'), 'the clean-up functions: service_role only');
+
 -- examples: e1, e2 with build plans; briefs of different ages; a PDF-only brief cannot be an example
-insert into orders(id, token_hash, stage, build_plan) values
-  ('00000000-0000-0000-0000-0000000029e1', 'h29e1', 'brief', 'plan e1'),
-  ('00000000-0000-0000-0000-0000000029e2', 'h29e2', 'approved', 'plan e2');
+insert into orders(id, token_hash, stage, build_plan, first_name) values
+  ('00000000-0000-0000-0000-0000000029e1', 'h29e1', 'brief', 'plan e1', 'Priya'),
+  ('00000000-0000-0000-0000-0000000029e2', 'h29e2', 'approved', 'plan e2', null);
 insert into briefs(order_id, version, markdown, pdf_path, counted, created_at) values
   ('00000000-0000-0000-0000-0000000029e1', 1, '# e1 v1', 'e1/v1.pdf', false, now() - interval '3 days'),
   ('00000000-0000-0000-0000-0000000029e1', 2, '# e1 v2', 'e1/v2.pdf', true, now() - interval '2 days'),
@@ -304,6 +366,8 @@ select is(set_brief_example((select id from briefs where pdf_path = 'e2/v2.pdf')
 select is(set_brief_example(999999, true), false, 'unknown brief: false');
 select is((select string_agg(markdown || '|' || build_plan, ',') from example_briefs(3)), '# e2 v1|plan e2,# e1 v1|plan e1',
   'example_briefs: examples only, newest first, with the order''s build plan');
+select is((select string_agg(coalesce(first_name, '-'), ',') from example_briefs(3)), '-,Priya',
+  'example_briefs: each example''s own first name, to strip');
 select is((select count(*)::int from example_briefs(1)), 1, 'the limit holds');
 select is((select detail::text from order_events where order_id = '00000000-0000-0000-0000-0000000029e1' and kind = 'brief_example'),
   '{"on": true, "version": 1}', 'brief_example event');

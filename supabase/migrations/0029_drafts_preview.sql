@@ -7,7 +7,9 @@
 --   'busy'        an automatic call (note null) when draft 1 exists answers with draft 1 (Stripe's second delivery);
 --                 a Redraft while a draft is queued or running answers with that draft;
 --   'limit'       5 drafts already; 'wrong_stage' not submitted or brief; 'not_found'.
--- claim_brief_draft(id): queued -> running, attempts + 1, started_at. False otherwise.
+-- claim_brief_draft(id): queued -> running, attempts + 1, started_at. False otherwise. A queued draft nobody needs any
+--   more (the order left submitted and brief, i.e. declined or closed, or a brief was sent since it was queued) is
+--   failed instead (error_code not_needed, a draft_failed event) and not claimed.
 -- finish_brief_draft(id, ok, ...): running -> ready (the draft stored) or failed (the error code), with draft_ready /
 --   draft_failed. 'alert' when the order is still at submitted or brief and no brief was sent since the draft was
 --   queued; 'quiet' otherwise (Review Focus 4); 'already' when the draft is not running.
@@ -16,10 +18,12 @@
 --   with started_at now (so the next call skips it for 15 minutes), rekicks = 1, and returns it (failed false) for the
 --   hourly job to kick again. A second stale sighting (rekicks >= 1, or attempts >= 2) fails it with error_code 'stale'
 --   and a draft_failed event and returns it with failed true (nothing to kick, the owner hears). So a kick that never
---   claims (missing secret, bad deploy) still ends in a failed draft after one re-kick.
+--   claims (missing secret, bad deploy) still ends in a failed draft after one re-kick. A stale draft nobody needs any
+--   more (as claim_brief_draft) is failed with error_code not_needed, never re-kicked, and returned failed, no alert.
 -- set_brief_example(brief, on): briefs.example on or off, with a brief_example event. False for an unknown brief or one
 --   with no Markdown (a PDF-only brief).
--- example_briefs(limit): the example briefs' Markdown with their order's build plan ('' when none), newest first.
+-- example_briefs(limit): the example briefs' Markdown with their order's build plan ('' when none) and first name (for
+--   brief-draft to strip; never sent to Claude), newest first.
 -- send_brief(..., p_draft): as 0016, and records the draft the brief came from (only a draft of the same order).
 -- start_build 'sketch': stage submitted or brief, add_preview, a build plan, fewer than 3 sketch builds -> 'started'
 --   (stage unchanged, app_slug set once); else 'wrong_stage' / 'no_preview' / 'no_plan' / 'limit' (busy as for
@@ -31,6 +35,8 @@
 -- claim_decline, close_for_client, close_brief_only: as before, and queue the Cloudflare clean-up (reason 'declined')
 --   when the order has a slug (R6: a sketch gives a brief-stage order a slug).
 -- create_order_from_checkout(..., p_preview): as 0015, and add_preview = p_preview > 0.
+-- cleanups_due(), claim_cleanup(id): as 0025, but a slug whose order has a build starting or running is neither due
+--   nor claimable (a sketch running past a decline would otherwise re-create what the clean-up deleted).
 -- auto_build_candidates(): as 0021, but a sketch is not a build: an approved order whose only builds are sketches is
 --   still auto-built (Task 7).
 
@@ -122,6 +128,15 @@ begin
   select order_id into v_order from brief_drafts where id = p_id;
   if not found then return false; end if;
   perform 1 from orders where id = v_order for update;
+  -- a draft nobody needs any more (declined or closed, or a brief sent since it was queued) is failed, never claimed
+  update brief_drafts d set status = 'failed', error_code = 'not_needed', finished_at = now()
+  where d.id = p_id and d.status = 'queued' and not draft_alert_due(d.order_id, d.created_at);
+  if found then
+    insert into order_events(order_id, kind, detail)
+    values (v_order, 'draft_failed', (select jsonb_build_object('draft', x.id, 'n', x.n, 'error', 'not_needed', 'model', x.model)
+      from brief_drafts x where x.id = p_id));
+    return false;
+  end if;
   update brief_drafts set status = 'running', attempts = attempts + 1, started_at = now()
   where id = p_id and status = 'queued';
   if not found then return false; end if;
@@ -183,6 +198,14 @@ begin
     if d.status not in ('queued', 'running') or coalesce(d.started_at, d.created_at) >= now() - interval '15 minutes' then
       continue;
     end if;
+    if not draft_alert_due(d.order_id, d.created_at) then
+      -- nobody needs it any more (declined or closed, or a brief sent since it was queued): failed, not re-kicked, no alert
+      update brief_drafts set status = 'failed', error_code = 'not_needed', finished_at = now() where brief_drafts.id = d.id;
+      insert into order_events(order_id, kind, detail)
+      values (d.order_id, 'draft_failed', jsonb_build_object('draft', d.id, 'n', d.n, 'error', 'not_needed', 'model', d.model));
+      return query select d.id, d.order_id, d.attempts, true, false;
+      continue;
+    end if;
     if d.rekicks >= 1 or d.attempts >= 2 then
       update brief_drafts set status = 'failed', error_code = 'stale', finished_at = now() where brief_drafts.id = d.id;
       insert into order_events(order_id, kind, detail)
@@ -212,9 +235,10 @@ begin
   return true;
 end $$;
 
-create function public.example_briefs(p_limit int) returns table(markdown text, build_plan text)
+-- The example's own first name comes back too, so brief-draft can strip it from the example before Claude sees it.
+create function public.example_briefs(p_limit int) returns table(markdown text, build_plan text, first_name text)
 language sql stable security invoker set search_path = public, pg_temp as $$
-  select b.markdown, coalesce(o.build_plan, '') from briefs b join orders o on o.id = b.order_id
+  select b.markdown, coalesce(o.build_plan, ''), o.first_name from briefs b join orders o on o.id = b.order_id
   where b.example and b.markdown is not null
   order by b.created_at desc, b.id desc
   limit greatest(p_limit, 0)
@@ -646,6 +670,34 @@ begin
   return query select v_id, true, 'created'::text;
 end $$;
 
+-- cleanups_due and claim_cleanup (0025), now skipping a slug whose order has a build starting or running: a sketch of a
+-- declined order still running would re-create the Pages project and commit the app after the clean-up deleted them.
+-- The clean-up waits for the build to finish (finish_build drops a declined order's sketch), then runs.
+create or replace function public.cleanups_due()
+returns table(id bigint, slug text, reason text, status text, attempts int, created_at timestamptz)
+language plpgsql security invoker set search_path = public, pg_temp as $$
+#variable_conflict use_column
+begin
+  return query
+    select c.id, c.slug, c.reason, c.status, c.attempts, c.created_at from studio_cleanups c
+    where (c.status = 'pending'
+       or (c.status in ('failed', 'running') and c.attempts < 5 and c.tried_at < now() - interval '1 hour'))
+      and not exists (select 1 from orders o join builds b on b.order_id = o.id
+        where o.app_slug = c.slug and b.status in ('starting', 'running'))
+    order by c.id;
+end $$;
+
+create or replace function public.claim_cleanup(p_id bigint) returns boolean
+language plpgsql security invoker set search_path = public, pg_temp as $$
+begin
+  update studio_cleanups c set status = 'running', attempts = c.attempts + 1, tried_at = now()
+  where c.id = p_id and (c.status = 'pending' or (c.status = 'failed' and c.attempts < 5)
+    or (c.status = 'running' and c.attempts < 5 and c.tried_at < now() - interval '1 hour'))
+    and not exists (select 1 from orders o join builds b on b.order_id = o.id
+      where o.app_slug = c.slug and b.status in ('starting', 'running'));
+  return found;
+end $$;
+
 -- A sketch (the Clickable preview) is not a build (spec §5): it never stops the auto-build of an approved order.
 create or replace function public.auto_build_candidates()
 returns table(order_id uuid, number int, plan text, has_plan boolean)
@@ -668,7 +720,7 @@ revoke all on function public.queue_brief_draft(uuid, text), public.claim_brief_
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
   public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int),
-  public.auto_build_candidates()
+  public.auto_build_candidates(), public.cleanups_due(), public.claim_cleanup(bigint)
   from public, anon, authenticated;
 grant execute on function public.queue_brief_draft(uuid, text), public.claim_brief_draft(bigint),
   public.finish_brief_draft(bigint, boolean, text, text, text, text, text, text, text), public.stale_brief_drafts(),
@@ -676,5 +728,5 @@ grant execute on function public.queue_brief_draft(uuid, text), public.claim_bri
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
   public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int),
-  public.auto_build_candidates()
+  public.auto_build_candidates(), public.cleanups_due(), public.claim_cleanup(bigint)
   to service_role;

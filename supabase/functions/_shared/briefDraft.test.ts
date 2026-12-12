@@ -57,7 +57,7 @@ Deno.test('buildDraftRequest: house style, scope cap and client data; never a na
 
 Deno.test('buildDraftRequest: at most 10 photos, 3 examples; a Redraft carries the previous draft and the note', () => {
   const refs = Array.from({ length: 12 }, (_, i) => ({ url: `https://signed.test/${i}` }));
-  const examples = Array.from({ length: 5 }, (_, i) => ({ markdown: `Example brief ${i}`, build_plan: `Example plan ${i}` }));
+  const examples = Array.from({ length: 5 }, (_, i) => ({ markdown: `Example brief ${i}`, build_plan: `Example plan ${i}`, first_name: null }));
   const previous = { brief_md: 'Old brief for Sam', build_plan: 'Old plan', fit: 'fits', fit_note: '', title: 'Old' } as BriefDraftRow;
   const r = buildDraftRequest(ORDER, refs, examples, { previous, note: 'simpler, 3 screens' });
   const blocks = r.content as { type: string; text?: string }[];
@@ -66,6 +66,20 @@ Deno.test('buildDraftRequest: at most 10 photos, 3 examples; a Redraft carries t
   assert(t.includes('Example brief 0') && t.includes('Example brief 2') && !t.includes('Example brief 3'));
   assert(t.includes('Old brief for you') && t.includes('Old plan') && t.includes('simpler, 3 screens'));
   assert(!JSON.stringify(r).includes('Sam'));
+});
+
+Deno.test("buildDraftRequest: each example loses its own client's name, and the current client's", () => {
+  const examples = [
+    { markdown: "# Priya's habit app\n\nPriya ticks off each day. PRIYA likes Sam.", build_plan: 'Priya wants 3 screens', first_name: 'Priya' },
+    { markdown: '# Tom’s timer', build_plan: 'For Tom and Sam', first_name: 'Tom' },
+    { markdown: '# A plain one', build_plan: 'No name', first_name: null },
+  ];
+  const r = buildDraftRequest(ORDER, [], examples, null);
+  const text = JSON.stringify(r);
+  for (const bad of ['Priya', 'PRIYA', 'Tom', 'Sam']) assert(!text.includes(bad), `request holds ${bad}`);
+  const t = (r.content as { type: string; text?: string }[]).find((b) => b.type === 'text')!.text!;
+  assert(t.includes('Your habit app') && t.includes('You ticks off each day') && t.includes('Your timer') && t.includes('For you and you'));
+  assert(t.includes('A plain one'));
 });
 
 Deno.test('removeName: whole word, Capitalised or ALL CAPS, possessive; other words untouched', () => {

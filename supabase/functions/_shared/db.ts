@@ -165,6 +165,10 @@ export interface BriefRow {
   id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string;
   draft_id: number | null; example: boolean;
 }
+/** An example brief for the draft writer: its Markdown, its order's build plan, and that client's first name (never sent:
+ * buildDraftRequest strips it from the example). */
+export type ExampleBrief = { markdown: string; build_plan: string; first_name: string | null };
+
 /** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
 export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
 /** draftId: the draft the brief came from (0029; recorded only when it is a draft of the same order). */
@@ -542,8 +546,8 @@ export interface Db {
   getBriefDraft(id: number): Promise<BriefDraftRow | null>;
   /** SQL set_brief_example (0029): false for an unknown brief or a PDF-only one. */
   setBriefExample(briefId: number, on: boolean): Promise<boolean>;
-  /** SQL example_briefs (0029): the example briefs with their order's build plan, newest first. */
-  exampleBriefs(limit: number): Promise<{ markdown: string; build_plan: string }[]>;
+  /** SQL example_briefs (0029): the example briefs with their order's build plan and first name (to strip), newest first. */
+  exampleBriefs(limit: number): Promise<ExampleBrief[]>;
   /** SQL set_preview_refund (0029): owed (add-on, no sketch sent, not set yet) or refunded (from owed). */
   setPreviewRefund(orderId: string, state: PreviewRefund): Promise<boolean>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -1243,7 +1247,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('set_brief_example', { p_brief: briefId, p_on: on })) === true;
     },
     async exampleBriefs(limit) {
-      return (must(await sb.rpc('example_briefs', { p_limit: limit })) as { markdown: string; build_plan: string }[] | null) ?? [];
+      return (must(await sb.rpc('example_briefs', { p_limit: limit })) as ExampleBrief[] | null) ?? [];
     },
     async setPreviewRefund(orderId, state) {
       return must(await sb.rpc('set_preview_refund', { p_order: orderId, p_state: state })) === true;
@@ -1335,6 +1339,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const isOpen = (orderId: string) => builds.some((b) => b.order_id === orderId && (b.status === 'starting' || b.status === 'running'));
+  // SQL cleanups_due / claim_cleanup (0029): a slug whose order has a build open waits
+  const slugBuildOpen = (slug: string) => orders.some((o) => o.app_slug === slug && isOpen(o.id));
   const newSlug = () => {
     for (;;) {
       const v = 'nw-' + Array.from({ length: 10 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
@@ -2391,13 +2397,16 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(cleanups
         .filter((c) => c.status === 'pending'
           || ((c.status === 'failed' || c.status === 'running') && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
+        .filter((c) => !slugBuildOpen(c.slug))
         .sort((a, b) => a.id - b.id)
         .map(({ tried_at: _t, ...c }) => ({ ...c })));
     },
     claimCleanup(id) {
       const c = cleanups.find((x) => x.id === id);
       const stuck = !!c && c.status === 'running' && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < now().getTime() - HOUR;
-      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5) || stuck)) return Promise.resolve(false);
+      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5) || stuck) || slugBuildOpen(c.slug)) {
+        return Promise.resolve(false);
+      }
       c.status = 'running';
       c.attempts++;
       c.tried_at = now().toISOString();
@@ -2448,6 +2457,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     claimBriefDraft(id) {
       const d = briefDrafts.find((x) => x.id === id);
       if (!d || d.status !== 'queued') return Promise.resolve(false);
+      if (!draftAlertDue(d)) {
+        // nobody needs it any more (declined or closed, or a brief sent since it was queued): failed, never claimed
+        Object.assign(d, { status: 'failed', error_code: 'not_needed', finished_at: now().toISOString() });
+        ev(d.order_id, 'draft_failed', { draft: id, n: d.n, error: 'not_needed', model: d.model });
+        return Promise.resolve(false);
+      }
       Object.assign(d, { status: 'running', attempts: d.attempts + 1, started_at: now().toISOString() });
       ev(d.order_id, 'draft_started', { draft: id, attempt: d.attempts });
       return Promise.resolve(true);
@@ -2473,6 +2488,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const cutoff = now().getTime() - 15 * MINUTE;
       for (const d of [...briefDrafts].sort((a, b) => a.id - b.id)) {
         if ((d.status !== 'queued' && d.status !== 'running') || new Date(d.started_at ?? d.created_at).getTime() >= cutoff) continue;
+        if (!draftAlertDue(d)) {
+          Object.assign(d, { status: 'failed', error_code: 'not_needed', finished_at: now().toISOString() });
+          ev(d.order_id, 'draft_failed', { draft: d.id, n: d.n, error: 'not_needed', model: d.model });
+          out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed: true, alert: false });
+          continue;
+        }
         const failed = rekicked.has(d.id) || d.attempts >= 2;
         if (failed) {
           Object.assign(d, { status: 'failed', error_code: 'stale', finished_at: now().toISOString() });
@@ -2498,7 +2519,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     exampleBriefs: (limit) => Promise.resolve(briefs.filter((b) => b.example && b.markdown !== null)
       .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).slice(0, Math.max(limit, 0))
-      .map((b) => ({ markdown: b.markdown!, build_plan: orders.find((o) => o.id === b.order_id)?.build_plan ?? '' }))),
+      .map((b) => {
+        const o = orders.find((x) => x.id === b.order_id);
+        return { markdown: b.markdown!, build_plan: o?.build_plan ?? '', first_name: o?.first_name ?? null };
+      })),
     setPreviewRefund(orderId, state) {
       const o = orders.find((x) => x.id === orderId);
       if (!o) return Promise.resolve(false);

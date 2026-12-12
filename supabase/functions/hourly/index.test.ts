@@ -861,25 +861,27 @@ Deno.test('drafts: a failed draft rings only while the order still waits for a b
   await s.db.queueBriefDraft(declined.id, null);
   s.db.orders.find((x) => x.id === declined.id)!.stage = 'declined';
   s.setClock(new Date(T0.getTime() + 20 * 60_000));
-  await run(s);
+  // the declined order's draft is not needed: failed at once, not re-kicked
+  assertEquals((await run(s)).body.steps.drafts, { due: 2, kicked: 1, failed: 1 });
   s.setClock(new Date(T0.getTime() + 40 * 60_000));
   const r = await run(s);
-  assertEquals(r.body.steps.drafts, { due: 2, kicked: 0, failed: 2 });
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
   assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${dW}`]);
 });
 
-Deno.test('drafts: a brief sent since the draft was created, order left at brief, stale-failed draft rings no draft_failed', async () => {
+Deno.test('drafts: a brief sent since the draft was created, order left at brief: the stale draft fails not_needed, rings no draft_failed', async () => {
   const s = setup();
   const o = await seedOrder(s.db, { number: 1004, stage: 'brief', payment_state: 'held' });
   const { draftId } = await s.db.queueBriefDraft(o.id, null);
   s.setClock(new Date(T0.getTime() + 5 * 60_000));
   s.db.briefs.push({ order_id: o.id, version: 1, created_at: s.deps.now().toISOString() } as never);
   s.setClock(new Date(T0.getTime() + 20 * 60_000));
-  await run(s);
-  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  // not needed any more: failed on the first stale sighting, never re-kicked
   const r = await run(s);
   assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
-  assertEquals((await s.db.getBriefDraft(draftId!))!.status, 'failed');
+  assertEquals([(await s.db.getBriefDraft(draftId!))!.status, (await s.db.getBriefDraft(draftId!))!.error_code], ['failed', 'not_needed']);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  assertEquals((await run(s)).body.steps.drafts, { due: 0, kicked: 0, failed: 0 });
   assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
 });
 

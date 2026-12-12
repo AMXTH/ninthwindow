@@ -1,4 +1,4 @@
-import type { BriefDraftRow, Deps, DraftResult, OrderRow } from './db.ts';
+import type { BriefDraftRow, Deps, DraftResult, ExampleBrief, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
 import { MAX_BRIEF_CHARS } from './markdown.ts';
 import { refLinks } from './orderRefs.ts';
@@ -82,7 +82,7 @@ export function removeName(s: string, name: string | null | undefined): string {
   const re = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${forms.join('|')})(['’]s)?(?![\\p{L}\\p{N}_])`, 'gu');
   return s.replace(re, (_m, poss: string | undefined, offset: number, whole: string) => {
     const word = poss ? 'your' : 'you';
-    const start = /(^|[.!?]\s+|\n[\s#>*\-\d.]*)$/u.test(whole.slice(0, offset));
+    const start = /(?:^|\n)[\s#>*\-\d.]*$|[.!?]\s+$/u.test(whole.slice(0, offset));
     return start ? word[0].toUpperCase() + word.slice(1) : word;
   });
 }
@@ -92,13 +92,13 @@ const clean = (s: unknown, max: number, name: string | null) => (typeof s === 's
 
 /**
  * The one request for a draft (system prompt and user content). Only the summary cards (with the client's flagged
- * notes), the link references, the plan's name, the photos (signed URLs) and the examples go in; never a name, email,
- * phone, token, id or upload path in the text.
+ * notes), the link references, the plan's name, the photos (signed URLs) and the examples (each without its own client's
+ * first name too) go in; never a name, email, phone, token, id or upload path in the text.
  */
 export function buildDraftRequest(
   order: OrderRow,
   refs: { url: string }[],
-  examples: { markdown: string; build_plan: string }[],
+  examples: ExampleBrief[],
   redraft: { previous: BriefDraftRow; note: string } | null,
 ): { system: string; content: unknown[] } {
   const name = order.first_name;
@@ -118,7 +118,11 @@ export function buildDraftRequest(
   const ex = examples.slice(0, MAX_EXAMPLES);
   if (ex.length) {
     parts.push(`Example briefs the owner sent before, newest first, to show the standard (other clients' apps; never copy their content):\n<example_briefs>\n${
-      JSON.stringify(ex.map((e) => ({ brief: clean(e.markdown, MAX_BRIEF_CHARS, name), buildPlan: clean(e.build_plan, MAX_BUILD_PLAN_CHARS, name) })), null, 1)
+      JSON.stringify(ex.map((e) => {
+        // each example loses its own client's name as well as the current client's
+        const both = (v: string, max: number) => removeName(clean(v, max, name), e.first_name);
+        return { brief: both(e.markdown, MAX_BRIEF_CHARS), buildPlan: both(e.build_plan, MAX_BUILD_PLAN_CHARS) };
+      }), null, 1)
     }\n</example_briefs>`);
   }
   if (redraft) {

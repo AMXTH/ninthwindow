@@ -146,8 +146,10 @@ Deno.test('examples and preview refunds', async () => {
   assertEquals(await db.setBriefExample(2, true), true);
   assertEquals(await db.setBriefExample(3, true), false);
   assertEquals(await db.setBriefExample(9, true), false);
-  assertEquals(await db.exampleBriefs(3), [{ markdown: '# new', build_plan: 'plan a' }, { markdown: '# old', build_plan: 'plan a' }]);
-  assertEquals(await db.exampleBriefs(1), [{ markdown: '# new', build_plan: 'plan a' }]);
+  assertEquals(await db.exampleBriefs(3), [
+    { markdown: '# new', build_plan: 'plan a', first_name: o.first_name }, { markdown: '# old', build_plan: 'plan a', first_name: o.first_name },
+  ]);
+  assertEquals(await db.exampleBriefs(1), [{ markdown: '# new', build_plan: 'plan a', first_name: o.first_name }]);
   await db.setBriefExample(2, false);
   assertEquals((await db.exampleBriefs(3)).map((e) => e.markdown), ['# old']);
 
@@ -188,7 +190,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
     finish_brief_draft: 'alert',
     stale_brief_drafts: [{ id: 7, order_id: 'o1', attempts: 1, failed: false, alert: false }, { id: 8, order_id: 'o2', attempts: 0, failed: true, alert: true }],
     set_brief_example: true,
-    example_briefs: [{ markdown: '# B', build_plan: '## P' }],
+    example_briefs: [{ markdown: '# B', build_plan: '## P', first_name: 'Ann' }, { markdown: '# C', build_plan: '', first_name: null }],
     set_preview_refund: false,
     send_brief: [{ outcome: 'sent', version: 1, changes: 0 }],
     brief_drafts: [row],
@@ -209,7 +211,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   assertEquals(await db.finishBriefDraft(7, { error: 'claude_refusal', model: 'claude-sonnet-5-5' }), 'alert');
   assertEquals(await db.staleBriefDrafts(), [{ id: 7, orderId: 'o1', attempts: 1, failed: false, alert: false }, { id: 8, orderId: 'o2', attempts: 0, failed: true, alert: true }]);
   assertEquals(await db.setBriefExample(3, true), true);
-  assertEquals(await db.exampleBriefs(3), [{ markdown: '# B', build_plan: '## P' }]);
+  assertEquals(await db.exampleBriefs(3), [{ markdown: '# B', build_plan: '## P', first_name: 'Ann' }, { markdown: '# C', build_plan: '', first_name: null }]);
   assertEquals(await db.setPreviewRefund('o1', 'owed'), false);
   assertEquals(await db.latestBriefDrafts('o1', 5), [row]);
   assertEquals(await db.getBriefDraft(7), row);
@@ -230,4 +232,45 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   const reads = calls.filter((c) => c.path === '/rest/v1/brief_drafts').map((c) => decodeURIComponent(c.search));
   assert(reads[0].includes('order_id=eq.o1') && reads[0].includes('order=n.desc') && reads[0].includes('limit=5'), reads[0]);
   assert(reads[1].includes('id=eq.7'), reads[1]);
+});
+
+Deno.test('claimBriefDraft and staleBriefDrafts fail a draft nobody needs (declined, or a brief sent): not_needed, no alert', async () => {
+  const { db, o, clock } = await setup({ stage: 'brief', payment_state: 'held' });
+  const id = (await db.queueBriefDraft(o.id, 'redo')).draftId!;
+  await db.claimDecline(o.id);
+  assertEquals(await db.claimBriefDraft(id), false);
+  const d = (await db.getBriefDraft(id))!;
+  assertEquals([d.status, d.error_code, d.attempts], ['failed', 'not_needed', 0]);
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'draft_failed').map((e) => e.detail.error), ['not_needed']);
+
+  const s = await seedOrder(db, { stage: 'submitted', payment_state: 'held', number: 1002 });
+  const sid = (await db.queueBriefDraft(s.id, null)).draftId!;
+  clock.set('2026-12-12T10:01:00Z');
+  await db.sendBrief({ orderId: s.id, expectedVersion: 0, markdown: '# By hand', pdfPath: 'p', force: false });
+  assertEquals(await db.claimBriefDraft(sid), false);
+  assertEquals((await db.getBriefDraft(sid))!.error_code, 'not_needed');
+
+  // stale: a queued draft of an order declined meanwhile is failed, not re-kicked, and does not alert
+  const t = await seedOrder(db, { stage: 'brief', payment_state: 'held', number: 1003 });
+  const tid = (await db.queueBriefDraft(t.id, 'again')).draftId!;
+  await db.claimDecline(t.id);
+  clock.set('2026-12-12T10:30:00Z');
+  assertEquals(await db.staleBriefDrafts(), [{ id: tid, orderId: t.id, attempts: 0, failed: true, alert: false }]);
+  assertEquals([(await db.getBriefDraft(tid))!.status, (await db.getBriefDraft(tid))!.error_code], ['failed', 'not_needed']);
+  assertEquals(await db.staleBriefDrafts(), []);
+});
+
+Deno.test('a clean-up waits while the order has a build open (a sketch running past a decline)', async () => {
+  const { db, o } = await setup({ stage: 'brief', payment_state: 'held', add_preview: true, build_plan: 'plan' });
+  const b = await db.startBuild(o.id, 'sketch', 'owner', null);
+  assertEquals(b.outcome, 'started');
+  await db.claimDecline(o.id);
+  const slug = (await db.getOrder(o.id))!.app_slug!;
+  const c = (await db.getCleanupBySlug(slug))!;
+  assertEquals(c.status, 'pending');
+  assertEquals(await db.cleanupsDue(), []);
+  assertEquals(await db.claimCleanup(c.id), false);
+  assertEquals(await db.finishBuild(b.buildId!, { ok: true, previewUrl: 'https://late', commit: 'c', summary: 's' }), 'already');
+  assertEquals((await db.cleanupsDue()).map((x) => x.slug), [slug]);
+  assertEquals(await db.claimCleanup(c.id), true);
 });
