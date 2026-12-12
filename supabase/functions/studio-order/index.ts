@@ -4,6 +4,7 @@ import { requireStudio } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
+import { HOUSE_STYLE } from '../_shared/houseStyle.ts';
 
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 const baseName = (path: string) => path.split('/').at(-1) ?? '';
@@ -38,8 +39,13 @@ function versions(builds: BuildRow[], beforeId: number) {
 /**
  * POST (the studio robot, `Authorization: Bearer <STUDIO_KEY>`), exactly one of `{ buildId }` or `{ cleanupId }`.
  * What the robot needs for one build (while it is starting or running), by its kind:
- *   build    { buildId, kind, slug, plan, firstBuild, brief: { markdown, pdfUrl }, buildPlan, sendBackNote, refs, links }
- *   round    the same, plus { roundNumbers, notes: [{ round, text, kind }], notePhotos: [{ name, url }] }: the rounds the
+ *   build    { buildId, kind, slug, plan, firstBuild, brief: { markdown, pdfUrl }, buildPlan, sendBackNote, refs, links,
+ *            houseStyle, fromSketch }: houseStyle is docs/house-style.md (R1, for .studio/inputs/house-style.md);
+ *            firstBuild is true until a build, round, deliver or handover was ok (a sketch is not a build); fromSketch is
+ *            true on a first build after an ok sketch (the robot starts from the sketch's code, not the template).
+ *   sketch   (the Clickable preview, plan 3a-3 §5) as build without fromSketch, kind 'sketch'; firstBuild is true until
+ *            an earlier sketch was ok (Make again changes it); sendBackNote is the Make again note.
+ *   round    as build without fromSketch, plus { roundNumbers, notes: [{ round, text, kind }], notePhotos: [{ name, url }] }: the rounds the
  *            build covers; every note that is not struck, a flagged one only once let through; `applied` is true when an earlier ok round build already shipped that note's round (a Send back); never raw words, tags,
  *            flag reasons or rulings. Note photos (of those notes only, under '<order id>/') are 5-minute signed URLs.
  *   deliver  { buildId, kind, slug, tag, panel }: tag `<slug>-b<id>` of the version to redeploy (first: the last ok
@@ -50,7 +56,7 @@ function versions(builds: BuildRow[], beforeId: number) {
  *            `<slug>/handover-b<id>.zip` in `handovers`, each time asked (the publish job asks again).
  * `{ cleanupId }` (while the clean-up is running) answers { cleanupId, kind: 'cleanup', slug }.
  * 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found, 409 not_running (the build or clean-up is not
- * open), no_version (no ok version to deliver or hand over) or wrong_kind (a sketch, 3a-3). The answer holds no
+ * open), no_version (no ok version to deliver or hand over) or wrong_kind (an unknown kind). The answer holds no
  * client details: no name, email, phone or order number. Reference photos are 5-minute signed URLs and show only their file's base name.
  */
 export function makeHandler(deps: Deps) {
@@ -81,9 +87,9 @@ export function makeHandler(deps: Deps) {
     const slug = o.app_slug;
     const tag = (id: number) => `${slug}-b${id}`;
 
-    if (build.kind === 'build') return json(await buildAnswer(deps, o, build), 200, origin);
+    if (build.kind === 'build' || build.kind === 'sketch') return json(await buildAnswer(deps, o, build), 200, origin);
     if (build.kind === 'round') return json({ ...await buildAnswer(deps, o, build), ...await roundAnswer(deps, o, build) }, 200, origin);
-    if (build.kind !== 'deliver' && build.kind !== 'handover') return json({ error: 'wrong_kind' }, 409, origin); // sketch (3a-3)
+    if (build.kind !== 'deliver' && build.kind !== 'handover') return json({ error: 'wrong_kind' }, 409, origin);
 
     const [builds, rounds] = await Promise.all([deps.db.listBuilds(o.id), deps.db.listRounds(o.id)]);
     const v = versions(builds, buildId);
@@ -105,11 +111,16 @@ export function makeHandler(deps: Deps) {
   });
 }
 
-/** What Claude builds from: the latest brief, the build plan, the Send back note, reference photos and links. */
+/**
+ * What Claude builds from: the latest brief, the build plan, the Send back note, reference photos and links, and the
+ * house style. firstBuild and fromSketch as the module doc says.
+ */
 async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
+  const okSketchBefore = () => deps.db.listBuilds(o.id)
+    .then((all) => all.some((b) => b.kind === 'sketch' && b.status === 'ok' && b.id < build.id));
   const [briefs, firstBuild, refs] = await Promise.all([
     deps.db.listBriefs(o.id),
-    deps.db.hadOkBuild(o.id, build.id).then((had) => !had),
+    build.kind === 'sketch' ? okSketchBefore().then((had) => !had) : deps.db.hadOkBuild(o.id, build.id).then((had) => !had),
     Promise.all(photoPaths(o).map(async (path) => {
       const url = await deps.db.createUploadUrl(path).catch(() => null);
       return url === null ? null : { name: baseName(path), url };
@@ -123,6 +134,8 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
     buildPlan: o.build_plan ?? '', sendBackNote: build.note,
     refs: refs.filter((r) => r !== null),
     links: refLinks(o.answers),
+    houseStyle: HOUSE_STYLE,
+    ...(build.kind === 'build' ? { fromSketch: firstBuild && await okSketchBefore() } : {}),
   };
 }
 

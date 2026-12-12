@@ -31,6 +31,8 @@
 -- claim_decline, close_for_client, close_brief_only: as before, and queue the Cloudflare clean-up (reason 'declined')
 --   when the order has a slug (R6: a sketch gives a brief-stage order a slug).
 -- create_order_from_checkout(..., p_preview): as 0015, and add_preview = p_preview > 0.
+-- auto_build_candidates(): as 0021, but a sketch is not a build: an approved order whose only builds are sketches is
+--   still auto-built (Task 7).
 
 -- The preview add-on: bought at checkout (add_preview), the latest ok sketch, and the $20 refund when the brief went out
 -- without one (owed, then refunded by hand in Stripe).
@@ -644,17 +646,35 @@ begin
   return query select v_id, true, 'created'::text;
 end $$;
 
+-- A sketch (the Clickable preview) is not a build (spec §5): it never stops the auto-build of an approved order.
+create or replace function public.auto_build_candidates()
+returns table(order_id uuid, number int, plan text, has_plan boolean)
+language plpgsql security invoker set search_path = public, pg_temp as $$
+#variable_conflict use_column
+begin
+  return query
+    select o.id, o.number, o.plan, btrim(coalesce(o.build_plan, '')) <> ''
+    from orders o, settings s
+    where s.id = 1 and s.auto_build_hours is not null
+      and o.stage = 'approved'
+      and o.approved_at + make_interval(hours => s.auto_build_hours) <= now()
+      and not exists (select 1 from builds b where b.order_id = o.id and b.kind <> 'sketch')
+    order by o.approved_at;
+end $$;
+
 revoke all on function public.queue_brief_draft(uuid, text), public.claim_brief_draft(bigint),
   public.finish_brief_draft(bigint, boolean, text, text, text, text, text, text, text), public.stale_brief_drafts(),
   public.draft_alert_due(uuid, timestamptz),
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
-  public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int)
+  public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int),
+  public.auto_build_candidates()
   from public, anon, authenticated;
 grant execute on function public.queue_brief_draft(uuid, text), public.claim_brief_draft(bigint),
   public.finish_brief_draft(bigint, boolean, text, text, text, text, text, text, text), public.stale_brief_drafts(),
   public.draft_alert_due(uuid, timestamptz),
   public.set_brief_example(bigint, boolean), public.example_briefs(int), public.set_preview_refund(uuid, text),
   public.send_brief(uuid, int, text, text, boolean, bigint),
-  public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int)
+  public.create_order_from_checkout(text, text, uuid, text, text, int, int, int, text, text, text, text, text, text, int),
+  public.auto_build_candidates()
   to service_role;

@@ -435,11 +435,11 @@ export interface Db {
   latestBuild(orderId: string): Promise<BuildRow | null>;
   /** Every build of the order, oldest first. */
   listBuilds(orderId: string): Promise<BuildRow[]>;
-  /** True when an ok build of the order exists with an id below `beforeBuildId`. */
+  /** True when an ok build of the order exists with an id below `beforeBuildId`. A sketch is not a build: never counted. */
   hadOkBuild(orderId: string, beforeBuildId: number): Promise<boolean>;
   /** SQL fail_stale_builds: open builds older than `hours` finish as failed ('no_report'). */
   failStaleBuilds(hours: number): Promise<{ orderId: string; buildId: number; number: number; plan: string | null }[]>;
-  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet. */
+  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet (sketches not counted, 0029). */
   autoBuildCandidates(): Promise<{ orderId: string; number: number; plan: string | null; hasPlan: boolean }[]>;
   /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. Null or blank clears it. */
   setBuildPlan(orderId: string, text: string | null): Promise<boolean>;
@@ -1020,7 +1020,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return (must(await sb.from('builds').select(BUILD_COLS).eq('order_id', orderId).order('id')) as BuildRow[] | null) ?? [];
     },
     async hadOkBuild(orderId, beforeBuildId) {
-      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
+      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').neq('kind', 'sketch')
+        .lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
       return (rows?.length ?? 0) > 0;
     },
     async failStaleBuilds(hours) {
@@ -2095,7 +2096,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     getBuild: (id) => Promise.resolve(builds.find((x) => x.id === id) ?? null),
     latestBuild: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).at(-1) ?? null),
     listBuilds: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).sort((a, b) => a.id - b.id)),
-    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.id < before)),
+    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.kind !== 'sketch' && x.id < before)),
     failStaleBuilds(hours) {
       const out: { orderId: string; buildId: number; number: number; plan: string | null }[] = [];
       for (const b of [...builds]) {
@@ -2112,7 +2113,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (h === null) return Promise.resolve([]);
       return Promise.resolve(orders
         .filter((o) => o.stage === 'approved' && o.approved_at && new Date(o.approved_at).getTime() + h * 3_600_000 <= now().getTime()
-          && !builds.some((b) => b.order_id === o.id))
+          && !builds.some((b) => b.order_id === o.id && b.kind !== 'sketch'))
         .sort((a, b) => (a.approved_at ?? '').localeCompare(b.approved_at ?? ''))
         .map((o) => ({ orderId: o.id, number: o.number, plan: o.plan, hasPlan: (o.build_plan ?? '').trim() !== '' })));
     },

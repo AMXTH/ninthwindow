@@ -1,17 +1,25 @@
-import type { Deps, StartOutcome } from './db.ts';
+import type { BuildKind, Deps, StartOutcome } from './db.ts';
 import { raiseAlert } from './alerts.ts';
 import { json } from './http.ts';
 import { secretMatches } from './cron.ts';
 
-/** The studio workflow for each kind of build: Claude's runs in build.yml, the redeploys and the handover in ops.yml (R2, R4). */
-export type StudioKind = 'build' | 'round' | 'deliver' | 'handover';
+/**
+ * The studio workflow for each kind of build: Claude's runs in build.yml (a sketch too: the Clickable preview, plan 3a-3),
+ * the redeploys and the handover in ops.yml (R2, R4).
+ */
+export type StudioKind = 'build' | 'round' | 'deliver' | 'handover' | 'sketch';
 export const WORKFLOW_FOR: Record<StudioKind, 'build.yml' | 'ops.yml'> = {
-  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml',
+  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml',
 };
 /** What failed, by build kind: the head of the owner's build_failed alert title (dispatch failures and the robot's reports). */
-export const FAILED_TITLE: Record<StudioKind | 'sketch', string> = {
-  build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
+export const FAILED_TITLE: Record<StudioKind, string> = {
+  build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Preview failed',
 };
+
+/** An owner alert title for a build of `kind`: `<head>: #<n> <plan>`; a sketch's names the order only (`Preview ready: #1006`). */
+export function alertTitle(kind: BuildKind, head: string, o: { number: number; plan: string | null }): string {
+  return (kind === 'sketch' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
+}
 export const SLUG = /^nw-[a-z]{10}$/;
 
 /**
@@ -77,8 +85,8 @@ export async function requireStudio(deps: Deps, req: Request, origin: string | n
 /**
  * The owner's actions and the hourly jobs share this: start_build of `kind` claims the order, `onStarted` runs (the owner
  * dismisses the old build alerts), then the kind's workflow is dispatched. If GitHub refuses, the build finishes as failed
- * (dispatch_failed: a first build puts the stage back, a round build re-queues its rounds, a deliver or handover changes
- * only the build row) and a build_failed alert rings, unless finishBuild says 'already' (a Stop
+ * (dispatch_failed: a first build puts the stage back, a round build re-queues its rounds, a deliver, handover or sketch
+ * changes only the build row) and a build_failed alert rings, unless finishBuild says 'already' (a Stop
  * landed in between: it has put things back, so nothing more to report). `alertKey` is the alert's dedupe key.
  */
 export async function startAndDispatch(
@@ -94,7 +102,7 @@ export async function startAndDispatch(
   const o = await deps.db.getOrder(orderId);
   await raiseAlert(deps, {
     orderId, kind: 'build_failed', dedupeKey: alertKey, order: o ? { number: o.number, plan: o.plan } : null,
-    ...(o ? { title: `${FAILED_TITLE[kind]}: #${o.number} ${o.plan ?? ''}`.trimEnd() } : {}),
+    ...(o ? { title: alertTitle(kind, FAILED_TITLE[kind], o) } : {}),
   }).catch(() => console.warn('alert_failed', 'build_failed'));
   return { outcome: 'dispatch_failed', buildId, alertKey };
 }

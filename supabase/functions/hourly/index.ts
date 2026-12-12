@@ -7,7 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
 import { draftFailedAlert, kickInBackground } from '../_shared/briefDraft.ts';
-import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
+import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -33,7 +33,8 @@ import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/s
  *               there is no link; a failed send releases the claim and a later run (up to 3 days) sends it.
  *               A Stripe or database failure leaves the order for the next hour (failed).
  *   staleBuilds failStaleBuilds(3): a build with no report from the robot after 3 h is failed (no_report; the stage goes
- *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>.
+ *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>; a sketch's
+ *               says "Preview failed: #<n> (no report)" (its stage never moved).
  *   autoBuild   each approved order past settings.auto_build_hours with no build yet (autoBuildCandidates): with a build
  *               plan it is started (by 'auto') and dispatched, build_auto:<buildId> "Auto-build started: #<n> <plan>"; a
  *               refused dispatch finishes the build as failed (stage back to approved) and rings build_failed. Without a
@@ -245,9 +246,12 @@ const STALE_HOURS = 3;
 
 async function staleBuilds(deps: Deps, run: Run) {
   const rows = await deps.db.failStaleBuilds(STALE_HOURS);
-  return raiseAll(deps, run, rows.map((b) => ({
+  // A sketch's row says so ("Preview failed: #<n>"); a failed lookup falls back to the build wording.
+  const kinds = await Promise.all(rows.map((b) => deps.db.getBuild(b.buildId).then((x) => x?.kind ?? 'build', () => 'build' as const)));
+  return raiseAll(deps, run, rows.map((b, i) => ({
     orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
-    title: `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
+    title: kinds[i] === 'sketch' ? `${alertTitle('sketch', FAILED_TITLE.sketch, b)} (no report)`
+      : `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
   })));
 }
 

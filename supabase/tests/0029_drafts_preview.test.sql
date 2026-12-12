@@ -1,6 +1,6 @@
 -- 0029: brief drafts, example briefs, the Clickable preview add-on and sketch builds
 begin;
-select plan(137);
+select plan(140);
 
 -- a1: submitted, fee paid (automatic draft, Redrafts, the 5-draft limit); a2: approved (wrong_stage); a3: submitted,
 -- held (a brief is sent before the draft lands); a4: brief, held, a slug (declined before the draft lands); a5: brief,
@@ -326,13 +326,28 @@ select is(set_preview_refund('00000000-0000-0000-0000-0000000029f2', 'owed'), fa
 select is(set_preview_refund('00000000-0000-0000-0000-0000000029f3', 'owed'), false, 'a sketch was sent: false (the $20 is kept)');
 select is(set_preview_refund('00000000-0000-0000-0000-0000000029f1', 'maybe'), false, 'unknown state: false');
 
+-- auto_build_candidates (Task 7): a sketch is not a build. c7: approved 7 h ago, only an ok sketch -> a candidate;
+-- c8: approved 7 h ago with a stopped build -> not one
+insert into orders(id, token_hash, stage, payment_state, approved_at, add_preview, build_plan) values
+  ('00000000-0000-0000-0000-0000000029c7', 'h29c7', 'approved', 'captured', now() - interval '7 hours', true, 'plan e1'),
+  ('00000000-0000-0000-0000-0000000029c8', 'h29c8', 'approved', 'captured', now() - interval '7 hours', false, 'plan e2');
+insert into builds(order_id, kind, from_stage, started_by, status, finished_at) values
+  ('00000000-0000-0000-0000-0000000029c7', 'sketch', 'submitted', 'owner', 'ok', now() - interval '8 hours'),
+  ('00000000-0000-0000-0000-0000000029c8', 'build', 'approved', 'owner', 'stopped', now());
+select ok(exists (select 1 from auto_build_candidates() where order_id = '00000000-0000-0000-0000-0000000029c7'),
+  'an approved order whose only build is a sketch is an auto-build candidate');
+select ok(not exists (select 1 from auto_build_candidates() where order_id = '00000000-0000-0000-0000-0000000029c8'),
+  'an order with an earlier real build is not');
+select is((select prosecdef from pg_proc where oid = 'public.auto_build_candidates()'::regprocedure), false,
+  'auto_build_candidates stays security invoker');
+
 -- grants: service_role only
 select ok((select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
     and not has_function_privilege('authenticated', f, 'execute'))
   from unnest(array['queue_brief_draft(uuid,text)', 'claim_brief_draft(bigint)',
     'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text)', 'stale_brief_drafts()', 'draft_alert_due(uuid,timestamptz)', 'set_brief_example(bigint,boolean)',
     'example_briefs(int)', 'set_preview_refund(uuid,text)', 'send_brief(uuid,int,text,text,boolean,bigint)',
-    'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)']) f),
+    'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)', 'auto_build_candidates()']) f),
   'the 0029 functions: service_role only');
 
 select * from finish();

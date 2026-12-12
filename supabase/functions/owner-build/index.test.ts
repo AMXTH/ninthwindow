@@ -346,3 +346,80 @@ Deno.test('owner-build: stop on a round build puts the rounds back to queued; de
   res = await h(ownerReq({ orderId: o.id, action: 'stop' }));
   assertEquals([res.status, (await res.json()).stage, s.db.builds.at(-1)!.kind], [200, 'delivered', 'handover']);
 });
+
+// ---- Plan 3a-3 Task 7: Make preview (a sketch run of the robot) ----
+const previewOrder = (s: ReturnType<typeof setupOwner>, over = {}) =>
+  seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', add_preview: true, build_plan: null, ...over });
+
+Deno.test('owner-build: sketch saves the plan box first (R5), starts a sketch with the note on build.yml; the stage stays', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await previewOrder(s);
+  s.db.ownerAlerts.push(alert(o.id, 'build_failed', 1));
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id, action: 'sketch', plan: '  Three screens ', note: ' brighter ' }));
+  assertEquals([res.status, await res.json()], [200, { buildId: 1 }]);
+  assertEquals([o.stage, o.build_plan, s.db.builds[0].kind, s.db.builds[0].note], ['submitted', 'Three screens', 'sketch', 'brighter']);
+  assertEquals(workflow(s), ['build.yml']);
+  assertEquals(JSON.parse(String(ghCalls(s)[0].init?.body)).inputs.build_id, '1');
+  assertEquals(s.db.orderEvents.filter((e) => e.order_id === o.id && e.kind.startsWith('build_')).map((e) => e.kind), ['build_plan_saved', 'build_started']);
+  assertEquals(!!s.db.ownerAlerts[0].dismissed_at, true, 'an earlier "Preview failed" row is settled by the new try');
+});
+
+Deno.test('owner-build (Review Focus 5): sketch tapped again while one runs is 409 busy; one dispatch, the stage never moves', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await previewOrder(s, { stage: 'brief' });
+  const h = makeHandler(s.deps);
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'sketch', plan: 'Plan' }))).status, 200);
+  const again = await h(ownerReq({ orderId: o.id, action: 'sketch', plan: 'Plan' }));
+  assertEquals([again.status, await again.json(), o.stage, ghCalls(s).length, s.db.builds.length], [409, { error: 'busy' }, 'brief', 1, 1]);
+});
+
+Deno.test('owner-build: sketch at stage approved is 409 wrong_stage, saves no plan and starts nothing', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await approved(s, { add_preview: true });
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id, action: 'sketch', plan: 'Other plan' }));
+  assertEquals([res.status, await res.json(), o.stage, o.build_plan], [409, { error: 'wrong_stage' }, 'approved', 'Make it blue']);
+  assertEquals([ghCalls(s).length, s.db.builds.length], [0, 0]);
+  assertEquals(s.db.orderEvents.some((e) => e.kind === 'build_plan_saved'), false);
+});
+
+Deno.test('owner-build: sketch refusals: no_preview, no_plan (a blank box), limit (a 4th), unknown order 404', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const h = makeHandler(s.deps);
+  const noAddOn = await previewOrder(s, { add_preview: false });
+  const blank = await previewOrder(s, { number: 2, build_plan: 'old plan' });
+  const ask = async (orderId: string, plan: string) => {
+    const res = await h(ownerReq({ orderId, action: 'sketch', plan }));
+    return [res.status, await res.json()];
+  };
+  assertEquals(await ask(noAddOn.id, 'Plan'), [409, { error: 'no_preview' }]);
+  assertEquals(await ask(blank.id, '   '), [409, { error: 'no_plan' }]);
+  assertEquals(blank.build_plan, null, 'the box was saved first: blank clears it');
+  const o = await previewOrder(s, { number: 3 });
+  for (let i = 1; i <= 3; i++) {
+    assertEquals((await ask(o.id, 'Plan'))[0], 200);
+    await s.db.finishBuild(s.db.builds.at(-1)!.id, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
+  }
+  assertEquals(await ask(o.id, 'Plan'), [409, { error: 'limit' }]);
+  assertEquals([o.stage, ghCalls(s).length], ['submitted', 3]);
+  assertEquals((await h(ownerReq({ orderId: crypto.randomUUID(), action: 'sketch', plan: 'Plan' }))).status, 404);
+});
+
+Deno.test('owner-build: sketch bodies: a plan string is required (at most 20 000), a note at most 2 000', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await previewOrder(s);
+  const h = makeHandler(s.deps);
+  for (const body of [{ orderId: o.id, action: 'sketch' }, { orderId: o.id, action: 'sketch', plan: 5 },
+    { orderId: o.id, action: 'sketch', plan: 'x'.repeat(20_001) }, { orderId: o.id, action: 'sketch', plan: 'p', note: 7 },
+    { orderId: o.id, action: 'sketch', plan: 'p', note: 'x'.repeat(2001) }]) {
+    assertEquals((await h(ownerReq(body))).status, 400, JSON.stringify(body).slice(0, 80));
+  }
+  assertEquals([s.db.builds.length, o.build_plan], [0, null]);
+});
+
+Deno.test('owner-build: a refused sketch dispatch is 502; the stage stays and "Preview failed: #<n>" rings', async () => {
+  const s = setupOwner({ env: ENV, other: gh(500) });
+  const o = await previewOrder(s, { number: 1006 });
+  const res = await makeHandler(s.deps)(ownerReq({ orderId: o.id, action: 'sketch', plan: 'Plan' }));
+  assertEquals([res.status, await res.json(), o.stage, s.db.builds[0].status], [502, { error: 'dispatch_failed' }, 'submitted', 'failed']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title]), [['build_failed', 'Preview failed: #1006']]);
+});

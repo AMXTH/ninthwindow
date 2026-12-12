@@ -882,3 +882,26 @@ Deno.test('drafts: a brief sent since the draft was created, order left at brief
   assertEquals((await s.db.getBriefDraft(draftId!))!.status, 'failed');
   assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
 });
+
+// ---- Plan 3a-3 Task 7: sketches are not builds ----
+Deno.test('staleBuilds: a sketch with no report after 3 h rings "Preview failed: #<n> (no report)"; the stage stays', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', add_preview: true, build_plan: 'p', number: 1006 });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  s.db.builds[0].started_at = ago(4);
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds.raised, 1);
+  assertEquals([o.stage, s.db.builds[0].status], ['submitted', 'failed']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Preview failed: #1006 (no report)']]);
+});
+
+Deno.test('autoBuild: an approved order whose only builds are sketches is still auto-built', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO({ add_preview: true, stage: 'submitted' }));
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://sketch.nw-abcdefghij.pages.dev', commit: null, summary: null });
+  o.stage = 'approved';
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 1, failed: 0, noPlan: 0, skipped: 0 });
+  assertEquals([o.stage, s.db.builds[1].kind, s.db.builds[1].started_by], ['building', 'build', 'auto']);
+});

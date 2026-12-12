@@ -132,3 +132,14 @@ Deno.test('owner-floor: the Changes queue lists open rounds of delivered orders,
     { orderId: o1.id, number: 31, firstName: 'Ann', round: 2, status: 'queued', dueAt: '2026-12-07T12:00:00.000Z', autoStartsAt: '2026-12-06T15:00:00.000Z' },
   ]);
 });
+
+Deno.test('owner-floor (3a-3): a sketch made before approval does not clear the Builds queue\'s auto-start time', async () => {
+  const s = setupOwner();
+  s.db.settings.auto_build_hours = 6;
+  const o = await seedOrder(s.db, { number: 24, stage: 'submitted', payment_state: 'fee_paid', add_preview: true, build_plan: 'p' });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://sketch.nw-abcdefghij.pages.dev', commit: null, summary: null });
+  Object.assign(o, { stage: 'approved', payment_state: 'captured', approved_at: '2026-12-05T10:00:00.000Z', build_due_at: '2026-12-07T10:00:00.000Z' });
+  const body = await (await get(s)).json();
+  assertEquals(body.queues.builds.map((x: { autoStartsAt: string | null }) => x.autoStartsAt), ['2026-12-05T16:00:00.000Z']);
+});

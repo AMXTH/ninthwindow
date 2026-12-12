@@ -288,3 +288,29 @@ Deno.test('studio-report: the same client effect reported twice (a re-run) sends
   assertEquals(sent.filter((m) => 'subject' in m && m.subject === 'Your changes are in your app').length, 2);
   assertEquals(sent.filter((m) => 'sms' in m).length, 3);
 });
+
+// ---- Plan 3a-3 Task 7: a sketch report ----
+async function sketchSetup() {
+  const s = setupOwner({ env: { STUDIO_KEY: KEY } });
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', add_preview: true, build_plan: 'p', number: 1006 });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  return { s, o, h: makeHandler(s.deps) };
+}
+
+Deno.test('studio-report: a sketch report leaves the stage submitted, sets sketchUrl and rings "Preview ready: #<n>"; no client message', async () => {
+  const { s, o, h } = await sketchSetup();
+  const url = `https://sketch.${o.app_slug}.pages.dev`;
+  const res = await h(req({ buildId: 1, event: 'finished', ok: true, previewUrl: url, commit: COMMIT, summary: 'three screens' }));
+  assertEquals([res.status, await res.json()], [200, { ok: true }]);
+  assertEquals([o.stage, o.sketch_url, o.preview_url ?? null, s.db.builds[0].status], ['submitted', url, null, 'ok']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_ready', 'build_ready:1', 'Preview ready: #1006']]);
+  assertEquals(s.calls.filter((c) => /resend|twilio/.test(c.url)).length, 0, 'no email or text to the client');
+});
+
+Deno.test('studio-report: a failed sketch keeps the stage and the last good sketch and rings "Preview failed: #<n>"', async () => {
+  const { s, o, h } = await sketchSetup();
+  o.sketch_url = `https://sketch.${o.app_slug}.pages.dev`;
+  const res = await h(req({ buildId: 1, event: 'finished', ok: false, summary: 'tests failed' }));
+  assertEquals([res.status, o.stage, o.sketch_url, s.db.builds[0].status], [200, 'submitted', `https://sketch.${o.app_slug}.pages.dev`, 'failed']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Preview failed: #1006']]);
+});

@@ -1,6 +1,6 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
 import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type OrderRow } from '../_shared/db.ts';
-import { requireStudio, previewUrlOk, FAILED_TITLE } from '../_shared/studio.ts';
+import { requireStudio, previewUrlOk, alertTitle, FAILED_TITLE } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -16,6 +16,7 @@ const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as numbe
 function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string] | null {
   switch (result) {
     case 'testing': return ['build_ready', 'Preview ready'];
+    case 'sketch_ready': return ['build_ready', 'Preview ready']; // the Clickable preview: "Preview ready: #<n>" (alertTitle)
     case 'round_testing': return ['build_ready', 'Round preview ready'];
     case 'handover_ready': return ['handover_ready', 'Handover ready'];
     case 'reverted': return ['build_failed', FAILED_TITLE[build.kind]];
@@ -80,11 +81,14 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  *   { buildId, event: 'started', runId }   records the GitHub run id (positive integer). 200 { ok: true }; 409 not_running.
  *   { buildId, event: 'finished', ok, previewUrl?, commit?, summary? }
  *       previewUrl is required when ok, and must be the order's own https address on <slug>.pages.dev (400 bad_preview):
- *       `https://<slug>.pages.dev` (deliver), `https://handover.<slug>.pages.dev` (handover) or one deploy subdomain;
+ *       `https://<slug>.pages.dev` (deliver), `https://handover.<slug>.pages.dev` (handover), `https://sketch.<slug>.pages.dev`
+ *       (sketch) or one deploy subdomain;
  *       commit is 40 hex characters; summary is up to 200 characters. finish_build's result decides the effect:
  *         testing, round_testing  build_ready alert          delivered        app_delivered email and text
+ *         sketch_ready            build_ready alert "Preview ready: #<n>" (orders.sketch_url set; the stage stays)
  *         handover_ready          handover_ready alert       round_delivered  round_delivered email and text
  *         reverted (any kind)     build_failed alert         complete         app_handover email and text (+ handover_extra)
+ *       A failed sketch's alert is "Preview failed: #<n>" (the stage stays, the last good sketch is kept).
  *       Alert dedupe keys are <kind>:<buildId>. A build that is no longer open (stopped, already reported, or dropped by
  *       the stage guard) answers 200 { already: true } and raises and sends nothing.
  *   { cleanupId, event: 'cleanup', ok }   finishes a running clean-up (done or failed). 200 { ok: true }, or 200
@@ -143,7 +147,7 @@ export function makeHandler(deps: Deps) {
       const [kind, head] = alert;
       await raiseAlert(deps, {
         orderId: o.id, kind, dedupeKey: `${kind}:${buildId}`, order: { number: o.number, plan: o.plan },
-        title: `${head}: #${o.number} ${o.plan ?? ''}`.trimEnd(),
+        title: alertTitle(build.kind, head, o),
       }).catch(() => console.warn('alert_failed', kind));
     }
     await clientEffect(deps, result, o.id, build);
