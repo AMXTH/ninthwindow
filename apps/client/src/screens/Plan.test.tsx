@@ -55,8 +55,18 @@ describe('Plan: Clickable preview tick box', () => {
     expect(c).toBeTruthy();
     expect(c.checked).toBe(false);
     const label = host.querySelector(`label[for="${c.id}"]`)!;
-    expect(label.textContent).toContain('Clickable preview +$20');
-    expect(label.textContent).toContain(SUB);
+    expect(label.textContent).toBe('Clickable preview +$20');
+    const sub = host.querySelector<HTMLElement>(`#${CSS.escape(c.getAttribute('aria-describedby')!)}`)!;
+    expect(sub.textContent!.replace(/\s+/g, ' ').trim()).toBe(SUB);
+    expect(sub.hidden).toBe(true);
+    expect(sub.querySelector('b')!.textContent).toBe('Not part of the plan price');
+    expect(sub.querySelector('i')!.textContent!.replace(/\s+/g, ' ')).toBe("refunded if we don't send it.");
+    const more = [...host.querySelectorAll('button')].find((b) => b.textContent === "What's that?")!;
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { more.click(); });
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    expect(sub.hidden).toBe(false);
+    expect(c.checked).toBe(false);
     expect(today()).toBe('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief in up to 72 hours');
   });
 

@@ -81,6 +81,8 @@ export function Plan() {
   const offerPreview = previewCents > 0;
   const storedPreview = useFlow((s) => s.preview);
   const preview = offerPreview && storedPreview;
+  /** The preview's explanation folds behind "What's that?" so the box stays one line until asked. */
+  const [previewInfo, setPreviewInfo] = useState(false);
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -175,14 +177,22 @@ export function Plan() {
         </div>
         <p className="nw-body nw-plan__line" aria-live="polite">{PLAN_LINE[plan]}</p>
         {offerPreview && (
-          <label className="nw-preview" htmlFor={ids.preview}>
+          <div className="nw-preview">
             <input id={ids.preview} type="checkbox" checked={preview} aria-describedby={ids.previewSub}
               onChange={(e) => useFlow.getState().setPreview(e.target.checked)} />
             <span className="nw-preview__text">
-              <span className="nw-preview__label">Clickable preview +{dollars(previewCents)}</span>
-              <span id={ids.previewSub} className="nw-preview__sub">A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your brief. Sample content, not the finished look. Not part of the plan price; refunded if we don't send it.</span>
+              <label className="nw-preview__label" htmlFor={ids.preview}>Clickable preview +{dollars(previewCents)}</label>
+              <button type="button" className="nw-preview__more" aria-expanded={previewInfo} aria-controls={ids.previewSub}
+                onClick={() => setPreviewInfo((o) => !o)}>
+                What's that?
+              </button>
+              <span id={ids.previewSub} className="nw-preview__sub" hidden={!previewInfo}>
+                A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your
+                brief. Sample content, not the finished look. <b>Not part of the plan price</b>; <i>refunded if we don't send
+                it.</i>
+              </span>
             </span>
-          </label>
+          </div>
         )}
         {prices && q && (
           <p className="nw-sm nw-plan__breakdown">
