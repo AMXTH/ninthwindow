@@ -22,6 +22,7 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   handover_auto_sent: { sound: 'cosmic', priority: 0 },
   promise_missed: { sound: 'siren', priority: 2 },
   cleanup_failed: { sound: 'falling', priority: 1 },
+  client_happy: { sound: 'magic', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -35,7 +36,7 @@ export const PUSHOVER_SOUNDS = [
  * Alerts that only ring the phone (spec §3): news, not work. They are never listed under Needs you, so nothing there
  * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
  */
-export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'test']);
+export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'client_happy', 'test']);
 
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
@@ -67,12 +68,13 @@ const LABEL: Record<AlertKind, string> = {
   handover_auto_sent: 'Handover sent by itself',
   promise_missed: 'Promise missed',
   cleanup_failed: 'Clean-up failed',
+  client_happy: 'Client is happy',
   test: 'Test alert',
 };
 
 /** Kind, order number and plan only: never a name, email, phone or answer. */
 export function alertTitle(kind: AlertKind, o: { number: number; plan: string | null } | null, extra?: string): string {
-  const head = !o ? LABEL[kind] : kind === 'new_order' ? `${LABEL[kind]} #${o.number}` : `${LABEL[kind]} · #${o.number}`;
+  const head = !o ? LABEL[kind] : kind === 'client_happy' ? `${LABEL[kind]}: #${o.number}` : kind === 'new_order' ? `${LABEL[kind]} #${o.number}` : `${LABEL[kind]} · #${o.number}`;
   return [head, ...(o?.plan ? [o.plan] : []), ...(extra ? [extra] : [])].join(' · ');
 }
 

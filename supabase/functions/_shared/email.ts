@@ -112,7 +112,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
         v.rounds
           ? `${many ? 'Rounds' : 'Round'} ${v.rounds} for order #${v.number ?? ''} ${many ? 'are' : 'is'} in your app now.`
           : `Your changes for order #${v.number ?? ''} are in your app now.`,
-        'Open your app to see them. If it still shows the old version, close it and open it again.',
+        'See what changed on your order page. If your app still shows the old version, close it and open it again.',
       ],
       cta: { label: 'Open your order page', urlVar: 'link' },
     };

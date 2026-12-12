@@ -65,6 +65,9 @@
 .fl-need__text b { font-size: 16px; overflow-wrap: anywhere; }
 .fl-orderrow { padding: 14px 16px 14px 18px; }
 .fl-due { font-size: 13px; font-weight: 600; color: #8a6200; }
+/* an overdue brief: red border and tint, text stays dark on it (contrast above 7:1) */
+.nw-card.fl-overdue { background: #fde7e3; border: 2px solid #c0301b; }
+.fl-overdue .fl-due { color: #8f1d0d; font-weight: 700; }
 
 /* ---------- orders: the stage filter ---------- */
 .fl-filter { display: grid; gap: 8px; }

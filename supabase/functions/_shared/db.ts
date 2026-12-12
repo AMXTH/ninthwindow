@@ -513,7 +513,7 @@ export interface AlertableEvent {
 }
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
-  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'test';
+  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;

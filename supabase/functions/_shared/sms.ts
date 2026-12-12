@@ -10,7 +10,7 @@ export function textBody(kind: TextKind, link: string): string {
     case 'brief_updated': return `NinthWindow: your brief was updated. Read it here: ${link}`;
     case 'hold_lapsed': return `NinthWindow: your card hold ran out. Confirm your card to keep your order: ${link}`;
     case 'app_delivered': return `NinthWindow: your app is ready. Tap Install on your order page: ${link}`;
-    case 'round_delivered': return `NinthWindow: your changes are in your app. Open it to see them. Your order page: ${link}`;
+    case 'round_delivered': return `NinthWindow: your changes are in your app. See what changed on your order page: ${link}`;
     case 'app_handover': return `NinthWindow: your app is finished and it's yours. Download it and its code here: ${link}`;
   }
 }

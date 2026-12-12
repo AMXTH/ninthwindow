@@ -124,7 +124,8 @@ describe('RoundsPanel', () => {
     // closing: no Close job key
     await render(orderView({}, { rounds: [], closingAt: '2026-12-10T10:00:00Z' }));
     expect(button('Close job')).toBeUndefined();
-    expect(host.textContent).toContain('The handover waits for the open rounds');
+    expect(host.textContent).toContain('Job closed');
+    expect(host.textContent).not.toContain('waits for the open rounds');
   });
 
   it('Close job asks first, then closes; Disconnect revokes the keys', async () => {
@@ -164,5 +165,53 @@ describe('RoundsPanel', () => {
     expect(button('Stop')).toBeDefined();
     await press('Stop');
     expect(bodies()).toEqual([{ orderId: 'o1', action: 'stop' }]);
+  });
+  const CLOSED = '2026-12-10T10:00:00Z';
+  const stamped = 'Thu 10 Dec, 5:00 am ET';
+  const handoverBuild = (status: string) => ({ id: 9, kind: 'handover', status, startedBy: 'owner', startedAt: '2026-12-10T10:01:00Z', finishedAt: null, summary: null, previewUrl: null }) as never;
+
+  it('closed with a round in testing: says to deliver it to start the handover', async () => {
+    await render(orderView({}, { rounds: [round(2, 'testing')], closingAt: CLOSED }));
+    expect(host.textContent).toContain(`Job closed ${stamped}. Deliver round 2 to start the handover.`);
+  });
+
+  it('closed with a round queued or building: says the handover starts once it is built and delivered', async () => {
+    for (const st of ['queued', 'building'] as const) {
+      await render(orderView({}, { rounds: [round(3, st)], closingAt: CLOSED }));
+      expect(host.textContent).toContain(`Job closed ${stamped}. The handover starts once round 3 is built and delivered.`);
+    }
+  });
+
+  it('a failed or stopped handover build says so, with the retry key and no "waits for the open rounds"', async () => {
+    for (const [status, word] of [['failed', 'failed'], ['stopped', 'was stopped']] as const) {
+      await render(orderView({}, { rounds: [round(1, 'delivered')], closingAt: CLOSED, build: handoverBuild(status) }));
+      expect(host.textContent).toContain(`Job closed ${stamped}. The handover build ${word}.`);
+      expect(host.textContent).not.toContain('waits for the open rounds');
+      expect(button('Try the handover again')).toBeDefined();
+    }
+  });
+
+  it('a running handover says Building the handover…, with no retry key', async () => {
+    await render(orderView({}, { rounds: [round(1, 'delivered')], closingAt: CLOSED, build: handoverBuild('running') }));
+    expect(host.textContent).toContain('Building the handover…');
+    expect(button('Try the handover again')).toBeUndefined();
+  });
+
+  it('hides "What they said" when there are no raw words', async () => {
+    await render(orderView({}, { rounds: [round(1, 'testing', { rawWords: null }), round(2, 'testing', { rawWords: '   ' })] }));
+    expect(host.textContent).not.toContain('What they said');
+  });
+
+  it('while Deliver runs: says Delivering round n…, and the keys that would start it again are gone', async () => {
+    const deliver = { id: 9, kind: 'deliver', status: 'running', startedBy: 'owner', startedAt: '2026-12-10T10:01:00Z', finishedAt: null, summary: null, previewUrl: null } as never;
+    await render(orderView({}, { rounds: [round(1, 'testing')], previewUrl: 'https://p.test/x', build: deliver }));
+    expect(host.textContent).toContain('Delivering round 1…');
+    expect(button('Deliver the changes')).toBeUndefined();
+    expect(button('Send back')).toBeUndefined();
+  });
+
+  it('a delivered round shows Delivered <stamp>', async () => {
+    await render(orderView({}, { rounds: [round(1, 'delivered', { deliveredAt: '2026-12-10T10:00:00Z' })] }));
+    expect(host.querySelector('[data-testid="round-1"]')!.textContent).toContain(`Delivered ${stamped}`);
   });
 });

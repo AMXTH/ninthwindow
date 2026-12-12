@@ -13,7 +13,8 @@ export function HandoverPanel({ order, onChanged }: { order: OwnerOrder; onChang
   const h = order.handover;
   const { busy, error, call } = useBuildCall(order.order.id, onChanged);
   if (!h) return null;
-  const sending = !!h.sentAt;
+  const b = order.build;
+  const sending = !!h.sentAt || (b?.kind === 'deliver' && (b.status === 'starting' || b.status === 'running'));
   return (
     <section className="nw-card fl-handover" aria-labelledby={`${order.order.id}-handover`}>
       <h2 id={`${order.order.id}-handover`}>Handover</h2>

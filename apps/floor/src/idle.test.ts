@@ -83,4 +83,35 @@ describe('createIdleTimer', () => {
     expect(onWarn).not.toHaveBeenCalled();
     expect(onSignOut).not.toHaveBeenCalled();
   });
+
+  it('resume while "Still there?" shows keeps its sign-out deadline (the sheet is not left up with no sign-out coming)', () => {
+    const { timer, onWarn, onSignOut } = make(1);
+    vi.advanceTimersByTime(MIN);
+    expect(onWarn).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(10_000);
+    timer.resume(Date.now() - 5_000); // hidden for 5 s, back with 20 s of the warning left
+    vi.advanceTimersByTime(19_999);
+    expect(onSignOut).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(onWarn).toHaveBeenCalledOnce();
+  });
+
+  it('resume after the warning ran out while timers were frozen signs out at once', () => {
+    const { timer, onSignOut } = make(1);
+    vi.advanceTimersByTime(MIN);
+    vi.setSystemTime(MIN + 40_000); // the clock moved on; the frozen timer has not fired
+    timer.resume(MIN + 1);
+    expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
+  it('signs out once only, however many resumes, activities and stops come after', () => {
+    const { timer, onWarn, onSignOut } = make(1);
+    vi.advanceTimersByTime(MIN + 30_000);
+    timer.activity();
+    timer.resume(0);
+    timer.stop();
+    vi.advanceTimersByTime(10 * MIN);
+    expect([onWarn.mock.calls.length, onSignOut.mock.calls.length]).toEqual([1, 1]);
+  });
 });

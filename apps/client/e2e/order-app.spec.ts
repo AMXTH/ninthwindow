@@ -68,7 +68,8 @@ test('Install connects, then opens the app with #pair=<code>', async ({ page }) 
 test('finish asks first; only the sheet\'s confirm calls it, then the page says it is closing', async ({ page }) => {
   let closing = false;
   const mock = await mockBackend(page);
-  mock.on('order-view', () => ({ json: { ...VIEW, closing } }));
+  const back = [{ number: 1, status: 'delivered', dueAt: '2026-12-09T21:00:00.000Z' }]; // no round open: finishing is allowed
+  mock.on('order-view', () => ({ json: { ...VIEW, rounds: back, closing } }));
   mock.on('order-app', () => { closing = true; return { json: { closing: true } }; });
   await page.goto(`/#order-${TOKEN}`);
   await page.getByRole('button', { name: "I'm happy: finish my app" }).click();
@@ -82,6 +83,12 @@ test('finish asks first; only the sheet\'s confirm calls it, then the page says 
     await page.setViewportSize({ width: s.width, height: s.height });
     await shot(page, 'closing', s.name);
   }
+});
+
+test('a round still open: no finish key, the page says the changes are on their way', async ({ page }) => {
+  await open(page, VIEW); // round 2 is in the queue
+  await expect(page.getByText("Your latest changes are on their way. You can finish once they're in your app.")).toBeVisible();
+  await expect(page.getByRole('button', { name: "I'm happy: finish my app" })).toHaveCount(0);
 });
 
 test('?how=1 opens the three tutorial cards', async ({ page }) => {

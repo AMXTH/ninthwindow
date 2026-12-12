@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PLAN_NAME, type PlanId } from '@ninthwindow/shared';
 import { Belt } from '@nw/ui/Belt.tsx';
 import { Card } from '@nw/ui/Card.tsx';
@@ -69,6 +69,9 @@ export const closePrompt = (o: OwnerOrder['order']) => o.paymentState === 'held'
   ? 'Close this order? The hold is released and they keep the brief.'
   : 'Close this order? Nothing is held on their card, and they keep the brief.';
 
+/** How often the order screen looks again while a build is running. */
+export const BUILD_POLL_MS = 15_000;
+
 const BUILD_STAGES = ['submitted', 'brief', 'approved', 'building', 'testing'];
 
 const CLOSE_WORDS: Record<string, string> = {
@@ -90,6 +93,16 @@ export function Order({ id }: { id: string }) {
   const [closing, setClosing] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const v = load.data;
+
+  // A build or deliver takes a minute or two and only reports back when it is done: while the latest build is starting
+  // or running, look again every 15 s, and stop when it ends or the screen goes away.
+  const buildRunning = v?.build?.status === 'starting' || v?.build?.status === 'running';
+  const { reload } = load;
+  useEffect(() => {
+    if (!buildRunning) return;
+    const t = setInterval(() => void reload(), BUILD_POLL_MS);
+    return () => clearInterval(t);
+  }, [buildRunning, reload]);
 
   /** After a brief goes out: reload, and return to the top with the heading focused, so the new stage is first seen. */
   const briefSent = () => {

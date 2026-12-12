@@ -17,6 +17,8 @@ const ROUND_WORDS: Record<OrderRound['status'], string> = {
 };
 const OPEN = new Set<OrderRound['status']>(['queued', 'building', 'testing']);
 
+const ROUNDS_OPEN_LINE = 'Your latest changes are on their way. You can finish once they\'re in your app.';
+
 const isAndroid = () => /android/i.test(navigator.userAgent);
 
 /** What a failed connect or finish says. */
@@ -43,6 +45,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
   const [error, setError] = useState<string | null>(null);
   const [finishOpen, setFinishOpen] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
+  const [roundsOpenHit, setRoundsOpenHit] = useState(false); // the server said rounds_open before this page knew
   const how = useRef<HTMLDetailsElement>(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -66,6 +69,13 @@ export function AppCards({ view, token, howOpen, onChanged }: {
   const complete = view.stage === 'complete';
   const closing = !!view.closing;
   const rounds = view.rounds ?? [];
+  // A round still queued, being built or in the owner's check holds changes the client has not seen: no finishing yet.
+  const roundOpen = rounds.some((r) => OPEN.has(r.status)) || roundsOpenHit;
+  // The flag only bridges the gap until the refreshed view shows the round: once the view's rounds change and none is
+  // open, the view is the truth again.
+  useEffect(() => {
+    if (!(view.rounds ?? []).some((r) => OPEN.has(r.status))) setRoundsOpenHit(false);
+  }, [view.rounds]);
 
   const connect = async () => {
     setBusy('connect');
@@ -114,7 +124,11 @@ export function AppCards({ view, token, howOpen, onChanged }: {
       onChanged();
     } catch (e) {
       if (!live.current) return;
-      if (e instanceof ApiError && e.status === 409) { setFinishOpen(false); onChanged(); }
+      if (e instanceof ApiError && e.status === 409) {
+        setFinishOpen(false);
+        if (e.code === 'rounds_open') setRoundsOpenHit(true);
+        onChanged();
+      }
       else setFinishError(problem(e));
     } finally {
       if (live.current) setBusy(null);
@@ -224,11 +238,13 @@ export function AppCards({ view, token, howOpen, onChanged }: {
           </div>
         </details>
       )}
-      {!closing && (
+      {!closing && (roundOpen ? (
+        <p className="nw-body nw-ac__wait" role="status">{ROUNDS_OPEN_LINE}</p>
+      ) : (
         <Key className="nw-pill nw-pill--wide nw-ac__key" act="click" onPress={() => { setFinishError(null); setFinishOpen(true); }}>
           I'm happy: finish my app
         </Key>
-      )}
+      ))}
       {finishOpen && (
         <Sheet title="Finish your app?" description="We'll pack it up for you to download. There are no more rounds after this."
           onClose={() => { if (busy !== 'finish') setFinishOpen(false); }}>

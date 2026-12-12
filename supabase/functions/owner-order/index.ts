@@ -200,7 +200,7 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              writes a contact_revealed event; otherwise the key is absent.
  *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
  *                              order.hasFeeIntent: the brief fee has its own payment (cancel_refund's feeToo needs it).
- *                              In the list, a delivered order with an open round carries round { number, status }.
+ *                              In the list, a delivered order with an open round carries round { number, status }, and closing: true once the job is closed.
  *                              The order path (Plan 3a-2): rounds, oldest first, each with its notes (flag reason, the
  *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
@@ -243,6 +243,7 @@ export function makeHandler(deps: Deps) {
             : o.stage === 'brief' && o.payment_state === 'held' && o.hold_expires_at ? { kind: 'hold_ends', at: o.hold_expires_at }
             : null,
           ...(open.has(o.id) ? { round: open.get(o.id) } : {}),
+          ...(o.closing_at ? { closing: true } : {}), // the job is closed: the row says what the handover waits for
         })),
       }, 200, origin);
     }

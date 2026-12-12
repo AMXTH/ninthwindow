@@ -102,6 +102,8 @@ export type OrderRow = {
   nextDeadline: { kind: 'brief_due' | 'hold_ends'; at: string | null } | null;
   /** A delivered order's open round, for the row's badge. */
   round?: { number: number; status: RoundStatus };
+  /** The job is closed (the handover is waiting or running). */
+  closing?: boolean;
 };
 
 /** owner-order { orderId } */

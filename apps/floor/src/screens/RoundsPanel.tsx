@@ -9,6 +9,13 @@ const MAX_REASON = 500;
 const MAX_NOTE = 2_000;
 const OPEN = new Set(['queued', 'building', 'testing']);
 
+/** 'round 2', 'rounds 1 and 2', 'rounds 1, 2 and 3' */
+export function roundWords(numbers: number[]): string {
+  const n = [...numbers].sort((a, b) => a - b);
+  if (n.length <= 1) return `round ${n[0] ?? ''}`.trim();
+  return `rounds ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
+}
+
 const TAG_WORDS: Record<string, string> = {
   style: 'Style', layout: 'Layout', wording: 'Wording', feature: 'Feature', bug: 'Bug', praise: 'Praise', complaint: 'Complaint', other: 'Other',
 };
@@ -58,7 +65,7 @@ function RoundCard({ round, busy, rule }: {
       <p className="nw-sm">
         Sent {stamp(round.sentAt)}
         {open && round.dueAt ? ` · back by ${stamp(round.dueAt)} (${dueWords(round.dueAt)})` : ''}
-        {round.status === 'delivered' && round.deliveredAt ? ` · delivered ${stamp(round.deliveredAt)}` : ''}
+        {round.status === 'delivered' && round.deliveredAt ? ` · Delivered ${stamp(round.deliveredAt)}` : ''}
       </p>
       <ul className="fl-plain fl-notes" aria-label={`Round ${round.number} lines`}>
         {round.notes.map((n) => (
@@ -77,7 +84,7 @@ function RoundCard({ round, busy, rule }: {
           </li>
         ))}
       </ul>
-      {round.rawWords && (
+      {round.rawWords?.trim() && (
         <details className="fl-words">
           <summary>What they said</summary>
           <p className="nw-body fl-words__text">{round.rawWords}</p>
@@ -108,7 +115,18 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
   const keys = order.keysActive ?? 0;
   const handoverBuilding = !!order.closingAt && !order.handover;
   const lastHandoverFailed = order.build?.kind === 'handover' && (order.build.status === 'failed' || order.build.status === 'stopped');
-  const handoverRunning = order.build?.kind === 'handover' && (order.build.status === 'starting' || order.build.status === 'running');
+  const running = order.build?.status === 'starting' || order.build?.status === 'running';
+  const handoverRunning = order.build?.kind === 'handover' && running;
+  const deliverRunning = order.build?.kind === 'deliver' && running;
+  const testingNumbers = rounds.filter((r) => r.status === 'testing').map((r) => r.number);
+  const openNumbers = rounds.filter((r) => r.status === 'queued' || r.status === 'building').map((r) => r.number);
+  // what the closed job is waiting for, in plain words (the handover starts only when no round is open)
+  const closedLine = `Job closed ${order.closingAt ? stamp(order.closingAt) : ''}.`;
+  const waitingWords = lastHandoverFailed && !running
+    ? `The handover build ${order.build?.status === 'stopped' ? 'was stopped' : 'failed'}.`
+    : openNumbers.length > 0 ? `The handover starts once ${roundWords([...openNumbers, ...testingNumbers])} ${openNumbers.length + testingNumbers.length > 1 ? 'are' : 'is'} built and delivered.`
+    : testingNumbers.length > 0 ? `Deliver ${roundWords(testingNumbers)} to start the handover.`
+    : 'The handover starts shortly.';
 
   const rule = (noteId: number, ruling: 'struck' | 'let_through', reason?: string) =>
     void call({ action: 'rule', noteId, ruling, ...(reason ? { reason } : {}) });
@@ -130,17 +148,18 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
       {rounds.map((r) => <RoundCard key={r.id} round={r} busy={busy} rule={rule} />)}
 
       <div className="fl-keys">
-        {queued.length > 0 && !building && (
+        {queued.length > 0 && !building && !running && (
           <Key act="click" tone="dark" disabled={busy} onPress={() => void call({ action: 'start' })}>Build the changes</Key>
         )}
         {(building || handoverRunning) && <Key disabled={busy} onPress={() => void call({ action: 'stop' })}>Stop</Key>}
         {testing && order.previewUrl && (
           <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>
         )}
-        {testing && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
-        {testing && <Key act="click" disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
+        {testing && !running && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
+        {testing && !running && <Key act="click" disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
       </div>
-      {testing && sendingBack && (
+      {deliverRunning && testingNumbers.length > 0 && <p className="nw-body" role="status">Delivering {roundWords(testingNumbers)}…</p>}
+      {testing && !running && sendingBack && (
         <div className="fl-build__plan">
           <label className="nw-label" htmlFor={sendId}>What should change?</label>
           <textarea id={sendId} className="nw-field fl-build__note" value={sendNote} maxLength={MAX_NOTE} onChange={(e) => setSendNote(e.target.value)} />
@@ -153,8 +172,10 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
 
       {handoverBuilding && (
         <div className="fl-build__state">
-          <p className="nw-body">Job closed {order.closingAt ? stamp(order.closingAt) : ''}. {handoverRunning ? 'The handover is being built.' : 'The handover waits for the open rounds.'}</p>
-          {lastHandoverFailed && !handoverRunning && (
+          {handoverRunning
+            ? <p className="nw-body" role="status">{closedLine} Building the handover…</p>
+            : <p className="nw-body">{closedLine} {waitingWords}</p>}
+          {lastHandoverFailed && !running && (
             <Key disabled={busy} onPress={() => void call({ action: 'close' })}>Try the handover again</Key>
           )}
         </div>

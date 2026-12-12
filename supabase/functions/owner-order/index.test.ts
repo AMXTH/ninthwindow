@@ -204,6 +204,10 @@ Deno.test('owner-order: hasFeeIntent tells whether the brief fee has its own pay
   assertEquals(rows.find((o) => o.number === 3)!.round, { number: 3, status: 'testing' });
   assertEquals('round' in rows.find((o) => o.number === 4)!, false);
   assertEquals('round' in rows.find((o) => o.number === 1)!, false);
+  assertEquals(rows.map((o) => 'closing' in o), [false, false, false, false]);
+  d.closing_at = '2026-12-05T10:00:00.000Z';
+  const after = (await (await call(s, { list: true })).json()).orders as { number: number; closing?: boolean }[];
+  assertEquals(after.map((o) => [o.number, o.closing]).filter(([, c]) => c), [[3, true]]);
 });
 
 Deno.test('owner-order: handover is null until ready; then readyAt, the auto-send time, the zip and the final address', async () => {
