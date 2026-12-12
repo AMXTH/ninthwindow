@@ -175,7 +175,13 @@ export type OwnerOrder = {
 };
 
 /** owner-brief */
-export type BriefAnswer = { outcome: 'sent' | 'updated'; version: number; changes: number; emailed: boolean; texted: boolean };
+export type BriefAnswer = {
+  outcome: 'sent' | 'updated'; version: number; changes: number; emailed: boolean; texted: boolean;
+  /** Plan 3a-3: present when a buildPlan was sent; false when the brief went out but the plan wasn't saved. */
+  planSaved?: boolean;
+};
+/** owner-order { action: 'redraft' } */
+export type RedraftAnswer = { draftId: number };
 
 export type KeyDate = { key: string; label: string; expires: string; doc: string };
 /** owner-settings */

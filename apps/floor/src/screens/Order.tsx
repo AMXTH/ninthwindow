@@ -8,7 +8,7 @@ import { Sheet } from '@nw/ui/Sheet.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { attention, nextOpen, type Kept, type Section } from './attention.ts';
-import { BriefComposer } from './BriefComposer.tsx';
+import { BriefComposer, pickDraft } from './BriefComposer.tsx';
 import { BuildPanel } from './BuildPanel.tsx';
 import { Fold } from './Fold.tsx';
 import { HandoverPanel } from './HandoverPanel.tsx';
@@ -154,6 +154,8 @@ function writeKept(id: string, k: Kept) {
 
 /** How often the order screen looks again while a build is running. */
 export const BUILD_POLL_MS = 15_000;
+/** How often it looks again while Claude writes a draft of the brief (plan 3a-3). */
+export const DRAFT_POLL_MS = 10_000;
 
 const BUILD_STAGES = ['submitted', 'brief', 'approved', 'building', 'testing'];
 
@@ -199,15 +201,18 @@ export function Order({ id }: { id: string }) {
   const fold = (s: Section) => ({ id: s, open: open.has(s), attention: lit.has(s), onToggle: toggle });
 
   // A build or deliver takes a minute or two and only reports back when it is done: while the latest build is starting
-  // or running, look again every 15 s, and stop when it ends or the screen goes away.
+  // or running, look again every 15 s, and stop when it ends or the screen goes away. While Claude writes a draft of
+  // the brief, every 10 s instead: one timer either way.
   const live = (st?: string) => st === 'starting' || st === 'running';
   const buildRunning = live(v?.build?.status) || !!v?.sketches?.some((x) => live(x.status));
+  const drafting = !!v && (v.order.stage === 'submitted' || v.order.stage === 'brief') && pickDraft(v).pending !== null;
+  const pollMs = drafting ? DRAFT_POLL_MS : buildRunning ? BUILD_POLL_MS : null;
   const { reload } = load;
   useEffect(() => {
-    if (!buildRunning) return;
-    const t = setInterval(() => void reload(), BUILD_POLL_MS);
+    if (pollMs === null) return;
+    const t = setInterval(() => void reload(), pollMs);
     return () => clearInterval(t);
-  }, [buildRunning, reload]);
+  }, [pollMs, reload]);
 
   /** After a brief goes out: reload, and return to the top with the heading focused, so the new stage is first seen. */
   const briefSent = () => {
@@ -333,7 +338,7 @@ export function Order({ id }: { id: string }) {
 
       {briefStage && (
         <Fold {...fold('brief')} title="The brief" summary={briefSummary(v)}>
-          <BriefComposer key={o.id} order={o} onSent={briefSent} onStale={load.reload} />
+          <BriefComposer key={o.id} view={v} onSent={briefSent} onStale={load.reload} onChanged={load.reload} />
           {o.stage === 'brief' && (
             <div className="fl-close">
               <p className="nw-body">{closePrompt(o)}</p>

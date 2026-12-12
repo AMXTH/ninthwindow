@@ -74,7 +74,7 @@ test('Copy for Claude puts the order on the clipboard', async ({ page, context }
   await mockFunctions(page, { 'owner-order': () => ({ json: orderView() }) });
   await open(page);
   await unfold(page, 'What they asked for');
-  await page.getByRole('button', { name: 'Copy for Claude' }).click();
+  await page.locator('[data-section=asked]').getByRole('button', { name: 'Copy for Claude' }).click();
   await expect(page.getByText('Copied. Paste it into the Claude app.')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CLAUDE_TEXT);
 });
@@ -433,4 +433,106 @@ test('Rounds stays closed on a delivered order with no rounds (#36), and opens i
   await page.reload();
   await expect(fold(page, 'Rounds')).toHaveAttribute('aria-expanded', 'true');
   await expect(fold(page, 'Rounds')).toContainText('needs you');
+});
+
+// Plan 3a-3 Task 9: Claude's drafts in the brief box.
+const DRAFT_2 = { ...READY_DRAFT, n: 2, fit: 'trimmed', fitNote: 'sharing lists with friends needs a server, so it moved to “Later, if you want it”.',
+  brief: '### Plant Shelf\n\nA calm shelf of your plants.', buildPlan: 'Screens (3): Today, Shelf, Plant', ownerNote: 'simpler, 3 screens' };
+const sentAt = (body: unknown) => body as Record<string, unknown>;
+
+test('a ready draft fills the brief and the build plan; Send brief carries draftId and buildPlan', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({}, { drafts: [DRAFT_2] }) }),
+    'owner-brief': () => ({ json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true, planSaved: true } }),
+  });
+  await open(page);
+  await expect(page.getByText(/^Draft 2 · written .+ ET · from your note “simpler, 3 screens”$/)).toBeVisible();
+  await expect(page.getByText('Trimmed:')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue(DRAFT_2.brief);
+  await expect(page.getByRole('textbox', { name: /Build plan \(only you/ })).toHaveValue(DRAFT_2.buildPlan);
+  await expect(page.getByRole('button', { name: 'Use draft' })).toHaveCount(0);
+  for (const name of ['Redraft…', 'Copy for Claude', 'Send brief']) {
+    const b = page.locator('.fl-brief').getByRole('button', { name });
+    const box = (await b.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole('textbox', { name: /Build plan \(only you/ }).fill('Screens (2): Today, Plant');
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByText('Sent. Emailed ✓ · Texted ✓')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({
+    orderId: ID, expectedVersion: 0, markdown: DRAFT_2.brief, draftId: 7, buildPlan: 'Screens (2): Today, Plant',
+  });
+});
+
+test('text already on the phone stays; Use draft swaps the draft in', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, { drafts: [DRAFT_2] }) }) });
+  await page.addInitScript(([k]) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem(k!, 'My own words'); sessionStorage.setItem('seeded', '1'); } }, [DRAFT_KEY]);
+  await open(page);
+  const box = page.getByRole('textbox', { name: /Brief text/ });
+  await expect(box).toHaveValue('My own words');
+  await page.getByRole('button', { name: 'Use draft' }).click();
+  await expect(box).toHaveValue(DRAFT_2.brief);
+  await expect(page.getByRole('textbox', { name: /Build plan \(only you/ })).toHaveValue(DRAFT_2.buildPlan);
+  await expect(page.getByRole('button', { name: 'Use draft' })).toHaveCount(0);
+});
+
+test('Redraft… sends the note, shows Redrafting… and refreshes the box when the new draft is ready', async ({ page }) => {
+  await mockAuth(page);
+  let drafts: unknown[] = [READY_DRAFT];
+  let loadsSinceAsk = -1;
+  const fns = await mockFunctions(page, {
+    'owner-order': (body) => {
+      if (sentAt(body).action === 'redraft') {
+        loadsSinceAsk = 0;
+        return { json: { draftId: 8 } };
+      }
+      if (loadsSinceAsk >= 0 && ++loadsSinceAsk >= 2) drafts = [{ ...DRAFT_2, id: 8, ownerNote: 'simpler' }, READY_DRAFT];
+      else if (loadsSinceAsk >= 0) drafts = [{ ...READY_DRAFT, id: 8, n: 2, status: 'queued', brief: null, buildPlan: null, ownerNote: 'simpler' }, READY_DRAFT];
+      return { json: orderView({}, { drafts }) };
+    },
+  });
+  await open(page);
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue('A calm shelf.');
+  await page.getByRole('button', { name: 'Redraft…' }).click();
+  await page.getByRole('textbox', { name: /What should change/ }).fill('simpler');
+  await page.getByRole('button', { name: 'Redraft', exact: true }).click();
+  await expect(page.getByText('Redrafting…')).toBeVisible();
+  expect(fns.find((c) => sentAt(c.body)?.action === 'redraft')?.body).toEqual({ orderId: ID, action: 'redraft', note: 'simpler' });
+  // the 10 s look-again brings draft 2, and the unedited draft 1 in the box gives way to it
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue(DRAFT_2.brief, { timeout: 15_000 });
+  await expect(page.getByText('Redrafting…')).toHaveCount(0);
+  await expect(page.getByText(/^Draft 2 · written/)).toBeVisible();
+});
+
+test('a preview order with no sketch asks "Send without the preview?" before sending', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({}, { drafts: [READY_DRAFT], addPreview: true, sketches: [], sketchUrl: null, previewRefund: null }) }),
+    'owner-brief': (body) => (sentAt(body).withoutPreview
+      ? { json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: false, planSaved: false } }
+      : { status: 409, json: { error: 'no_preview' } }),
+  });
+  await open(page);
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  const confirm = page.getByRole('group', { name: 'Confirm' });
+  await expect(confirm.getByText('Send without the preview?', { exact: true })).toBeVisible();
+  await confirm.getByRole('button', { name: 'Send anyway' }).click();
+  await expect(page.getByText("Sent. Emailed ✓ · Texted —. The build plan wasn't saved: save it in the Build section.")).toBeVisible();
+  const sends = fns.filter((c) => c.path === 'owner-brief').map((c) => sentAt(c.body));
+  expect(sends.map((b) => b.withoutPreview)).toEqual([undefined, true]);
+  expect(sends[1]).toMatchObject({ draftId: 7, buildPlan: 'Plan' });
+});
+
+test('a failed draft says to write it in the Claude app, with Copy for Claude and no Redraft', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, { drafts: [{ ...READY_DRAFT, status: 'failed', brief: null, buildPlan: null }] }) }) });
+  await open(page);
+  await unfold(page, 'The brief');
+  await expect(page.getByText('Draft failed: write it in the Claude app')).toBeVisible();
+  await expect(page.locator('.fl-brief').getByRole('button', { name: 'Copy for Claude' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redraft…' })).toHaveCount(0);
 });

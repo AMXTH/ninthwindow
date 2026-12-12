@@ -4,13 +4,24 @@ import { Markdown } from '@nw/ui/Markdown.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { Pill } from '@nw/ui/Pill.tsx';
 import { safeStorage } from '@nw/lib/storage.ts';
-import { ownerFetch, OwnerError, type BriefAnswer, type OwnerOrder } from '../api.ts';
-import { failWords } from './parts.tsx';
+import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type OwnerOrder, type RedraftAnswer } from '../api.ts';
+import { copyForClaude } from '../copyForClaude.ts';
+import { failWords, soonStamp } from './parts.tsx';
 
 const MAX_PDF = 8 * 1024 * 1024;
+/** owner-brief's limit on the build plan sent with a brief. */
+const MAX_PLAN = 20_000;
+/** owner-order's limit on a Redraft note (trimmed). */
+const MAX_NOTE = 500;
+/** At most 5 drafts per order (the cost cap); after that only hand edits. */
+const MAX_DRAFTS = 5;
 /** A JSON body with an 8 MB PDF in it: as long as a FormData upload may take. */
 const UPLOAD_TIMEOUT_MS = 120_000;
 export const draftKey = (orderId: string) => `nw-floor-brief-${orderId}`;
+/** The build-plan box's text on this phone; absent when the owner hasn't touched it (the box shows the saved plan). */
+export const planKey = (orderId: string) => `nw-floor-plan-${orderId}`;
+/** { from, seen }: the draft the box's text came from, and the newest draft the box has already dealt with. */
+const fromKey = (orderId: string) => `nw-floor-brief-from-${orderId}`;
 /** localStorage (or memory when it is blocked), read synchronously. */
 const store = safeStorage() as Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const STALE = 'This brief changed on another device. Check it and send again.';
@@ -22,6 +33,13 @@ const ERROR_WORDS: Record<string, string> = {
   bad_request: "The brief couldn't be read. Check it and try again.",
   limit: 'All 3 changes are used. Confirm to send it beyond the 3 changes.',
 };
+const REDRAFT_WORDS: Record<string, string> = {
+  note: `Write what should change, in at most ${MAX_NOTE} characters.`,
+  limit: 'All 5 drafts are used. Edit this one by hand, or write it in the Claude app.',
+  busy: 'A draft is being written already. Wait for it to finish, then try again.',
+  wrong_stage: "This order isn't waiting on a brief.",
+  not_found: 'This order no longer exists.',
+};
 
 /** The PDF's bytes as base64, as owner-brief takes them. */
 const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
@@ -32,35 +50,110 @@ const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
 });
 
 /**
- * Writes and sends the brief (owner-brief). Paste the Markdown written in the Claude app, with a live preview of what
- * the client will see, or upload a PDF (at most 8 MB). The pasted draft is kept on this phone under
- * `nw-floor-brief-<orderId>` until it is sent, so a reload or a sign-in in between loses nothing.
- * The first send is "Send brief"; each later one uses one of the client's 3 changes. Past the third it asks first and
- * sends with force. After a send `onSent` runs (the order screen reloads and returns to the top); a brief sent meanwhile
- * from another device answers stale: `onStale` reloads the order to check, and the screen stays where it is.
+ * Which of Claude's drafts the brief box deals with. Only drafts written after the latest brief was sent count (a
+ * send supersedes them, Review Focus 4): `offered` is the newest ready one, `pending` the newest when it is queued or
+ * running, `failed` the newest when it failed.
  */
-export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['order']; onSent: () => void; onStale: () => void }) {
+export function pickDraft(v: Pick<OwnerOrder, 'drafts' | 'briefs'>): { offered: BriefDraft | null; pending: BriefDraft | null; failed: BriefDraft | null } {
+  const lastSent = v.briefs.length ? Math.max(...v.briefs.map((b) => Date.parse(b.createdAt))) : -Infinity;
+  const fresh = [...(v.drafts ?? [])].sort((a, b) => b.n - a.n).filter((d) => Date.parse(d.createdAt) > lastSent);
+  const newest = fresh[0];
+  return {
+    offered: fresh.find((d) => d.status === 'ready' && d.brief) ?? null,
+    pending: newest && (newest.status === 'queued' || newest.status === 'running') ? newest : null,
+    failed: newest?.status === 'failed' ? newest : null,
+  };
+}
+
+/** The two boxes and where their text came from. `plan` null: untouched on this phone, so the saved plan shows. */
+type Box = { text: string; plan: string | null; from: number | null; seen: number | null };
+
+function readBox(orderId: string): Box {
+  let src: { from?: unknown; seen?: unknown } = {};
+  try { src = JSON.parse(store.getItem(fromKey(orderId)) ?? '{}') ?? {}; } catch { /* a bad value: start afresh */ }
+  const num = (x: unknown) => (typeof x === 'number' ? x : null);
+  return { text: store.getItem(draftKey(orderId)) ?? '', plan: store.getItem(planKey(orderId)), from: num(src.from), seen: num(src.seen) };
+}
+
+const fromDraft = (d: BriefDraft): Box => ({ text: d.brief ?? '', plan: d.buildPlan ?? '', from: d.id, seen: d.id });
+
+/**
+ * A new ready draft meets the box: it fills both boxes when they are empty, or still hold the earlier draft unedited
+ * (a Redraft refreshes the box). Anything the owner typed or pasted wins and is never overwritten (Review Focus 2):
+ * the draft is only marked seen, and "Use draft" offers it.
+ */
+function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[]): Box {
+  if (!d || d.id === b.seen) return b;
+  const src = drafts.find((x) => x.id === b.from);
+  const empty = b.text.trim() === '' && (b.plan === null || b.plan.trim() === '');
+  const unedited = !!src && b.text === (src.brief ?? '') && (b.plan ?? '') === (src.buildPlan ?? '');
+  return empty || unedited ? fromDraft(d) : { ...b, seen: d.id };
+}
+
+type Confirm = { kind: 'limit' | 'preview'; extra: { force?: boolean; withoutPreview?: boolean } };
+
+/**
+ * Writes and sends the brief (owner-brief), with Claude's drafts (plan 3a-3 §1). The newest ready draft fills the brief
+ * box and the Build plan box when this phone holds nothing for them; otherwise the owner's text stays and "Use draft"
+ * offers the draft. "Redraft…" asks Claude again with a short note (owner-order redraft) and shows "Redrafting…" until
+ * the new draft lands (the order screen looks again every 10 s meanwhile). Or paste the Markdown written in the Claude
+ * app (Copy for Claude is here too), with a live preview of what the client will see, or upload a PDF (at most 8 MB).
+ * Both boxes are kept on this phone (`nw-floor-brief-<orderId>`, `nw-floor-plan-<orderId>`) until sent.
+ * The first send is "Send brief"; each later one uses one of the client's 3 changes. Past the third it asks first and
+ * sends with force. The send carries the draft the text came from (draftId) and the build plan when it was touched here;
+ * a Clickable preview order with no sketch answers no_preview, which asks "Send without the preview?" first. After a
+ * send `onSent` runs (the order screen reloads and returns to the top); a brief sent meanwhile from another device
+ * answers stale: `onStale` reloads the order to check, and the screen stays where it is.
+ */
+export function BriefComposer({ view, onSent, onStale, onChanged }: {
+  view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
+}) {
+  const order = view.order;
+  const drafts = view.drafts ?? [];
+  const { offered, pending, failed } = pickDraft(view);
   const [tab, setTab] = useState<'text' | 'pdf'>('text');
-  const [text, setText] = useState(() => store.getItem(draftKey(order.id)) ?? '');
+  const [box, setBox] = useState<Box>(() => meet(readBox(order.id), offered, drafts));
   const [pdf, setPdf] = useState<File | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const ids = { tabs: useId(), text: useId(), count: useId(), file: useId() };
+  const [note, setNote] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [ask, setAsk] = useState('');
+  const [askBusy, setAskBusy] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  /** The Redraft just asked for, until the order shows it written (or failed). */
+  const [waiting, setWaiting] = useState<number | null>(null);
+  const ids = { tabs: useId(), text: useId(), count: useId(), file: useId(), plan: useId(), ask: useId() };
+
+  // A draft that lands while the screen is open (the 10 s look-again) meets the box as on arrival.
+  useEffect(() => {
+    setBox((b) => meet(b, offered, drafts));
+  }, [offered?.id]); // only when the offered draft changes: the box's own edits must not re-run it
 
   useEffect(() => {
-    if (text) store.setItem(draftKey(order.id), text);
+    if (box.text) store.setItem(draftKey(order.id), box.text);
     else store.removeItem(draftKey(order.id));
-  }, [text, order.id]);
+    if (box.plan !== null) store.setItem(planKey(order.id), box.plan);
+    else store.removeItem(planKey(order.id));
+    if (box.from !== null || box.seen !== null) store.setItem(fromKey(order.id), JSON.stringify({ from: box.from, seen: box.seen }));
+    else store.removeItem(fromKey(order.id));
+  }, [box, order.id]);
 
+  const text = box.text;
+  const planShown = box.plan ?? view.buildPlan ?? '';
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const beyond = order.briefChanges >= 3;
   const label = order.briefVersion === 0 ? 'Send brief'
     : beyond ? 'Send updated brief (beyond the 3 changes)' : 'Send updated brief (uses 1 of 3)';
   const tooLong = text.length > MAX_BRIEF_CHARS;
-  const ready = tab === 'text' ? text.trim() !== '' && !tooLong : pdf !== null;
+  const planTooLong = planShown.length > MAX_PLAN;
+  const ready = (tab === 'text' ? text.trim() !== '' && !tooLong : pdf !== null) && !planTooLong;
+  const landed = waiting !== null && drafts.some((d) => d.id === waiting && (d.status === 'ready' || d.status === 'failed'));
+  const redrafting = pending !== null || (waiting !== null && !landed);
+  const canRedraft = drafts.some((d) => d.status === 'ready') && drafts.length < MAX_DRAFTS && !redrafting;
 
   const pick = (f: File | undefined) => {
     setPdfError(null);
@@ -71,30 +164,40 @@ export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['o
     setPdf(f);
   };
 
-  const send = async (force: boolean) => {
+  const send = async (extra: Confirm['extra']) => {
     if (busy || !ready) return;
     setBusy(true);
     setError(null);
     setDone(null);
+    setNote(null);
     try {
       const content = tab === 'text' ? { markdown: text } : { pdfBase64: await toBase64(pdf!) };
       const r = await ownerFetch<BriefAnswer>('owner-brief', {
-        body: JSON.stringify({ orderId: order.id, expectedVersion: order.briefVersion, ...content, ...(force ? { force: true } : {}) }),
+        body: JSON.stringify({
+          orderId: order.id, expectedVersion: order.briefVersion, ...content,
+          ...(tab === 'text' && box.from !== null ? { draftId: box.from } : {}),
+          ...(box.plan !== null ? { buildPlan: box.plan } : {}),
+          ...(extra.force ? { force: true } : {}),
+          ...(extra.withoutPreview ? { withoutPreview: true } : {}),
+        }),
         ...(tab === 'pdf' ? { timeoutMs: UPLOAD_TIMEOUT_MS } : {}),
       });
-      setConfirming(false);
-      if (tab === 'text') setText('');
-      else setPdf(null);
-      setDone(`Sent. Emailed ${r.emailed ? '✓' : '—'} · Texted ${r.texted ? '✓' : '—'}`);
+      setConfirm(null);
+      setBox((b) => ({ ...b, text: tab === 'text' ? '' : b.text, plan: null, from: tab === 'text' ? null : b.from }));
+      if (tab === 'pdf') setPdf(null);
+      setDone(`Sent. Emailed ${r.emailed ? '✓' : '—'} · Texted ${r.texted ? '✓' : '—'}`
+        + (r.planSaved === false ? ". The build plan wasn't saved: save it in the Build section." : ''));
       onSent();
     } catch (e) {
       if (e instanceof OwnerError && e.code === 'stale') {
-        setConfirming(false);
+        setConfirm(null);
         setError(STALE);
         onStale();
       } else if (e instanceof OwnerError && e.code === 'limit') {
-        setConfirming(true);
+        setConfirm({ kind: 'limit', extra });
         setError(ERROR_WORDS.limit!);
+      } else if (e instanceof OwnerError && e.code === 'no_preview') {
+        setConfirm({ kind: 'preview', extra });
       } else {
         setError(e instanceof OwnerError && ERROR_WORDS[e.code] ? ERROR_WORDS[e.code]! : failWords(e));
       }
@@ -103,12 +206,60 @@ export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['o
     }
   };
 
+  const redraft = async () => {
+    if (askBusy) return;
+    const trimmed = ask.trim();
+    if (!trimmed) return setAskError(REDRAFT_WORDS.note!);
+    setAskBusy(true);
+    setAskError(null);
+    try {
+      const r = await ownerFetch<RedraftAnswer>('owner-order', { body: JSON.stringify({ orderId: order.id, action: 'redraft', note: trimmed }) });
+      setWaiting(r.draftId);
+      setAsking(false);
+      setAsk('');
+      void onChanged();
+    } catch (e) {
+      setAskError(e instanceof OwnerError && REDRAFT_WORDS[e.code] ? REDRAFT_WORDS[e.code]! : failWords(e));
+    } finally {
+      setAskBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    setNote(null);
+    try {
+      await navigator.clipboard.writeText(copyForClaude(view));
+      setNote('Copied. Paste it into the Claude app.');
+    } catch {
+      setNote("Couldn't copy. Try again.");
+    }
+  };
+
+  const sentLine = order.briefVersion === 0
+    ? (offered || pending || failed ? null : 'Not sent yet.')
+    : `Version ${order.briefVersion} sent · ${order.briefChanges} of 3 changes used${beyond ? ' (final)' : ''}.`;
+
   return (
     <section className="nw-card fl-brief" aria-labelledby={`${ids.tabs}-h`}>
       <h2 id={`${ids.tabs}-h`}>The brief</h2>
-      <p className="nw-sm">
-        {order.briefVersion === 0 ? 'Not sent yet.' : `Version ${order.briefVersion} sent · ${order.briefChanges} of 3 changes used${beyond ? ' (final)' : ''}.`}
-      </p>
+      {sentLine && <p className="nw-sm">{sentLine}</p>}
+      {offered && (
+        <p className="nw-sm fl-draft__meta">
+          Draft {offered.n}{offered.fit === 'fits' ? ' · Fits' : ''} · written {soonStamp(offered.createdAt)}
+          {offered.ownerNote ? ` · from your note “${offered.ownerNote}”` : ''}
+        </p>
+      )}
+      {offered?.fit === 'trimmed' && (
+        <p className="fl-trim"><span aria-hidden="true">✂</span><span><b>Trimmed:</b> {offered.fitNote}</span></p>
+      )}
+      {redrafting && <p className="nw-sm fl-drafting" role="status">{waiting !== null || (pending?.n ?? 1) > 1 ? 'Redrafting…' : 'Drafting the brief…'}</p>}
+      {failed && !redrafting && <p className="nw-error">Draft failed: write it in the Claude app</p>}
+      {offered && box.from !== offered.id && (
+        <div className="fl-usedraft">
+          <p className="nw-sm">Your own text is in the box, so draft {offered.n} didn't replace it.</p>
+          <Key onPress={() => { setBox(fromDraft(offered)); setDone(null); }}>Use draft</Key>
+        </div>
+      )}
       <div className="fl-tabs" role="tablist" aria-label="Brief as">
         <Key role="tab" aria-selected={tab === 'text'} tone={tab === 'text' ? 'dark' : 'light'} onPress={() => setTab('text')}>Paste text</Key>
         <Key role="tab" aria-selected={tab === 'pdf'} tone={tab === 'pdf' ? 'dark' : 'light'} onPress={() => setTab('pdf')}>Upload PDF</Key>
@@ -116,9 +267,9 @@ export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['o
 
       {tab === 'text' ? (
         <div className="fl-brief__pane" role="tabpanel" aria-label="Paste text">
-          <label className="nw-label" htmlFor={ids.text}>Brief text (Markdown, as written in the Claude app)</label>
+          <label className="nw-label" htmlFor={ids.text}>Brief text (what the client reads)</label>
           <textarea id={ids.text} className="nw-field fl-brief__text" value={text} aria-describedby={ids.count}
-            onChange={(e) => { setText(e.target.value); setDone(null); }} />
+            onChange={(e) => { const t = e.target.value; setBox((b) => ({ ...b, text: t, from: t === '' ? null : b.from })); setDone(null); }} />
           <p id={ids.count} className={tooLong ? 'nw-error' : 'nw-sm'}>
             {text.length.toLocaleString('en-US')} / {MAX_BRIEF_CHARS.toLocaleString('en-US')} characters{tooLong ? ': too long to send' : ''}
           </p>
@@ -138,18 +289,50 @@ export function BriefComposer({ order, onSent, onStale }: { order: OwnerOrder['o
         </div>
       )}
 
+      <div className="fl-brief__pane">
+        <label className="nw-label" htmlFor={ids.plan}>Build plan (only you and the robot see this)</label>
+        <textarea id={ids.plan} className="nw-field fl-brief__text fl-brief__plan" value={planShown} maxLength={MAX_PLAN}
+          onChange={(e) => { const p = e.target.value; setBox((b) => ({ ...b, plan: p })); setDone(null); }} />
+      </div>
+
+      <div className="fl-keys">
+        {canRedraft && !asking && <Key onPress={() => { setAsking(true); setAskError(null); }}>Redraft…</Key>}
+        <Key onPress={() => void copy()}>Copy for Claude</Key>
+      </div>
+      {note && <p className="fl-ok" role="status">{note}</p>}
+      {asking && (
+        <div className="fl-redraft">
+          <label className="nw-label" htmlFor={ids.ask}>What should change? (at most {MAX_NOTE} characters)</label>
+          <textarea id={ids.ask} className="nw-field fl-redraft__note" value={ask} maxLength={MAX_NOTE} placeholder="simpler, 3 screens"
+            onChange={(e) => setAsk(e.target.value)} />
+          {askError && <p className="nw-error" role="alert">{askError}</p>}
+          <div className="nw-row">
+            <Pill tone="dark" className="nw-grow" disabled={askBusy} onPress={() => void redraft()}>{askBusy ? 'Asking…' : 'Redraft'}</Pill>
+            <Key disabled={askBusy} onPress={() => { setAsking(false); setAskError(null); }}>Cancel</Key>
+          </div>
+        </div>
+      )}
+
       {error && <p className="nw-error" role="alert">{error}</p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
-      {confirming ? (
+      {confirm ? (
         <div className="fl-confirm" role="group" aria-label="Confirm">
-          <p>This is beyond the 3 changes. The client's count stays at final. Send it anyway?</p>
+          {confirm.kind === 'preview' ? (
+            <>
+              <p>Send without the preview?</p>
+              <p className="nw-sm">The client added the Clickable preview and no sketch is ready. If you send now, refund the $20 in Stripe.</p>
+            </>
+          ) : <p>This is beyond the 3 changes. The client's count stays at final. Send it anyway?</p>}
           <div className="nw-row">
-            <Pill tone="dark" className="nw-grow" disabled={busy || !ready} onPress={() => void send(true)}>Send anyway</Pill>
-            <Key disabled={busy} onPress={() => { setConfirming(false); setError(null); }}>Cancel</Key>
+            <Pill tone="dark" className="nw-grow" disabled={busy || !ready}
+              onPress={() => void send(confirm.kind === 'preview' ? { ...confirm.extra, withoutPreview: true } : { ...confirm.extra, force: true })}>
+              Send anyway
+            </Pill>
+            <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>Cancel</Key>
           </div>
         </div>
       ) : (
-        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirming(true) : void send(false))}>
+        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirm({ kind: 'limit', extra: {} }) : void send({}))}>
           {busy ? 'Sending…' : label}
         </Pill>
       )}
