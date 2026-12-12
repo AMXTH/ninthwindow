@@ -12,9 +12,11 @@
 --   draft_failed. 'alert' when the order is still at submitted or brief and no brief was sent since the draft was
 --   queued; 'quiet' otherwise (Review Focus 4); 'already' when the draft is not running.
 -- stale_brief_drafts(): drafts queued or running for over 15 minutes (since started_at, or created_at if never
---   claimed). Under 2 attempts: back to queued with started_at now (so the next call skips it for 15 minutes), returned
---   for the hourly job to kick again. At 2 attempts: failed with error_code 'stale' and a draft_failed event, also
---   returned (attempts >= 2 marks a row this call failed: nothing to kick, the owner hears).
+--   claimed). A draft is re-kicked at most once, whatever its attempts: the first stale sighting puts it back to queued
+--   with started_at now (so the next call skips it for 15 minutes), rekicks = 1, and returns it (failed false) for the
+--   hourly job to kick again. A second stale sighting (rekicks >= 1, or attempts >= 2) fails it with error_code 'stale'
+--   and a draft_failed event and returns it with failed true (nothing to kick, the owner hears). So a kick that never
+--   claims (missing secret, bad deploy) still ends in a failed draft after one re-kick.
 -- set_brief_example(brief, on): briefs.example on or off, with a brief_example event. False for an unknown brief or one
 --   with no Markdown (a PDF-only brief).
 -- example_briefs(limit): the example briefs' Markdown with their order's build plan ('' when none), newest first.
@@ -69,6 +71,7 @@ create table public.brief_drafts (
   model text,
   error_code text,
   attempts int not null default 0,
+  rekicks int not null default 0,
   created_at timestamptz not null default now(),
   started_at timestamptz,
   finished_at timestamptz,
@@ -155,7 +158,7 @@ begin
   return 'quiet';
 end $$;
 
-create function public.stale_brief_drafts() returns table(id bigint, order_id uuid, attempts int)
+create function public.stale_brief_drafts() returns table(id bigint, order_id uuid, attempts int, failed boolean)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 declare
@@ -173,16 +176,16 @@ begin
     if d.status not in ('queued', 'running') or coalesce(d.started_at, d.created_at) >= now() - interval '15 minutes' then
       continue;
     end if;
-    if d.attempts >= 2 then
+    if d.rekicks >= 1 or d.attempts >= 2 then
       update brief_drafts set status = 'failed', error_code = 'stale', finished_at = now() where brief_drafts.id = d.id;
       insert into order_events(order_id, kind, detail)
       values (d.order_id, 'draft_failed', jsonb_build_object('draft', d.id, 'n', d.n, 'error', 'stale', 'model', d.model));
     else
-      update brief_drafts set status = 'queued', started_at = now() where brief_drafts.id = d.id;
+      update brief_drafts set status = 'queued', started_at = now(), rekicks = rekicks + 1 where brief_drafts.id = d.id;
       insert into order_events(order_id, kind, detail)
       values (d.order_id, 'draft_retry', jsonb_build_object('draft', d.id, 'n', d.n, 'attempts', d.attempts, 'from', d.status));
     end if;
-    return query select d.id, d.order_id, d.attempts;
+    return query select d.id, d.order_id, d.attempts, (d.rekicks >= 1 or d.attempts >= 2);
   end loop;
 end $$;
 

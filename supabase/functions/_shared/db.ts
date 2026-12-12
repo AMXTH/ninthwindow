@@ -185,7 +185,7 @@ export interface DraftResult { brief: string; buildPlan: string; fit: 'fits' | '
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
 /** SQL finish_brief_draft (0029): alert when the order still waits for a brief sent since the draft was queued. */
 export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
-/** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (2 attempts: nothing to kick). */
+/** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). */
 export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
@@ -531,7 +531,7 @@ export interface Db {
   claimBriefDraft(id: number): Promise<boolean>;
   /** SQL finish_brief_draft (0029): running -> ready (a DraftResult) or failed (an error code). */
   finishBriefDraft(id: number, r: DraftResult | { error: string; model: string }): Promise<DraftFinishOutcome>;
-  /** SQL stale_brief_drafts (0029): drafts stuck over 15 minutes, put back to queued to kick again, or failed at 2 attempts. */
+  /** SQL stale_brief_drafts (0029): drafts stuck over 15 minutes, put back to queued to kick again once, failed at the next sighting. */
   staleBriefDrafts(): Promise<StaleDraft[]>;
   /** The order's latest drafts, newest first. */
   latestBriefDrafts(orderId: string, limit: number): Promise<BriefDraftRow[]>;
@@ -1223,8 +1223,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       })) as DraftFinishOutcome;
     },
     async staleBriefDrafts() {
-      const rows = (must(await sb.rpc('stale_brief_drafts')) as { id: number; order_id: string; attempts: number }[] | null) ?? [];
-      return rows.map((r) => ({ id: r.id, orderId: r.order_id, attempts: r.attempts, failed: r.attempts >= 2 }));
+      const rows = (must(await sb.rpc('stale_brief_drafts')) as { id: number; order_id: string; attempts: number; failed: boolean }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, orderId: r.order_id, attempts: r.attempts, failed: r.failed }));
     },
     async latestBriefDrafts(orderId, limit) {
       return (must(await sb.from('brief_drafts').select(DRAFT_COLS).eq('order_id', orderId).order('n', { ascending: false })
@@ -1318,6 +1318,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   let alertSeq = 0;
   const briefs: FakeBrief[] = [];
   const briefDrafts: BriefDraftRow[] = [];
+  const rekicked = new Set<number>(); // draft ids re-kicked once by staleBriefDrafts (SQL brief_drafts.rekicks)
   const MINUTE = 60_000;
   const briefObjects = new Map<string, Uint8Array>();
   const objectTimes = new Map<string, string>();
@@ -2465,14 +2466,16 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const cutoff = now().getTime() - 15 * MINUTE;
       for (const d of [...briefDrafts].sort((a, b) => a.id - b.id)) {
         if ((d.status !== 'queued' && d.status !== 'running') || new Date(d.started_at ?? d.created_at).getTime() >= cutoff) continue;
-        if (d.attempts >= 2) {
+        const failed = rekicked.has(d.id) || d.attempts >= 2;
+        if (failed) {
           Object.assign(d, { status: 'failed', error_code: 'stale', finished_at: now().toISOString() });
           ev(d.order_id, 'draft_failed', { draft: d.id, n: d.n, error: 'stale', model: d.model });
         } else {
           ev(d.order_id, 'draft_retry', { draft: d.id, n: d.n, attempts: d.attempts, from: d.status });
           Object.assign(d, { status: 'queued', started_at: now().toISOString() });
+          rekicked.add(d.id);
         }
-        out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed: d.attempts >= 2 });
+        out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed });
       }
       return Promise.resolve(out);
     },

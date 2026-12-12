@@ -1,6 +1,6 @@
 -- 0029: brief drafts, example briefs, the Clickable preview add-on and sketch builds
 begin;
-select plan(129);
+select plan(134);
 
 -- a1: submitted, fee paid (automatic draft, Redrafts, the 5-draft limit); a2: approved (wrong_stage); a3: submitted,
 -- held (a brief is sent before the draft lands); a4: brief, held, a slug (declined before the draft lands); a5: brief,
@@ -24,7 +24,7 @@ select is((select string_agg(column_name || ':' || data_type, ',' order by colum
   where table_schema = 'public' and table_name = 'brief_drafts'),
   'attempts:integer,brief_md:text,build_plan:text,created_at:timestamp with time zone,error_code:text,'
   || 'finished_at:timestamp with time zone,fit:text,fit_note:text,id:bigint,model:text,n:integer,order_id:uuid,'
-  || 'owner_note:text,started_at:timestamp with time zone,status:text,title:text', 'brief_drafts columns');
+  || 'owner_note:text,rekicks:integer,started_at:timestamp with time zone,status:text,title:text', 'brief_drafts columns');
 select ok((select relrowsecurity from pg_class where oid = 'public.brief_drafts'::regclass)
   and not exists (select 1 from pg_policies where tablename = 'brief_drafts'), 'brief_drafts: RLS on, no policies');
 select ok(not exists (select 1 from unnest(array['anon', 'authenticated']) r
@@ -204,6 +204,19 @@ select is((select status from brief_drafts where order_id = '00000000-0000-0000-
 select is((select count(*)::int from stale_brief_drafts()), 0, 'a second call right away: nothing');
 select ok(claim_brief_draft((select id from brief_drafts where order_id = '00000000-0000-0000-0000-0000000029c1')), 'c1 claimed again');
 select is((select attempts from brief_drafts where order_id = '00000000-0000-0000-0000-0000000029c1'), 2, 'c1 attempt 2');
+
+-- c4 was never claimed (attempts 0) and was re-kicked once above: the next stale sighting fails it, whatever its attempts
+update brief_drafts set started_at = now() - interval '20 minutes' where order_id = '00000000-0000-0000-0000-0000000029c4';
+select is((select rekicks from brief_drafts where order_id = '00000000-0000-0000-0000-0000000029c4'), 1, 'c4 re-kicked once');
+create temp table s2 as select * from stale_brief_drafts();
+select is((select string_agg(right(order_id::text, 2) || ':' || attempts || ':' || failed, ',') from s2), 'c4:0:true',
+  'c4 (never claimed, already re-kicked): returned again, failed');
+select is((select (status, error_code, attempts)::text from brief_drafts where order_id = '00000000-0000-0000-0000-0000000029c4'),
+  '(failed,stale,0)', 'c4 failed: stale, attempts still 0');
+select is((select count(*)::int from order_events where order_id = '00000000-0000-0000-0000-0000000029c4' and kind = 'draft_failed' and detail->>'error' = 'stale'),
+  1, 'c4 draft_failed event');
+select is((select string_agg(right(order_id::text, 2) || ':' || failed, ',' order by order_id) from s1), 'c1:false,c2:true,c4:false',
+  'first sighting: c1 and c4 re-kicked (failed false), c2 failed');
 
 -- start_build sketch: b1 no preview; b2 no plan; b3 the sketch flow; b4 the order moves on while a sketch runs
 insert into orders(id, token_hash, stage, payment_state, add_preview, build_plan) values
