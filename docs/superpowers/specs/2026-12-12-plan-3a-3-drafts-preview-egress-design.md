@@ -38,6 +38,9 @@ with the brief; the build job's network list holds only exact hosts.
   as examples the draft writer learns from.
 - **The Clickable preview add-on** (§5): a tick box at checkout, a sketch made by the robot, sent with the brief.
 - **Egress tightening** (§6): the build job's allowlist holds only exact hosts.
+- **Collapsible order sections** (§7, owner's Floor notes #34 and #36): the order screen's sections fold, and the ones
+  that need the owner are marked and open by themselves.
+- **A trial before launch** (owner, 2026-12-12): run it end to end on test orders and work out the kinks, as in Trial 2.
 
 ## Non-goals (later)
 
@@ -46,7 +49,7 @@ with the brief; the build job's network list holds only exact hosts.
 - Plans that differ by app size. For now plans differ **only in revisions**; the scope cap is the same for all.
 - A market write-up (owner wants one later, with the business plan's market section).
 - 3a-2 follow-ups other than egress: Stripe `refund.failed`, the retention job, the parked small items, and the
-  owner's Floor notes #29–#36 (owner: later).
+  owner's other Floor notes (#29–#33, #35; owner: later). #34 and #36 are in (§7).
 - Server apps, accounts, sharing between people (a later tier).
 
 ## Anti-goals
@@ -72,6 +75,7 @@ with the brief; the build job's network list holds only exact hosts.
 | Where drafts are written | **A:** one Claude call from our own server (not the build robot). |
 | How it learns | Keep draft vs sent; "Use as example" on sent briefs. The proposing step is later (3c). |
 | Owner involvement | The owner reviews every brief and every handover at first; autonomy grows with trust. |
+| Brief approval (2026-12-12) | Approved, plus: collapsible order sections with attention marks (§7); the house style includes the owner's tactile-gadget-ui and app-dev-harness skills and knows the digital-root skill (§3); keep the Floor home's Briefs owed meter and On the line; the logo must be the real one (the first mockup's wasn't); test it end to end before launch. |
 
 ## Approaches considered
 
@@ -189,6 +193,23 @@ told to read it). Content, as agreed:
    every one (no surprises at handover); the robot builds only those listed.
 7. **The draft names the hero gadget and the second layer**, so the owner can critique them before anything is built.
 
+**The owner's skills are part of the house style** (owner, 2026-12-12):
+- **tactile-gadget-ui** is how hero gadgets and controls are made: one light from the upper left, bodies with a lit
+  edge, a shaded lip and two shadows, grain, satin rubber, recessed screens, light as feedback, one gadget per job,
+  gadgets from the app's own subject (never another project's theme), and its build rules (44 px, pointerdown with the
+  ghost-click guard, keyboard on knobs and faders, 360 px both ways, reduced motion). Colours and fonts stay the
+  client's. The robot gets the full skill and its CSS recipes; the draft writer gets a short summary.
+- **app-dev-harness** supplies the build defaults: installable, offline, phone first, unit tests plus a smoke test of
+  every screen at 360×640 and 640×360 with no page errors or sideways scroll, and the swipe deck as the default for
+  collections the client browses. Its Dev tools panel is **not** added by the robot: client apps already get the
+  studio's own notes panel, which the studio injects.
+- **digital-root-symmetry** is known to the draft writer and robot for the mints and the 9-rhythm only: compute before
+  claiming, keep fact, pattern and philosophy apart, and any maths fact shown in an app must be true. It never shapes
+  the code or bends the design in a way the client would notice as odd.
+- Where the full skills live: copies go in the **private** studio repo (the robot reads them from there); the public
+  `ninthwindow` repo holds only the house style's own short summary of them. Keeping them in step with the owner's
+  claude.ai skills is a manual copy when a skill changes (noted in the handover doc).
+
 ## 4. The learning loop, part 1
 
 - **Draft vs sent.** Every draft is kept (`brief_drafts`), and each sent brief records which draft it came from (none
@@ -267,6 +288,33 @@ studio repo's Actions run is the starting point; a test order after deploy confi
 client order. Update
 `docs/decisions.md` with the result and the remaining risk, if any.
 
+## 7. Collapsible order sections (Floor, owner notes #34 and #36)
+
+The order screen has grown long, and things that need the owner can be missed. Each section becomes a fold-out card:
+- A title row with a small arrow, and a short status on the right ("Draft 2 ready", "$35 paid · $84 held",
+  "6 events"). Tap the row to open; tap again to close. Accordion style: opening one does not have to close the others
+  (builder's call), but the screen starts compact.
+- **Attention marks:** a section that needs the owner (a draft to review, a brief due, a preview to make, a preview to
+  check, rounds waiting, a refund owed, a handover to send) gets an amber light on its title row and an amber ring.
+- **It opens by itself:** on arrival, the sections that need attention start open and the rest start closed. When
+  nothing needs attention, the main section for the stage starts open (Brief at New, Build at Approved and Testing,
+  Rounds at Delivered).
+- The revision area (Rounds) stays closed until tapped, as #36 asked, unless rounds are waiting.
+- Sections: What they asked for, The brief, Clickable preview (only with the add-on), Build, Rounds or Handover,
+  Money, Briefs sent, Timeline. The header (number, name, plan, stage, belt) stays always visible.
+- Open and closed states may be remembered on the phone per order until the order changes stage (builder's call).
+- **Not changing:** the Floor home's Briefs owed meter and On the line counts stay as they are (owner, 2026-12-12).
+- The logo stays the approved one (the line cube beside the joined **Ninth**Window wordmark); the first round of
+  mockups showed a wrong mark, which must not carry over.
+
+## 8. The trial before launch
+
+After both pull requests are merged and deployed, the owner runs Trial 3 on test orders, as in Trial 2:
+an order without the preview (draft arrives, Redraft, edit, Send, build), an order with the preview (Make preview,
+Make again, Send with the sketch link, approve, first build from the sketch), a decline with a preview, and a forced
+draft failure (fallback path). The trial also confirms the tighter egress list from the harden-runner report. Fixes
+found go in before any real client order. The setup guide gets a "Trial 3" checklist.
+
 ## Data (sketch)
 
 - `brief_drafts`: id, order_id, n (1, 2, …), status (`queued|running|ready|failed`), brief_md, build_plan, fit,
@@ -304,10 +352,13 @@ client order. Update
 11. Egress: only Anthropic's and GitHub Actions' exact service hosts; `sudo` off while client text is present; ship
     with any leftover risk written down rather than wait.
 12. Cancel and refund returns the $20 only if no sketch was sent and it wasn't refunded already.
+13. Order sections: the ones needing attention open by themselves with an amber light; otherwise the stage's main
+    section opens.
+14. Full copies of your three skills live in the private studio repo; the public repo has only a short summary.
 
 ## What comes next
 
-The owner approves this design, with the mockup shots. Then a build plan (`docs/superpowers/plans/`), built with
+The owner approved this design on 2026-12-12 with the changes above. Then a build plan (`docs/superpowers/plans/`), built with
 subagent-driven development as in earlier plans, as two pull requests (`ninthwindow` and `ninthwindow-studio`). Setup
 for the owner: none expected beyond deploying (the Anthropic key already exists); the first real or test order confirms
 the egress list.
