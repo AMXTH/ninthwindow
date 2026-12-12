@@ -272,7 +272,7 @@ order page in separate tabs or apps.
    The box says **Building**. Wait for the **Build ready** alert (10 to 30 minutes). This is the first real build
    with the new network guard. If it fails with a blocked host, tell Claude the host name (see above). Keep the
    harden-runner report from this run (Actions, the run, then the **Harden Runner** insights). Claude uses it to
-   tighten the list later.
+   tighten the list later (superseded by Plan 3a-3: the robot's own firewall).
 4. **Check the preview.** Tap **Open preview** and try the app. The order is now at **Testing**.
 5. **Deliver.** Back on the order, tap **Deliver**. The deliver job runs for a minute or two. Then the Floor shows
    **Delivered** in teal, and the client gets the "Your app is ready" email with a link to their order page.
@@ -403,7 +403,7 @@ details out of every brief, as always.
 
 **5. A draft that fails (test order 5)**
 
-There is no test switch for this, so for a few minutes the drafts are given no Claude key. While the key is out, the
+Do this only before real clients are ordering. There is no test switch for this, so for a few minutes the drafts are given no Claude key. While the key is out, the
 client site's summaries and round notes do not work either, so put it back as soon as the alert comes.
 
 - [ ] Have your Anthropic key ready to paste back (from your notes; or make a new one in the Anthropic Console).
@@ -414,6 +414,8 @@ client site's summaries and round notes do not work either, so put it back as so
 - [ ] **Right away**, add `ANTHROPIC_API_KEY` back in Supabase (**Add new secret**) and paste the key.
 - [ ] Use the fallback: tap **Copy for Claude**, write the brief in the Claude app, paste it into the brief box and
       tap **Send brief**.
+- [ ] Check the key works again: start another test order on the client site and answer a question, or place a test
+      order, and see the summary appear. If it does not, the key was pasted wrong; add it again.
 
 **6. The locked robot (any build above)**
 
@@ -421,8 +423,8 @@ The old network guard (harden-runner) now only watches: its report will say a su
 expected. Check the robot's own lock instead. In the studio repo → **Actions** → open the build's run → the **build**
 job:
 
-- [ ] Step **Set up Claude's sandbox and turn off sudo and Docker**: a line ending `(N s)`. Tell Claude the number and
-      how long the step took.
+- [ ] Step **Set up Claude's sandbox and turn off sudo and Docker**: a last line, `the Claude sandbox is ready (N local TCP ports closed to it)`. Tell Claude the number N and how long
+      the step took (GitHub shows the duration next to the step's name).
 - [ ] Step **Test the sandbox from inside**: every line starts with `works:` or `blocked:`. None says `NOT BLOCKED` or
       `DOES NOT WORK`.
 - [ ] Step **Build the app with Claude**: the line `claude stderr lines: N` and the line after it, which shows
