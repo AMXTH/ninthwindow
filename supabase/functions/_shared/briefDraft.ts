@@ -66,18 +66,34 @@ ${SCOPE_CAP}
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** First names that are also everyday English words: these match only Capitalised or ALL CAPS (see removeName). */
+const NAME_WORDS = new Set([
+  'al', 'an', 'amber', 'april', 'art', 'august', 'autumn', 'bill', 'bob', 'brook', 'buck', 'buddy', 'cash', 'chase',
+  'chip', 'clay', 'cliff', 'crystal', 'dale', 'dash', 'dawn', 'dean', 'des', 'dick', 'don', 'dot', 'drew', 'ed', 'eve',
+  'faith', 'fern', 'flora', 'frank', 'gene', 'gil', 'glen', 'grace', 'grant', 'guy', 'hale', 'hank', 'harmony', 'hazel',
+  'heather', 'herb', 'holly', 'hope', 'hunter', 'iris', 'ivy', 'jack', 'jade', 'jay', 'jean', 'jewel', 'jim', 'joy',
+  'june', 'kit', 'lily', 'lee', 'lou', 'mark', 'max', 'may', 'mike', 'miles', 'mo', 'nick', 'noel', 'olive', 'opal',
+  'pat', 'patience', 'pearl', 'penny', 'pete', 'piper', 'poppy', 'ray', 'red', 'reed', 'rich', 'river', 'rob', 'robin',
+  'rose', 'ruby', 'rusty', 'sage', 'sandy', 'scott', 'skip', 'sky', 'stone', 'storm', 'summer', 'sue', 'sunny', 'tad',
+  'ted', 'terry', 'tim', 'tom', 'violet', 'wade', 'ward', 'will', 'win', 'winter', 'wolf', 'wren',
+]);
+
 /**
  * Removes the client's first name (whole word, with a possessive 's): "Sam's" becomes "your", "Sam" "you", capitalised at
- * the start of a line or a sentence. Only the Capitalised form ("Sam", also "McKenzie" as stored) and the ALL-CAPS form
- * ("SAM") match, never a lower-case word: a name that is also a word ("An", "Will", "May") leaves "add an item" and "the
- * timer will start" alone. Best-effort: a Capitalised "Will" at the start of a sentence still goes.
+ * the start of a line or a sentence. The Capitalised form ("Sam", also "McKenzie" as stored), the ALL-CAPS form ("SAM") and
+ * the lower-case form ("sam", as clients often type on a phone) all match, except that a name which is also a common word
+ * (NAME_WORDS: "An", "Will", "May") matches only Capitalised or ALL CAPS, so "add an item" and "the timer will start" stay.
+ * Best-effort: a Capitalised "Will" at the start of a sentence still goes, and a lower-case "will" for a client called Will
+ * stays.
  */
 export function removeName(s: string, name: string | null | undefined): string {
   const n = (name ?? '').trim();
   if (!n) return s;
   const [first, ...rest] = [...n];
   const tail = rest.join('');
-  const forms = [...new Set([first.toUpperCase() + tail, first.toUpperCase() + tail.toLowerCase(), n.toUpperCase()])]
+  const lower = n.toLowerCase();
+  const forms = [...new Set([first.toUpperCase() + tail, first.toUpperCase() + tail.toLowerCase(), n.toUpperCase(),
+    ...(NAME_WORDS.has(lower) ? [] : [lower])])]
     .sort((a, b) => b.length - a.length).map(escapeRe);
   const re = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${forms.join('|')})(['’]s)?(?![\\p{L}\\p{N}_])`, 'gu');
   return s.replace(re, (_m, poss: string | undefined, offset: number, whole: string) => {
