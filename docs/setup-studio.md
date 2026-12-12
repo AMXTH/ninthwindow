@@ -354,6 +354,21 @@ Between steps 1 and 3, a build fails safely: the robot refuses to build without 
 (the same one the daily and hourly jobs use). The $20 preview price is set by the database change (in both price
 tiers), so there is nothing to type.
 
+**Optional hardening: give the robot its own API key.** The robot's Claude token sits inside the locked build, and the
+code Claude writes runs there too, so a cleverly hostile brief could hide the token in a published preview (see
+decisions.md, "Claude's own token is inside the sandbox"). To keep any such leak small and cheap to fix:
+
+1. Open `https://console.anthropic.com` → **Settings → Workspaces** → **Create workspace**. Name: `ninthwindow-studio`.
+2. In that workspace: **API keys → Create key**. Name: `ninthwindow-studio-robot`. Copy it into your private note.
+3. **Settings → Limits** for that workspace: set a monthly spend limit you are comfortable losing (for example a little
+   above a busy month's builds).
+4. Studio repo → **Settings → Secrets and variables → Actions**: save it as `ANTHROPIC_API_KEY`, and delete
+   `CLAUDE_CODE_OAUTH_TOKEN` if it is there (only one may exist).
+5. If you ever think it leaked (a strange bill, or Claude tells you): Console → that workspace → **API keys** → disable
+   the key, make a new one, and save it over the old secret.
+
+This is optional: builds keep working with either secret.
+
 **One thing to look at first: GitHub's storage.** Each build now keeps about 285 MB of tools on GitHub for the length of
 the build, then deletes them. GitHub's free plan allows 500 MB for a private repo, so run **one build at a time** during
 the trial. If a build ever fails on an upload, tell Claude.
