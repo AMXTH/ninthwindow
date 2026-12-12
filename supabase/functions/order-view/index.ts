@@ -50,6 +50,21 @@ function gistOf(markdown: string | null | undefined): string | null {
 }
 
 /**
+ * True when a brief_sent or brief_updated event comes at or after the first sketch_ok (events in id order), so the
+ * owner's tap carried the sketch. A sketch made after the send stays hidden until the next send. One fixed address
+ * serves every remake of a sketch, so a sketch remade after a send shows at that address (known limit). A read
+ * failure hides the link only.
+ */
+async function sketchSent(deps: Deps, orderId: string): Promise<boolean> {
+  const events = await deps.db.listOrderEvents(orderId).catch(() => {
+    console.warn('sketch_events_failed');
+    return [];
+  });
+  const first = events.findIndex((e) => e.kind === 'sketch_ok');
+  return first >= 0 && events.slice(first).some((e) => e.kind === 'brief_sent' || e.kind === 'brief_updated');
+}
+
+/**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
  * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
@@ -57,7 +72,7 @@ function gistOf(markdown: string | null | undefined): string | null {
  * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
  * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and
  * downloadUrl, a 10-minute signed URL for the handover zip, only when complete and before hostedUntil.
- * sketchUrl (plan 3a-3): the Clickable preview's address, once a brief was sent and while the sketch is ok; else null.
+ * sketchUrl (plan 3a-3): the Clickable preview's address, while the sketch is ok and only after a Send brief that came after the first ok sketch; else null.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -116,8 +131,8 @@ export function makeHandler(deps: Deps) {
           return null;
         })
         : null,
-      // the Clickable preview (plan 3a-3 §5): only once the owner's Send brief went out, and only an ok sketch
-      sketchUrl: (o.brief_version ?? 0) > 0 && o.sketch_url ? o.sketch_url : null,
+      // the Clickable preview (plan 3a-3 §5): an ok sketch, and only after a send that carried it (see sketchSent)
+      sketchUrl: o.sketch_url && await sketchSent(deps, o.id) ? o.sketch_url : null,
     });
     if (o.brief_path) {
       // the current version's text; a PDF-only brief (or an order from before versions) has none

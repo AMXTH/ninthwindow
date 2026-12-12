@@ -278,12 +278,38 @@ Deno.test('order-view: a failing rounds count or list hides those parts only, wi
   assertEquals(logs, 'rounds_left_failed\nrounds_list_failed');
 });
 
-Deno.test('order-view (3a-3): sketchUrl only once a brief was sent and the sketch is ok', async () => {
-  const s = setupOrder();
-  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: 'https://sketch.nw-abcdefghij.pages.dev' });
-  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, null, 'made, but the owner has not sent the brief');
-  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: `${o.id}/v1-x.pdf`, force: false });
-  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, 'https://sketch.nw-abcdefghij.pages.dev');
+Deno.test('order-view (3a-3): sketchUrl only after a send that came after the first ok sketch', async () => {
+  const URL = 'https://sketch.nw-abcdefghij.pages.dev';
+  const get = async (s: ReturnType<typeof setupOrder>) => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl;
+  const send = (s: ReturnType<typeof setupOrder>, id: string, v: number) =>
+    s.db.sendBrief({ orderId: id, expectedVersion: v, markdown: '# One', pdfPath: `${id}/v${v + 1}-x.pdf`, force: false });
+  const ok = (s: ReturnType<typeof setupOrder>, id: string) => s.db.orderEvents.push({ order_id: id, kind: 'sketch_ok', detail: {} });
+
+  // sketch ok, then brief sent -> link
+  let s = setupOrder();
+  let o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  ok(s, o.id);
+  assertEquals(await get(s), null, 'made, but the owner has not sent the brief');
+  await send(s, o.id, 0);
+  assertEquals(await get(s), URL);
   o.sketch_url = null; // no ok sketch
-  assertEquals((await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl, null);
+  assertEquals(await get(s), null);
+
+  // brief sent, then sketch ok (made at stage brief) -> no link
+  s = setupOrder();
+  o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0 });
+  await send(s, o.id, 0);
+  o.sketch_url = URL;
+  ok(s, o.id);
+  assertEquals(await get(s), null, 'the send did not carry this sketch');
+  await send(s, o.id, 1); // Send brief again (an update) carries it
+  assertEquals(await get(s), URL);
+
+  // sketch ok, sent, remade -> link (known limit: one fixed address)
+  s = setupOrder();
+  o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  ok(s, o.id);
+  await send(s, o.id, 0);
+  ok(s, o.id);
+  assertEquals(await get(s), URL);
 });
