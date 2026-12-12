@@ -203,8 +203,11 @@ export const BUILD_WORDS: Record<string, string> = {
 /** The robot's own failure summaries ("failed in job: verify") in plain words. */
 const JOB_WORDS: Record<string, string> = {
   fetch: "the robot couldn't get the order",
+  tools: "the robot couldn't get its tools ready",
+  deps: "the app's packages didn't install",
   build: "Claude's build didn't finish",
   verify: 'the tests failed',
+  panel: "the notes panel didn't build",
   ship: 'publishing failed',
 };
 /** Why the last build ended, in plain words, from its status and summary. Unknown summaries show as they are. */

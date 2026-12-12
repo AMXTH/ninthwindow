@@ -33,6 +33,9 @@ test('buildEndWords turns the robot\'s job failures into plain words', () => {
   expect(buildEndWords('failed', 'failed in job: build')).toBe("Claude's build didn't finish");
   expect(buildEndWords('failed', 'failed in job: verify')).toBe('the tests failed');
   expect(buildEndWords('failed', 'failed in job: ship')).toBe('publishing failed');
+  expect(buildEndWords('failed', 'failed in job: tools')).toBe("the robot couldn't get its tools ready");
+  expect(buildEndWords('failed', 'failed in job: deps')).toBe("the app's packages didn't install");
+  expect(buildEndWords('failed', 'failed in job: panel')).toBe("the notes panel didn't build");
   expect(buildEndWords('failed', 'no_report')).toBe('the robot stopped answering');
   expect(buildEndWords('stopped', null)).toBe('you stopped it');
   expect(buildEndWords('failed', 'failed in job: mystery')).toBe('failed in job: mystery');
