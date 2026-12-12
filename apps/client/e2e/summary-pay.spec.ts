@@ -262,7 +262,26 @@ test('Plan: the dial shows live prices; Continue sends checkout with the plan, e
   const c = mock.named('checkout');
   expect(c).toHaveLength(1);
   expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token',
-    quote: { tier: 'founding', feeCents: 1500, totalCents: 9900 } });
+    preview: false, quote: { tier: 'founding', feeCents: 1500, totalCents: 9900 } });
+});
+
+test('Plan: ticking Clickable preview changes the Today line, and checkout carries preview and the quote\'s previewCents', async ({ page }) => {
+  const mock = await atPlan(page);
+  mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
+  const box = page.getByRole('checkbox', { name: /Clickable preview \+\$20/ });
+  await expect(box).not.toBeChecked();
+  await expect(page.getByText("Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.")).toBeVisible();
+  expect((await box.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await box.check();
+  await expect(page.getByText('Today: $15 brief fee (credited) + $20 preview = $35')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('checkbox', { name: /Clickable preview/ })).toBeChecked(); // remembered on this phone
+  await page.getByLabel('First name').fill('Ann');
+  await page.getByLabel('Email').fill('ann@example.com');
+  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
+  await expect(page).toHaveURL(STRIPE_URL);
+  expect(mock.named('checkout')[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann',
+    turnstile: 'e2e-turnstile-token', preview: true, quote: { tier: 'founding', feeCents: 1500, totalCents: 9900, previewCents: 2000 } });
 });
 
 const WITH_TEXTS = { ...FOUNDING, smsEnabled: true };

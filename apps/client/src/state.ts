@@ -34,6 +34,8 @@ type FlowData = {
    * lead to a second, unnoticed payment). Cleared by reset() once the order link arrives.
    */
   paidSession: string | null;
+  /** The Clickable preview tick on Plan: kept so a reload or a trip back to the summary does not lose it. */
+  preview: boolean;
 };
 
 type FlowActions = {
@@ -48,6 +50,7 @@ type FlowActions = {
   setFirstName(n: string): void;
   setSource(s: string | null): void;
   setPaidSession(id: string | null): void;
+  setPreview(on: boolean): void;
   /** Forget the whole draft on this device (after payment, or "start over"). */
   reset(): void;
 };
@@ -65,6 +68,7 @@ const EMPTY: FlowData = {
   firstName: '',
   source: null,
   paidSession: null,
+  preview: false,
 };
 
 /** The card-update cap before 2026-12-07 (3 batch rewrites); phones saved then are on persist version 1. */
@@ -100,6 +104,7 @@ export const useFlow = create<Flow>()(
       setFirstName: (firstName) => set({ firstName }),
       setSource: (source) => set({ source }),
       setPaidSession: (paidSession) => set({ paidSession }),
+      setPreview: (preview) => set({ preview }),
       reset: () => set({ ...EMPTY }),
     }),
     {
@@ -107,8 +112,8 @@ export const useFlow = create<Flow>()(
       version: 2,
       migrate: (saved, version) => migrateFlow(saved, version) as Flow,
       storage: createJSONStorage(safeStorage),
-      partialize: ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }): FlowData =>
-        ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession }),
+      partialize: ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession, preview }): FlowData =>
+        ({ resumeToken, answers, uploads, summary, roundsLeft, plan, email, firstName, source, paidSession, preview }),
     },
   ),
 );

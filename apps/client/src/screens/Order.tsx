@@ -410,6 +410,15 @@ export function Order({ token }: { token: string }) {
 
       <Belt stage={view.stage} />
 
+      {isHttps(view.sketchUrl) && (
+        <Card className="nw-order__preview" tone="mint">
+          <p className="nw-sm">A sketch of your main screens, not the final look.</p>
+          <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={view.sketchUrl} target="_blank" rel="noopener noreferrer">
+            Tap through your preview{newTab}
+          </a>
+        </Card>
+      )}
+
       {view.stage === 'submitted' && (
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-led nw-led--on nw-order__pulse" aria-hidden="true" />Your brief is being written — {dueBy(view.createdAt)}</p>
@@ -580,6 +589,12 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
     </section>
   );
 }
+
+/** Only a real https address is ever linked from the page. */
+const isHttps = (u: string | null | undefined): u is string => {
+  if (typeof u !== 'string') return false;
+  try { return new URL(u).protocol === 'https:'; } catch { return false; }
+};
 
 /**
  * The receipt under the stage cards: what happens next (until the client approves or declines), what they asked
