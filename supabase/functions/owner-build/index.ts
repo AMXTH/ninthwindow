@@ -30,7 +30,7 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  * then the studio workflow is dispatched; if GitHub refuses, the build finishes as failed (dispatch_failed), a
  * build_failed alert rings (unless a Stop already ended the build) and the answer is 502 dispatch_failed. start_build's
  * refusals are 404 not_found or 409 { error: <outcome> } (wrong_stage, no_plan, busy, no_rounds, rounds_open,
- * nothing_to_deliver).
+ * nothing_to_deliver, no_preview, limit).
  *   'start' (+ optional note, up to 2 000 characters: the Send back note)
  *       The kind follows the stage: approved or testing -> a build (stage 'building'); delivered -> a round build of
  *       the queued and testing rounds (409 unruled while any of them has a flagged note without a ruling). Before the
@@ -51,6 +51,10 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *   'revoke_keys'  disconnects every paired device of the order. 200 { revoked: <count> }.
  *   'stop'  stop_build, then the GitHub run is cancelled when there is one. 200 { stage, cancelled }; 409 not_building.
  *   'plan'  (+ text, up to 20 000 characters, trimmed; blank clears it) saves the build plan. 200 { saved: true }; 409 wrong_stage.
+ *   'sketch'  Make preview (plan 3a-3 §5, R5) { plan, note? }: at stage submitted or brief (else 409 wrong_stage, nothing
+ *       saved), saves `plan` as the build plan (as 'plan': trimmed, up to 20 000, blank clears it), then starts a sketch
+ *       build (start_build 'sketch'; the note, up to 2 000, is its Make again note) and dispatches build.yml. The stage
+ *       never moves. Dismisses as start. 200 { buildId }; 409 no_preview | no_plan | limit (3 sketches) | busy.
  * Anything else is 400 bad_request. Logs reason codes only.
  */
 export function makeHandler(deps: Deps) {
@@ -140,6 +144,22 @@ export function makeHandler(deps: Deps) {
       const cancelled = runId === null ? false : await cancelRun(deps, runId);
       const o = await deps.db.getOrder(orderId);
       return json({ stage: o?.stage ?? null, cancelled }, 200, origin);
+    }
+
+    if (b.action === 'sketch') {
+      // Make preview (plan 3a-3 §5, R5): the build-plan box is saved first, then the sketch starts. Stage submitted or
+      // brief only; checked before the save so a refused tap changes no plan.
+      if (typeof b.plan !== 'string') return bad();
+      const plan = b.plan.trim();
+      if (plan.length > MAX_PLAN) return bad();
+      if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return bad();
+      const note = typeof b.note === 'string' && b.note.trim() !== '' ? b.note.trim() : null;
+      const o = await deps.db.getOrder(orderId);
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      if (o.stage !== 'submitted' && o.stage !== 'brief') return json({ error: 'wrong_stage' }, 409, origin);
+      if (!(await deps.db.setBuildPlan(orderId, plan === '' ? null : plan))) return json({ error: 'wrong_stage' }, 409, origin);
+      return run('sketch', note, dismiss(deps, orderId, RESOLVED_BY.build_started, 'build_started'),
+        async (buildId) => json({ buildId }, 200, origin));
     }
 
     if (b.action === 'plan') {

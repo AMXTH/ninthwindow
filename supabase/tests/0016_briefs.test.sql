@@ -75,9 +75,9 @@ select is((select outcome from send_brief('00000000-0000-0000-0000-0000000016f1'
 select throws_ok($$insert into briefs(order_id, version, pdf_path, counted) values ('00000000-0000-0000-0000-0000000016a1', 1, 'x', false)$$,
   '23505', null, 'one row per version');
 select ok((select relrowsecurity from pg_class where oid = 'public.briefs'::regclass), 'RLS on briefs');
-select ok(has_function_privilege('service_role', 'send_brief(uuid, int, text, text, boolean)', 'execute')
-  and not has_function_privilege('anon', 'send_brief(uuid, int, text, text, boolean)', 'execute')
-  and not has_function_privilege('authenticated', 'send_brief(uuid, int, text, text, boolean)', 'execute'), 'service_role only');
+select ok(has_function_privilege('service_role', 'send_brief(uuid, int, text, text, boolean, bigint)', 'execute')
+  and not has_function_privilege('anon', 'send_brief(uuid, int, text, text, boolean, bigint)', 'execute')
+  and not has_function_privilege('authenticated', 'send_brief(uuid, int, text, text, boolean, bigint)', 'execute'), 'service_role only');
 
 select * from finish();
 rollback;

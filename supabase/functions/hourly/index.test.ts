@@ -22,6 +22,7 @@ function setup(opts: {
   const mail: string[] = [];
   const mailText: string[] = [];
   const stripeCalls: string[] = [];
+  const kicks: { secret: string; body: unknown }[] = [];
   const ghCalls: string[] = [];
   /** Each dispatch's workflow file and inputs, e.g. 'ops.yml {"cleanup_id":"1"}'. */
   const ghDispatches: string[] = [];
@@ -42,6 +43,10 @@ function setup(opts: {
       mailText.push(JSON.parse(String(init.body)).text);
       return Promise.resolve(Response.json({ id: 'e1' }));
     }
+    if (url.endsWith('/functions/v1/brief-draft')) {
+      kicks.push({ secret: (init.headers as Record<string, string>)['x-cron-secret'], body: JSON.parse(String(init.body)) });
+      return Promise.resolve(Response.json({ outcome: 'ready' }));
+    }
     if (url.startsWith('https://api.github.com/')) {
       ghCalls.push(url);
       const wf = /\/workflows\/([\w.]+)\/dispatches$/.exec(url)?.[1];
@@ -57,11 +62,11 @@ function setup(opts: {
   }) as unknown as typeof fetch;
   const vars: Record<string, string | undefined> = {
     DAILY_CRON_SECRET: CRON, PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'owner@ninthwindow.app',
-    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1',
+    RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>', STRIPE_SECRET_KEY: 'sk_test_1', SUPABASE_URL: 'https://proj.supabase.co',
     ORDER_TOKEN_SECRET: 'order-token-secret-0123456789abcdef', STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', ...opts.env,
   };
   const deps = { db, fetch: f, now: () => clock, env: (k: string) => vars[k] };
-  return { db, ghCalls, ghDispatches, setGithub: (n: number) => (github = n), pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
+  return { db, kicks, ghCalls, ghDispatches, setGithub: (n: number) => (github = n), pushes, mail, mailText, mailHtml, stripeCalls, deps, setResend: (m: 'ok' | 'down') => (resend = m), setPushover: (m: 'ok' | 'down') => (pushover = m), setClock: (d: Date) => (clock = d) };
 }
 
 const req = (secret: string | null = CRON, method = 'POST') =>
@@ -827,4 +832,78 @@ Deno.test('cleanups: a fifth try the robot reported failed, or one stuck running
   const e = Math.floor(new Date(ago(1)).getTime() / 1000);
   assertEquals(alertsOf(s, 'cleanup_failed').map((a) => a.dedupe_key), [`cleanup_failed:1:${e}`, `cleanup_failed:2:${e}`]);
   assertEquals(s.ghDispatches.length, 0);
+});
+
+Deno.test('drafts: a stale draft is re-kicked once; the next sighting fails it and rings draft_failed, no third kick', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1001, stage: 'submitted', payment_state: 'held' });
+  const { draftId } = await s.db.queueBriefDraft(o.id, null);
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  let r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 1, failed: 0 });
+  assertEquals(s.kicks, [{ secret: CRON, body: { draftId } }]);
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
+  assertEquals(s.kicks.length, 1);
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${draftId}`]);
+  assertEquals(s.db.ownerAlerts.find((a) => a.kind === 'draft_failed')!.title, 'Draft failed: write it in the Claude app: #1001');
+  r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 0, kicked: 0, failed: 0 });
+});
+
+Deno.test('drafts: a failed draft rings only while the order still waits for a brief (submitted or brief), not after a decline', async () => {
+  const s = setup();
+  const waiting = await seedOrder(s.db, { number: 1002, stage: 'submitted', payment_state: 'held' });
+  const declined = await seedOrder(s.db, { number: 1003, stage: 'submitted', payment_state: 'held' });
+  const dW = (await s.db.queueBriefDraft(waiting.id, null)).draftId;
+  await s.db.queueBriefDraft(declined.id, null);
+  s.db.orders.find((x) => x.id === declined.id)!.stage = 'declined';
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  // the declined order's draft is not needed: failed at once, not re-kicked
+  assertEquals((await run(s)).body.steps.drafts, { due: 2, kicked: 1, failed: 1 });
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  const r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), [`draft_failed|draft_failed:${dW}`]);
+});
+
+Deno.test('drafts: a brief sent since the draft was created, order left at brief: the stale draft fails not_needed, rings no draft_failed', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { number: 1004, stage: 'brief', payment_state: 'held' });
+  const { draftId } = await s.db.queueBriefDraft(o.id, null);
+  s.setClock(new Date(T0.getTime() + 5 * 60_000));
+  s.db.briefs.push({ order_id: o.id, version: 1, created_at: s.deps.now().toISOString() } as never);
+  s.setClock(new Date(T0.getTime() + 20 * 60_000));
+  // not needed any more: failed on the first stale sighting, never re-kicked
+  const r = await run(s);
+  assertEquals(r.body.steps.drafts, { due: 1, kicked: 0, failed: 1 });
+  assertEquals([(await s.db.getBriefDraft(draftId!))!.status, (await s.db.getBriefDraft(draftId!))!.error_code], ['failed', 'not_needed']);
+  s.setClock(new Date(T0.getTime() + 40 * 60_000));
+  assertEquals((await run(s)).body.steps.drafts, { due: 0, kicked: 0, failed: 0 });
+  assertEquals(keys(s).filter((k) => k.startsWith('draft_')), []);
+});
+
+// ---- Plan 3a-3 Task 7: sketches are not builds ----
+Deno.test('staleBuilds: a sketch with no report after 3 h rings "Preview failed: #<n> (no report)"; the stage stays', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'fee_paid', add_preview: true, build_plan: 'p', number: 1006 });
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  s.db.builds[0].started_at = ago(4);
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds.raised, 1);
+  assertEquals([o.stage, s.db.builds[0].status], ['submitted', 'failed']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Preview failed: #1006 (no report)']]);
+});
+
+Deno.test('autoBuild: an approved order whose only builds are sketches is still auto-built', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, AUTO({ add_preview: true, stage: 'submitted' }));
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://sketch.nw-abcdefghij.pages.dev', commit: null, summary: null });
+  o.stage = 'approved';
+  const r = await run(s);
+  assertEquals(r.body.steps.autoBuild, { started: 1, failed: 0, noPlan: 0, skipped: 0 });
+  assertEquals([o.stage, s.db.builds[1].kind, s.db.builds[1].started_by], ['building', 'build', 'auto']);
 });

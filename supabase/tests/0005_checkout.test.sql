@@ -93,7 +93,7 @@ select lives_ok($$select release_order_email((select order_id from r1), 'email_o
 select is((select count(*)::int from order_events where kind = 'email_order_received'), 1, 'release keeps a sent email row');
 
 -- grants: service_role only
-select ok(has_function_privilege('service_role', 'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text)', 'execute'), 'service_role may create orders');
+select ok(has_function_privilege('service_role', 'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)', 'execute'), 'service_role may create orders');
 select ok(not has_function_privilege('anon', 'set_payment_state(uuid,text[],text,text,jsonb,text,timestamptz,text)', 'execute'), 'anon has no execute on set_payment_state');
 set local role anon;
 select throws_ok($$select create_order_from_checkout('evt_6', 'cs_6', null, 'starter', 'founding', 1500, 4900, 3400, 'e@f.co', 'E', 'h6', null, null, null)$$,

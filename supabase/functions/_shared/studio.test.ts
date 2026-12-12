@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { createFakeDb } from './db.ts';
 import type { Deps } from './db.ts';
-import { cancelRun, dispatchBuild, dispatchCleanup, previewUrlOk, requireStudio, SLUG, startAndDispatch, WORKFLOW_FOR, FAILED_TITLE } from './studio.ts';
+import { cancelRun, dispatchBuild, dispatchCleanup, previewUrlOk, requireStudio, SLUG, startAndDispatch, WORKFLOW_FOR, FAILED_TITLE, alertTitle } from './studio.ts';
 import { captureLogs, seedOrder } from './orderTestKit.ts';
 
 const TOKEN = 'ghp_secret_token_value_123456';
@@ -22,7 +22,7 @@ function setup(respond: () => Response | Error, env: Record<string, string> = {}
 }
 
 Deno.test('constants', () => {
-  assertEquals(WORKFLOW_FOR, { build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml' });
+  assertEquals(WORKFLOW_FOR, { build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml' });
   assert(SLUG.test('nw-abcdefghij'));
   assert(!SLUG.test('nw-abcdefghi'));
 });
@@ -151,8 +151,26 @@ Deno.test('startAndDispatch: a refused deliver dispatch fails the build row only
 
 Deno.test('FAILED_TITLE names each kind of failure', () => {
   assertEquals(FAILED_TITLE, {
-    build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Build failed',
+    build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Preview failed',
   });
+});
+
+Deno.test('alertTitle: a sketch names the order only ("Preview failed: #1006"); other kinds add the plan', () => {
+  assertEquals(alertTitle('sketch', 'Preview failed', { number: 1006, plan: 'two_weeks' }), 'Preview failed: #1006');
+  assertEquals(alertTitle('build', 'Build failed', { number: 1006, plan: 'two_weeks' }), 'Build failed: #1006 two_weeks');
+  assertEquals(alertTitle('build', 'Build failed', { number: 1006, plan: null }), 'Build failed: #1006');
+});
+
+Deno.test('startAndDispatch: a sketch goes to build.yml; a refused one fails the build, keeps the stage, rings "Preview failed: #<n>"', async () => {
+  const ok = setup(() => new Response(null, { status: 204 }));
+  const o = await seedOrder(ok.db, { stage: 'submitted', add_preview: true, build_plan: 'Plan' });
+  assertEquals((await startAndDispatch(ok.deps, o.id, 'sketch', 'owner', null)).outcome, 'dispatched');
+  assertStringIncludes(ok.calls[0].url, '/actions/workflows/build.yml/dispatches');
+  const no = setup(() => new Response(null, { status: 500 }));
+  const p = await seedOrder(no.db, { stage: 'submitted', add_preview: true, build_plan: 'Plan', number: 1006 });
+  assertEquals(await startAndDispatch(no.deps, p.id, 'sketch', 'owner', null), { outcome: 'dispatch_failed', buildId: 1, alertKey: 'build_failed:1' });
+  assertEquals([p.stage, no.db.builds[0].status], ['submitted', 'failed']);
+  assertEquals(no.db.ownerAlerts.map((a) => [a.kind, a.title]), [['build_failed', 'Preview failed: #1006']]);
 });
 
 Deno.test('startAndDispatch passes a refusal through without dispatching', async () => {

@@ -63,7 +63,7 @@ export function Plan() {
   const emailRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
   const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId(), texts: useId(), phone: useId(),
-    phoneErr: useId(), consent: useId() };
+    phoneErr: useId(), consent: useId(), preview: useId(), previewSub: useId() };
 
   const fetchPrices = useCallback(() => {
     let live = true;
@@ -77,6 +77,10 @@ export function Plan() {
   const prices = load.state === 'ok' ? load.prices : null;
   const q = prices?.plans[plan];
   const smsOn = prices?.smsEnabled === true;
+  const previewCents = prices?.previewCents ?? 0;
+  const offerPreview = previewCents > 0;
+  const storedPreview = useFlow((s) => s.preview);
+  const preview = offerPreview && storedPreview;
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -107,8 +111,11 @@ export function Plan() {
       const token = useFlow.getState().resumeToken;
       if (!token) return setProblem(checkoutProblem(saved.ok ? new ApiError(0, 'network') : saved.error, false));
       const shown = prices.plans[plan];
+      const wantsPreview = (prices.previewCents ?? 0) > 0 && useFlow.getState().preview;
       const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first,
-        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents },
+        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents,
+          ...(wantsPreview ? { previewCents: prices.previewCents } : {}) },
+        preview: wantsPreview,
         ...(e164 ? { phone: e164, smsConsent: true } : {}) });
       location.assign(url);
     } catch (x) {
@@ -167,11 +174,30 @@ export function Plan() {
           )}
         </div>
         <p className="nw-body nw-plan__line" aria-live="polite">{PLAN_LINE[plan]}</p>
+        {offerPreview && (
+          <label className="nw-preview" htmlFor={ids.preview}>
+            <input id={ids.preview} type="checkbox" checked={preview} aria-describedby={ids.previewSub}
+              onChange={(e) => useFlow.getState().setPreview(e.target.checked)} />
+            <span className="nw-preview__text">
+              <span className="nw-preview__label">Clickable preview +{dollars(previewCents)}</span>
+              <span id={ids.previewSub} className="nw-preview__sub">Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.</span>
+            </span>
+          </label>
+        )}
         {prices && q && (
           <p className="nw-sm nw-plan__breakdown">
             {/* each clause stays on one line */}
-            <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
-            {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
+            {preview ? (
+              <>
+                <span className="nw-plan__today">Today: {dollars(prices.feeCents)} brief fee (credited) + {dollars(previewCents)} preview = <b>{dollars(prices.feeCents + previewCents)}</b></span>
+                <span>Held, not charged: {dollars(q.holdCents)}</span>{' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
+              </>
+            ) : (
+              <>
+                <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
+                {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
+              </>
+            )}
           </p>
         )}
         <p className="nw-sm nw-plan__round">{ROUND_LINE}</p>

@@ -52,11 +52,11 @@ const cents = (v: unknown): v is number => typeof v === 'number' && Number.isInt
 
 /** Validates the settings.prices jsonb (owner-editable). Null when any amount is missing or not whole cents. */
 export function readPrices(raw: unknown, foundingLimit: number): PriceSettings | null {
-  const p = raw as Record<string, { fee?: unknown; plans?: Record<string, unknown> }> | null;
+  const p = raw as Record<string, { fee?: unknown; preview?: unknown; plans?: Record<string, unknown> }> | null;
   if (!p || typeof p !== 'object') return null;
   for (const tier of TIERS) {
     const t = p[tier];
-    if (!t || !cents(t.fee) || !t.plans) return null;
+    if (!t || !cents(t.fee) || !cents(t.preview) || !t.plans) return null;
     for (const plan of PLANS) {
       const v = t.plans[plan];
       if (!cents(v) || v <= (t.fee as number)) return null;

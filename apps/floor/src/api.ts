@@ -106,6 +106,13 @@ export type OrderRow = {
   closing?: boolean;
 };
 
+export type DraftStatus = 'queued' | 'running' | 'ready' | 'failed';
+/** One of Claude's drafts of an order's brief (owner-order, plan 3a-3). */
+export type BriefDraft = {
+  id: number; n: number; status: DraftStatus; fit: 'fits' | 'trimmed' | null; fitNote: string | null; title: string | null;
+  brief: string | null; buildPlan: string | null; ownerNote: string | null; createdAt: string;
+};
+
 /** owner-order { orderId } */
 export type OwnerOrder = {
   order: {
@@ -120,13 +127,19 @@ export type OwnerOrder = {
   summary: { key: string; title: string; text: string; flagged: boolean; note: string }[];
   refLinks: { url: string; note: string }[];
   photos: { url: string }[];
-  briefs: { version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string }[];
+  /** Plan 3a-3: the draft a version was sent from, and whether it is an example brief for Claude. */
+  briefs: {
+    version: number; markdown: string | null; pdfUrl: string | null; counted: boolean; createdAt: string;
+    draftId?: number | null; example?: boolean;
+  }[];
   timeline: { kind: string; at: string; text: string }[];
-  /** The latest build of this order (owner-build starts and stops them), or null when none has run. */
+  /** The latest build of this order, sketches aside (owner-build starts and stops them), or null when none has run. */
   build: {
     id: number; status: string; kind: string; startedBy: string | null; previewUrl: string | null;
     startedAt: string | null; finishedAt: string | null; summary: string | null;
   } | null;
+  /** Sketch builds, newest first. */
+  sketches?: { id: number; status: string; createdAt: string | null }[];
   buildPlan: string | null;
   /** The last good preview of the app, kept when a later build fails or is stopped. */
   previewUrl: string | null;
@@ -149,12 +162,26 @@ export type OwnerOrder = {
     /** What the zip holds, oldest first: the first build and each delivered round's version. */
     versions?: { tag: string; kind: 'first' | 'round'; round: number | null; deliveredAt: string | null }[];
   } | null;
+  /** Plan 3a-3: Claude's drafts of the brief and build plan, newest first (at most 5). Absent from an older server. */
+  drafts?: BriefDraft[];
+  /** The client bought the Clickable preview. */
+  addPreview?: boolean;
+  /** The latest ok sketch's link. */
+  sketchUrl?: string | null;
+  /** The $20 preview: owed back to the client (a decline after paying for it), refunded, or null. */
+  previewRefund?: 'owed' | 'refunded' | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
 };
 
 /** owner-brief */
-export type BriefAnswer = { outcome: 'sent' | 'updated'; version: number; changes: number; emailed: boolean; texted: boolean };
+export type BriefAnswer = {
+  outcome: 'sent' | 'updated'; version: number; changes: number; emailed: boolean; texted: boolean;
+  /** Plan 3a-3: present when a buildPlan was sent; false when the brief went out but the plan wasn't saved. */
+  planSaved?: boolean;
+};
+/** owner-order { action: 'redraft' } */
+export type RedraftAnswer = { draftId: number };
 
 export type KeyDate = { key: string; label: string; expires: string; doc: string };
 /** owner-settings */
@@ -163,3 +190,7 @@ export type OwnerSettings = {
   /** Plan 3a-2: hours before a checked handover sends by itself (1-47), and the handover email's optional block. */
   handoverAutoHours?: number; handoverExtra?: string;
 };
+/** owner-build { action: 'sketch' } (Make preview, plan 3a-3 §5) */
+export type SketchAnswer = { buildId: number };
+/** owner-order { action: 'example' } (Use as example, plan 3a-3 §4) */
+export type ExampleAnswer = { briefVersion: number; example: boolean };

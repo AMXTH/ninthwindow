@@ -82,6 +82,11 @@ export interface OrderRow {
   hosted_until?: string | null; // ISO
   /** A Stripe test-mode order (0025): the webhook records `not livemode`; older orders stay false. */
   test?: boolean;
+  /** The Clickable preview (0029): bought at checkout, the latest ok sketch, and the $20 refund when the brief went out
+   * without one ('owed', then 'refunded' by hand in Stripe). */
+  add_preview?: boolean;
+  sketch_url?: string | null;
+  preview_refund?: PreviewRefund | null;
 }
 
 export type BuildStatus = 'starting' | 'running' | 'ok' | 'failed' | 'stopped';
@@ -96,8 +101,10 @@ export interface BuildRow {
   round_ids: number[];
   purpose: DeliverPurpose | null;
 }
-export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver';
-export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already';
+export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
+  | 'no_preview' | 'limit';
+export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already'
+  | 'sketch_ready';
 export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
 /** One round of changes a client sent (0023). raw_words is for the owner only, never the robot. */
 export interface RoundRow {
@@ -133,7 +140,7 @@ export interface NotesKeyRow {
 export interface PairCodeRow { code_hash: string; order_id: string; expires_at: string; used_at: string | null }
 /** SQL claim_cancel_refund (0025). */
 export type CancelOutcome = 'claimed' | 'wrong_stage' | 'busy' | 'not_paid';
-export type CleanupReason = 'deleted' | 'refunded' | 'expired';
+export type CleanupReason = 'deleted' | 'refunded' | 'expired' | 'declined';
 export type CleanupStatus = 'pending' | 'running' | 'done' | 'failed';
 /** A Cloudflare project the studio `cleanup` job removes (0025), by slug; no order link (the order may be gone). */
 export interface CleanupRow {
@@ -152,11 +159,39 @@ export const PLAN_RULES: Record<string, { hours: number; roundsMax: number | nul
   thirty_days: { hours: 30 * 24, roundsMax: null, roundsPerDay: 3 },
 };
 
-/** One version of an order's brief (0016). markdown is null for an uploaded PDF. */
-export interface BriefRow { id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string }
+/** One version of an order's brief (0016). markdown is null for an uploaded PDF. draft_id: the draft it came from (0029,
+ * null when pasted or typed); example: the owner's "Use as example". */
+export interface BriefRow {
+  id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string;
+  draft_id: number | null; example: boolean;
+}
+/** An example brief for the draft writer: its Markdown, its order's build plan, and that client's first name (never sent:
+ * buildDraftRequest strips it from the example). */
+export type ExampleBrief = { markdown: string; build_plan: string; first_name: string | null };
+
 /** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
 export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
-export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean }
+/** draftId: the draft the brief came from (0029; recorded only when it is a draft of the same order). */
+export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null }
+
+/** The Clickable preview's $20 (0029): owed when the brief went out without a sketch, refunded once done by hand. */
+export type PreviewRefund = 'owed' | 'refunded';
+export type DraftStatus = 'queued' | 'running' | 'ready' | 'failed';
+/** One Claude draft of an order's brief and build plan (0029). n counts the order's drafts (1 = automatic, at most 5). */
+export interface BriefDraftRow {
+  id: number; order_id: string; n: number; status: DraftStatus; brief_md: string | null; build_plan: string | null;
+  fit: 'fits' | 'trimmed' | null; fit_note: string | null; title: string | null; owner_note: string | null; model: string | null;
+  error_code: string | null; attempts: number; created_at: string; started_at: string | null; finished_at: string | null;
+}
+/** A checked draft from Claude, ready to store. */
+export interface DraftResult { brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string }
+/** SQL queue_brief_draft (0029). draftId: the new draft (queued), or the open one / draft 1 (busy); null otherwise. */
+export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
+/** SQL finish_brief_draft (0029): alert when the order still waits for a brief sent since the draft was queued. */
+export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
+/** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). alert is true
+ * only for such a draft whose order still waits for a brief with none sent since the draft was created (finish_brief_draft's rule). */
+export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean; alert: boolean }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -187,6 +222,8 @@ export interface NewOrder {
   customer: string | null;
   feeIntent: string | null;
   paymentMethod: string | null;
+  /** The Clickable preview price paid with the fee, in cents; 0 when not bought. */
+  preview: number;
 }
 
 /** created: new order. existing: this session's order (retry). duplicate: the draft was already paid under another
@@ -287,8 +324,9 @@ export interface Db {
   unsentClosedEmails(): Promise<string[]>;
   /** SQL send_brief (0016, row lock): sends the first brief or an update when the order is still at expectedVersion. */
   sendBrief(b: SendBrief): Promise<{ outcome: BriefOutcome; version: number | null; changes: number | null }>;
-  /** 5-minute signed download URL for a path in the private `uploads` bucket (the owner's view of order photos). */
-  createUploadUrl(path: string): Promise<string>;
+  /** Signed download URL for a path in the private `uploads` bucket: 5 minutes (the owner's view of order photos), or
+   * `seconds` (brief-draft: 600, for Claude to fetch the reference photos). */
+  createUploadUrl(path: string, seconds?: number): Promise<string>;
   /** A 5-minute signed read URL for a round's note photo (the private `note-photos` bucket, paths '<order id>/…'). */
   createNotePhotoUrl(path: string): Promise<string>;
   /** A signed upload URL (Supabase's 2 hours, no upsert) for a note photo in the private `note-photos` bucket. */
@@ -401,11 +439,11 @@ export interface Db {
   latestBuild(orderId: string): Promise<BuildRow | null>;
   /** Every build of the order, oldest first. */
   listBuilds(orderId: string): Promise<BuildRow[]>;
-  /** True when an ok build of the order exists with an id below `beforeBuildId`. */
+  /** True when an ok build of the order exists with an id below `beforeBuildId`. A sketch is not a build: never counted. */
   hadOkBuild(orderId: string, beforeBuildId: number): Promise<boolean>;
   /** SQL fail_stale_builds: open builds older than `hours` finish as failed ('no_report'). */
   failStaleBuilds(hours: number): Promise<{ orderId: string; buildId: number; number: number; plan: string | null }[]>;
-  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet. */
+  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet (sketches not counted, 0029). */
   autoBuildCandidates(): Promise<{ orderId: string; number: number; plan: string | null; hasPlan: boolean }[]>;
   /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. Null or blank clears it. */
   setBuildPlan(orderId: string, text: string | null): Promise<boolean>;
@@ -494,6 +532,24 @@ export interface Db {
   expireHosting(orderId: string): Promise<boolean>;
   /** Deletes every handover zip under '<slug>/' in the private `handovers` bucket; returns how many (0 when none). */
   removeHandoverZips(slug: string): Promise<number>;
+  /** SQL queue_brief_draft (0029): note null for the automatic first draft (a repeat answers busy with draft 1), a
+   * Redraft note (at most 500 characters) otherwise. */
+  queueBriefDraft(orderId: string, note: string | null): Promise<{ outcome: DraftQueueOutcome; draftId: number | null }>;
+  /** SQL claim_brief_draft (0029): queued -> running, one more attempt. */
+  claimBriefDraft(id: number): Promise<boolean>;
+  /** SQL finish_brief_draft (0029): running -> ready (a DraftResult) or failed (an error code). */
+  finishBriefDraft(id: number, r: DraftResult | { error: string; model: string }): Promise<DraftFinishOutcome>;
+  /** SQL stale_brief_drafts (0029): drafts stuck over 15 minutes, put back to queued to kick again once, failed at the next sighting. */
+  staleBriefDrafts(): Promise<StaleDraft[]>;
+  /** The order's latest drafts, newest first. */
+  latestBriefDrafts(orderId: string, limit: number): Promise<BriefDraftRow[]>;
+  getBriefDraft(id: number): Promise<BriefDraftRow | null>;
+  /** SQL set_brief_example (0029): false for an unknown brief or a PDF-only one. */
+  setBriefExample(briefId: number, on: boolean): Promise<boolean>;
+  /** SQL example_briefs (0029): the example briefs with their order's build plan and first name (to strip), newest first. */
+  exampleBriefs(limit: number): Promise<ExampleBrief[]>;
+  /** SQL set_preview_refund (0029): owed (add-on, no sketch sent, not set yet) or refunded (from owed). */
+  setPreviewRefund(orderId: string, state: PreviewRefund): Promise<boolean>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
@@ -513,7 +569,8 @@ export interface AlertableEvent {
 }
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
-  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy' | 'test';
+  | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -544,7 +601,9 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'stripe_customer,stripe_payment_method,fee_intent,hold_intent,hold_expires_at,stripe_session_id,draft_id,source,summary,uploads,answers,'
   + 'brief_path,approved_at,created_at,phone,sms_consent_at,sms_consent_version,sms_opted_out_at,brief_version,brief_changes,'
   + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
-  + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test';
+  + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test,'
+  + 'add_preview,sketch_url,preview_refund';
+const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at';
 
 const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
@@ -619,7 +678,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       const rows = must(await sb.rpc('create_order_from_checkout', {
         p_event_id: o.eventId, p_session_id: o.sessionId, p_draft: o.draftId, p_plan: o.plan, p_tier: o.tier,
         p_fee: o.fee, p_total: o.total, p_hold: o.hold, p_email: o.email, p_first_name: o.firstName, p_token_hash: o.tokenHash,
-        p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod,
+        p_customer: o.customer, p_fee_intent: o.feeIntent, p_payment_method: o.paymentMethod, p_preview: o.preview,
       })) as { order_id: string | null; created: boolean; outcome: CheckoutOutcome }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return { orderId: rows[0].order_id, created: rows[0].created, outcome: rows[0].outcome };
@@ -678,8 +737,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         { id: string; number: number; plan: string | null; hold_intent: string | null }[] | null) ?? [];
       return rows.map((r) => ({ id: r.id, number: r.number, plan: r.plan, holdIntent: r.hold_intent }));
     },
-    async createUploadUrl(path) {
-      const r = await sb.storage.from('uploads').createSignedUrl(path, 300);
+    async createUploadUrl(path, seconds = 300) {
+      const r = await sb.storage.from('uploads').createSignedUrl(path, seconds);
       return must(r)!.signedUrl;
     },
     async createNotePhotoUrl(path) {
@@ -760,12 +819,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
         p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
+        p_draft: b.draftId ?? null,
       })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return rows[0];
     },
     async listBriefs(orderId) {
-      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at').eq('order_id', orderId)
+      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at,draft_id,example').eq('order_id', orderId)
         .order('version')) as BriefRow[] | null) ?? [];
     },
     async setOrderUploads(orderId, uploads) {
@@ -964,7 +1024,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return (must(await sb.from('builds').select(BUILD_COLS).eq('order_id', orderId).order('id')) as BuildRow[] | null) ?? [];
     },
     async hadOkBuild(orderId, beforeBuildId) {
-      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
+      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').neq('kind', 'sketch')
+        .lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
       return (rows?.length ?? 0) > 0;
     },
     async failStaleBuilds(hours) {
@@ -1155,6 +1216,42 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async ping() {
       if (must(await sb.rpc('keepalive')) !== 1) throw new Error('db_error');
     },
+    async queueBriefDraft(orderId, note) {
+      const rows = (must(await sb.rpc('queue_brief_draft', { p_order: orderId, p_note: note })) as
+        { outcome: DraftQueueOutcome; draft_id: number | null }[] | null) ?? [];
+      if (!rows[0]?.outcome) throw new Error('db_error');
+      return { outcome: rows[0].outcome, draftId: rows[0].draft_id };
+    },
+    async claimBriefDraft(id) {
+      return must(await sb.rpc('claim_brief_draft', { p_id: id })) === true;
+    },
+    async finishBriefDraft(id, r) {
+      const ok = !('error' in r);
+      return must(await sb.rpc('finish_brief_draft', {
+        p_id: id, p_ok: ok, p_brief: ok ? r.brief : null, p_plan: ok ? r.buildPlan : null, p_fit: ok ? r.fit : null,
+        p_fit_note: ok ? r.fitNote : null, p_title: ok ? r.title : null, p_model: r.model, p_error: ok ? null : r.error,
+      })) as DraftFinishOutcome;
+    },
+    async staleBriefDrafts() {
+      const rows = (must(await sb.rpc('stale_brief_drafts')) as { id: number; order_id: string; attempts: number; failed: boolean; alert: boolean }[] | null) ?? [];
+      return rows.map((r) => ({ id: r.id, orderId: r.order_id, attempts: r.attempts, failed: r.failed, alert: r.alert }));
+    },
+    async latestBriefDrafts(orderId, limit) {
+      return (must(await sb.from('brief_drafts').select(DRAFT_COLS).eq('order_id', orderId).order('n', { ascending: false })
+        .limit(limit)) as BriefDraftRow[] | null) ?? [];
+    },
+    async getBriefDraft(id) {
+      return must(await sb.from('brief_drafts').select(DRAFT_COLS).eq('id', id).maybeSingle()) as BriefDraftRow | null;
+    },
+    async setBriefExample(briefId, on) {
+      return must(await sb.rpc('set_brief_example', { p_brief: briefId, p_on: on })) === true;
+    },
+    async exampleBriefs(limit) {
+      return (must(await sb.rpc('example_briefs', { p_limit: limit })) as ExampleBrief[] | null) ?? [];
+    },
+    async setPreviewRefund(orderId, state) {
+      return must(await sb.rpc('set_preview_refund', { p_order: orderId, p_state: state })) === true;
+    },
   };
 }
 
@@ -1164,6 +1261,7 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 }
 
 /** In-memory Db for tests (also usable by later functions' tests). */
+export type FakeBrief = Omit<BriefRow, 'draft_id' | 'example'> & { order_id: string; draft_id?: number | null; example?: boolean };
 export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown>; at?: string }
 /** `now` stands in for the database clock (SQL now()) where a fake mirrors time-dependent SQL. */
 export function createFakeDb(now: () => Date = () => new Date()): Db & {
@@ -1178,7 +1276,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   ownerAlerts: OwnerAlertRow[];
   /** The owner's settings, but for handoverAutoHours and handoverExtra (in `settings`). */
   ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'>;
-  briefs: (BriefRow & { order_id: string })[];
+  /** Brief rows; draft_id and example may be left out (null and false). */
+  briefs: FakeBrief[];
+  briefDrafts: BriefDraftRow[];
   /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
   briefObjects: Map<string, Uint8Array>;
   /** Creation times (ISO) for tests: a path missing here counts as created now. */
@@ -1226,13 +1326,21 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     idleMinutes: 5,
   };
   let alertSeq = 0;
-  const briefs: (BriefRow & { order_id: string })[] = [];
+  const briefs: FakeBrief[] = [];
+  const briefDrafts: BriefDraftRow[] = [];
+  // SQL draft_alert_due (0029): the order still waits for a brief and none was sent since the draft was created
+  const draftAlertDue = (d: BriefDraftRow) => ['submitted', 'brief'].includes(orders.find((x) => x.id === d.order_id)?.stage ?? '')
+    && !briefs.some((b) => b.order_id === d.order_id && b.created_at >= d.created_at);
+  const rekicked = new Set<number>(); // draft ids re-kicked once by staleBriefDrafts (SQL brief_drafts.rekicks)
+  const MINUTE = 60_000;
   const briefObjects = new Map<string, Uint8Array>();
   const objectTimes = new Map<string, string>();
   const briefObjectTimes = new Map<string, string>();
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
   const isOpen = (orderId: string) => builds.some((b) => b.order_id === orderId && (b.status === 'starting' || b.status === 'running'));
+  // SQL cleanups_due / claim_cleanup (0029): a slug whose order has a build open waits
+  const slugBuildOpen = (slug: string) => orders.some((o) => o.app_slug === slug && isOpen(o.id));
   const newSlug = () => {
     for (;;) {
       const v = 'nw-' + Array.from({ length: 10 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
@@ -1269,8 +1377,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     const o = orders.find((x) => x.id === b.order_id)!;
     b.finished_at = now().toISOString();
     b.commit_sha = r.commit;
-    const need = b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered';
-    if (o.stage !== need) {
+    const need = b.kind === 'sketch' ? ['submitted', 'brief'] : [b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered'];
+    if (!need.includes(o.stage)) {
       b.status = 'failed';
       b.summary = 'stage_changed';
       ev(o.id, 'build_dropped', { build: buildId, kind: b.kind, reason: 'stage_changed', stage: o.stage });
@@ -1284,13 +1392,17 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         setRounds(b.round_ids, 'building', 'queued');
         planClock(o);
       }
-      ev(o.id, 'build_failed', { build: buildId, kind: b.kind, summary: r.summary });
+      ev(o.id, b.kind === 'sketch' ? 'sketch_failed' : 'build_failed', { build: buildId, kind: b.kind, summary: r.summary });
       return 'reverted';
     }
     b.status = 'ok';
     b.preview_url = r.previewUrl;
-    ev(o.id, 'build_ok', { build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit });
+    ev(o.id, b.kind === 'sketch' ? 'sketch_ok' : 'build_ok', { build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit });
     const t = now();
+    if (b.kind === 'sketch') {
+      o.sketch_url = r.previewUrl;
+      return 'sketch_ready';
+    }
     if (b.kind === 'build') {
       o.stage = 'testing';
       o.preview_url = r.previewUrl;
@@ -1393,7 +1505,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1479,7 +1591,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         payment_state: 'fee_paid', stripe_customer: o.customer, stripe_payment_method: o.paymentMethod, fee_intent: o.feeIntent,
         hold_intent: null, hold_expires_at: null, source: d.source, summary: d.summary, uploads: d.uploads ?? [], answers: d.answers ?? {},
         created_at: now().toISOString(), phone: d.phone ?? null, sms_consent_at: d.sms_consent_at ?? null,
-        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null,
+        sms_consent_version: d.sms_consent_version ?? null, sms_opted_out_at: null, add_preview: o.preview > 0,
       };
       orders.push(row);
       const count = ++settings.paid_orders_count;
@@ -1544,6 +1656,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const to = o.hold_intent && ['fee_paid', 'hold_pending', 'held', 'hold_failed'].includes(from ?? '') ? 'releasing'
         : from === 'hold_expired' ? 'hold_expired' : 'released';
       Object.assign(o, { stage: 'declined', payment_state: to });
+      if (o.app_slug) queueCleanup(o.app_slug, 'declined'); // R6 (0029)
       ev(orderId, 'order_declined', { from, to });
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
     },
@@ -1563,6 +1676,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         : from === 'hold_expired' ? 'hold_expired' : 'released';
       const fromStage = o.stage;
       Object.assign(o, { stage: 'declined', payment_state: to });
+      if (o.app_slug) queueCleanup(o.app_slug, 'declined');
       ev(orderId, 'order_closed_by_owner', { from_stage: fromStage, from, to });
       if (from === 'hold_expired' || (from === 'hold_failed' && o.second_chance_used)) ev(orderId, 'brief_only', { via: 'owner', from, to });
       return Promise.resolve({ newState: to, intent: to === 'releasing' ? o.hold_intent : null, attempt: orderEvents.length });
@@ -1591,6 +1705,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const from = o.payment_state;
       const to = from === 'hold_failed' ? 'released' : from;
       Object.assign(o, { stage: 'declined', payment_state: to });
+      if (o.app_slug) queueCleanup(o.app_slug, 'declined');
       ev(orderId, 'brief_only', { via: 'hourly', from, to });
       return Promise.resolve(true);
     },
@@ -1599,7 +1714,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         && ['hold_expired', 'hold_failed'].includes(o.payment_state ?? ''))
       .sort((a, b) => a.number - b.number)
       .map((o) => ({ id: o.id, number: o.number, plan: o.plan, holdIntent: o.hold_intent }))),
-    createUploadUrl: (path) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=300`),
+    createUploadUrl: (path, seconds = 300) => Promise.resolve(`https://signed.test/uploads/${path}?expiresIn=${seconds}`),
     createNotePhotoUrl: (path) => Promise.resolve(`https://signed.test/note-photos/${path}?expiresIn=300`),
     createNotePhotoUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/note-photos/${path}?token=t`),
     createHandoverUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/handovers/${path}?token=t&upsert=true`),
@@ -1646,21 +1761,22 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const extra = version > 0 && !counted;
       if (extra && !b.force) return no('limit');
       const next = { version: version + 1, changes: changes + (counted ? 1 : 0) };
+      const draft = briefDrafts.find((d) => d.id === b.draftId && d.order_id === o.id)?.id ?? null;
       briefs.push({
         id: briefs.length + 1, order_id: o.id, version: next.version, markdown: b.markdown, pdf_path: b.pdfPath, counted,
-        created_at: now().toISOString(),
+        created_at: now().toISOString(), draft_id: draft, example: false,
       });
       const fromStage = o.stage;
       Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
       if (version === 0) {
-        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null });
+        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null, draft });
         return Promise.resolve({ outcome: 'sent' as const, ...next });
       }
-      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null });
+      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null, draft });
       return Promise.resolve({ outcome: 'updated' as const, ...next });
     },
     listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
-      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r }))),
+      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r, draft_id: r.draft_id ?? null, example: r.example ?? false }))),
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;
@@ -1920,6 +2036,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (kind === 'build') {
         if (!['approved', 'testing'].includes(o.stage)) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');
+      } else if (kind === 'sketch') {
+        if (!['submitted', 'brief'].includes(o.stage)) return no('wrong_stage');
+        if (!o.add_preview) return no('no_preview');
+        if ((o.build_plan ?? '').trim() === '') return no('no_plan');
+        if (builds.filter((b) => b.order_id === orderId && b.kind === 'sketch').length >= 3) return no('limit');
       } else if (kind === 'round') {
         if (o.stage !== 'delivered' || o.handover_ready_at) return no('wrong_stage');
         roundIds = roundsOf(orderId).filter((r) => r.status === 'queued' || r.status === 'testing').map((r) => r.id);
@@ -1943,6 +2064,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       builds.push(row);
       if (kind === 'build') {
         o.stage = 'building';
+        o.app_slug ??= newSlug();
+      } else if (kind === 'sketch') {
         o.app_slug ??= newSlug();
       } else if (kind === 'round') {
         setRounds(roundIds, 'queued', 'building');
@@ -1979,7 +2102,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     getBuild: (id) => Promise.resolve(builds.find((x) => x.id === id) ?? null),
     latestBuild: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).at(-1) ?? null),
     listBuilds: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).sort((a, b) => a.id - b.id)),
-    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.id < before)),
+    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.kind !== 'sketch' && x.id < before)),
     failStaleBuilds(hours) {
       const out: { orderId: string; buildId: number; number: number; plan: string | null }[] = [];
       for (const b of [...builds]) {
@@ -1996,7 +2119,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (h === null) return Promise.resolve([]);
       return Promise.resolve(orders
         .filter((o) => o.stage === 'approved' && o.approved_at && new Date(o.approved_at).getTime() + h * 3_600_000 <= now().getTime()
-          && !builds.some((b) => b.order_id === o.id))
+          && !builds.some((b) => b.order_id === o.id && b.kind !== 'sketch'))
         .sort((a, b) => (a.approved_at ?? '').localeCompare(b.approved_at ?? ''))
         .map((o) => ({ orderId: o.id, number: o.number, plan: o.plan, hasPlan: (o.build_plan ?? '').trim() !== '' })));
     },
@@ -2274,13 +2397,16 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(cleanups
         .filter((c) => c.status === 'pending'
           || ((c.status === 'failed' || c.status === 'running') && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < hourAgo))
+        .filter((c) => !slugBuildOpen(c.slug))
         .sort((a, b) => a.id - b.id)
         .map(({ tried_at: _t, ...c }) => ({ ...c })));
     },
     claimCleanup(id) {
       const c = cleanups.find((x) => x.id === id);
       const stuck = !!c && c.status === 'running' && c.attempts < 5 && !!c.tried_at && new Date(c.tried_at).getTime() < now().getTime() - HOUR;
-      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5) || stuck)) return Promise.resolve(false);
+      if (!c || !(c.status === 'pending' || (c.status === 'failed' && c.attempts < 5) || stuck) || slugBuildOpen(c.slug)) {
+        return Promise.resolve(false);
+      }
       c.status = 'running';
       c.attempts++;
       c.tried_at = now().toISOString();
@@ -2305,5 +2431,107 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     activeNotesKeys: (orderId) => Promise.resolve(notesKeys.filter((k) => k.order_id === orderId && !k.revoked_at).length),
     getHandoverExtra: () => Promise.resolve(settings.handover_extra),
     ping: () => Promise.resolve(),
+    // Mirror the 0029 draft functions (pgTAP tests the real ones).
+    queueBriefDraft(orderId, note) {
+      const o = orders.find((x) => x.id === orderId);
+      const out = (outcome: DraftQueueOutcome, draftId: number | null = null) => Promise.resolve({ outcome, draftId });
+      if (!o) return out('not_found');
+      if (!['submitted', 'brief'].includes(o.stage)) return out('wrong_stage');
+      const mine = briefDrafts.filter((d) => d.order_id === orderId);
+      const first = mine.find((d) => d.n === 1);
+      if (note === null && first) return out('busy', first.id);
+      const open = mine.filter((d) => d.status === 'queued' || d.status === 'running').sort((a, b) => a.n - b.n)[0];
+      if (open) return out('busy', open.id);
+      const n = mine.reduce((m, d) => Math.max(m, d.n), 0) + 1;
+      if (n > 5) return out('limit');
+      if (note !== null && [...note].length > 500) return Promise.reject(new Error('db_error')); // the owner_note check
+      const row: BriefDraftRow = {
+        id: briefDrafts.reduce((m, d) => Math.max(m, d.id), 0) + 1, order_id: orderId, n, status: 'queued', brief_md: null,
+        build_plan: null, fit: null, fit_note: null, title: null, owner_note: note, model: null, error_code: null, attempts: 0,
+        created_at: now().toISOString(), started_at: null, finished_at: null,
+      };
+      briefDrafts.push(row);
+      ev(orderId, 'draft_queued', { draft: row.id, n, redraft: note !== null });
+      return out('queued', row.id);
+    },
+    claimBriefDraft(id) {
+      const d = briefDrafts.find((x) => x.id === id);
+      if (!d || d.status !== 'queued') return Promise.resolve(false);
+      if (!draftAlertDue(d)) {
+        // nobody needs it any more (declined or closed, or a brief sent since it was queued): failed, never claimed
+        Object.assign(d, { status: 'failed', error_code: 'not_needed', finished_at: now().toISOString() });
+        ev(d.order_id, 'draft_failed', { draft: id, n: d.n, error: 'not_needed', model: d.model });
+        return Promise.resolve(false);
+      }
+      Object.assign(d, { status: 'running', attempts: d.attempts + 1, started_at: now().toISOString() });
+      ev(d.order_id, 'draft_started', { draft: id, attempt: d.attempts });
+      return Promise.resolve(true);
+    },
+    finishBriefDraft(id, r) {
+      const d = briefDrafts.find((x) => x.id === id);
+      if (!d || d.status !== 'running') return Promise.resolve('already' as const);
+      d.finished_at = now().toISOString();
+      d.model = r.model;
+      if ('error' in r) {
+        Object.assign(d, { status: 'failed', error_code: r.error });
+        ev(d.order_id, 'draft_failed', { draft: id, n: d.n, error: r.error, model: r.model });
+      } else {
+        Object.assign(d, {
+          status: 'ready', brief_md: r.brief, build_plan: r.buildPlan, fit: r.fit, fit_note: r.fitNote, title: r.title, error_code: null,
+        });
+        ev(d.order_id, 'draft_ready', { draft: id, n: d.n, fit: r.fit, model: r.model });
+      }
+      return Promise.resolve(draftAlertDue(d) ? 'alert' as const : 'quiet' as const);
+    },
+    staleBriefDrafts() {
+      const out: StaleDraft[] = [];
+      const cutoff = now().getTime() - 15 * MINUTE;
+      for (const d of [...briefDrafts].sort((a, b) => a.id - b.id)) {
+        if ((d.status !== 'queued' && d.status !== 'running') || new Date(d.started_at ?? d.created_at).getTime() >= cutoff) continue;
+        if (!draftAlertDue(d)) {
+          Object.assign(d, { status: 'failed', error_code: 'not_needed', finished_at: now().toISOString() });
+          ev(d.order_id, 'draft_failed', { draft: d.id, n: d.n, error: 'not_needed', model: d.model });
+          out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed: true, alert: false });
+          continue;
+        }
+        const failed = rekicked.has(d.id) || d.attempts >= 2;
+        if (failed) {
+          Object.assign(d, { status: 'failed', error_code: 'stale', finished_at: now().toISOString() });
+          ev(d.order_id, 'draft_failed', { draft: d.id, n: d.n, error: 'stale', model: d.model });
+        } else {
+          ev(d.order_id, 'draft_retry', { draft: d.id, n: d.n, attempts: d.attempts, from: d.status });
+          Object.assign(d, { status: 'queued', started_at: now().toISOString() });
+          rekicked.add(d.id);
+        }
+        out.push({ id: d.id, orderId: d.order_id, attempts: d.attempts, failed, alert: failed && draftAlertDue(d) });
+      }
+      return Promise.resolve(out);
+    },
+    latestBriefDrafts: (orderId, limit) => Promise.resolve(briefDrafts.filter((d) => d.order_id === orderId)
+      .sort((a, b) => b.n - a.n).slice(0, limit).map((d) => ({ ...d }))),
+    getBriefDraft: (id) => Promise.resolve(structuredClone(briefDrafts.find((d) => d.id === id) ?? null)),
+    setBriefExample(briefId, on) {
+      const b = briefs.find((x) => x.id === briefId);
+      if (!b || b.markdown === null) return Promise.resolve(false);
+      b.example = on;
+      ev(b.order_id, 'brief_example', { version: b.version, on });
+      return Promise.resolve(true);
+    },
+    exampleBriefs: (limit) => Promise.resolve(briefs.filter((b) => b.example && b.markdown !== null)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).slice(0, Math.max(limit, 0))
+      .map((b) => {
+        const o = orders.find((x) => x.id === b.order_id);
+        return { markdown: b.markdown!, build_plan: o?.build_plan ?? '', first_name: o?.first_name ?? null };
+      })),
+    setPreviewRefund(orderId, state) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve(false);
+      if (state === 'owed') {
+        if (!o.add_preview || o.preview_refund || (o.sketch_url && (o.brief_version ?? 0) > 0)) return Promise.resolve(false);
+      } else if (state !== 'refunded' || o.preview_refund !== 'owed') return Promise.resolve(false);
+      o.preview_refund = state;
+      ev(orderId, 'preview_refund', { state });
+      return Promise.resolve(true);
+    },
   };
 }

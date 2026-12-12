@@ -330,3 +330,104 @@ Deno.test('owner-brief: unknown order 404; not paid and wrong stage are 409 with
   assertEquals(emails(s.calls).length + texts(s.calls).length, 0);
   assertEquals(s.db.briefObjects.size, 0, 'refused before anything is uploaded');
 });
+
+// ---------- Plan 3a-3 Task 6: send with the draft and the build plan; the preview ----------
+
+const DRAFT = { brief: '# Plant pal', buildPlan: '## Screens', fit: 'fits' as const, fitNote: '', title: 'Plant pal', model: 'claude-opus-5-5' };
+async function readyDraft(db: ReturnType<typeof createFakeDb>, orderId: string) {
+  const { draftId } = await db.queueBriefDraft(orderId, null);
+  await db.claimBriefDraft(draftId!);
+  await db.finishBriefDraft(draftId!, DRAFT);
+  return draftId!;
+}
+
+Deno.test('owner-brief (R4): send records the draft it came from and saves the build plan in the same request', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  const draftId = await readyDraft(s.db, o.id);
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Plant pal, edited', draftId, buildPlan: '## Screens\n1. Today' }));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true, planSaved: true });
+  assertEquals(s.db.briefs.map((b) => b.draft_id), [draftId]);
+  assertEquals(o.build_plan, '## Screens\n1. Today');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'build_plan_saved').length, 1);
+});
+
+Deno.test('owner-brief: without draftId or buildPlan, nothing changes (no draft recorded, the plan untouched)', async () => {
+  const s = setup();
+  const o = await seed(s.db, { build_plan: 'Typed by hand' });
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# Pasted' }));
+  assertEquals(await res.json(), { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true });
+  assertEquals([s.db.briefs[0].draft_id, o.build_plan], [null, 'Typed by hand']);
+});
+
+Deno.test('owner-brief: a refused send saves no build plan', async () => {
+  const s = setup();
+  const o = await seed(s.db, { brief_version: 1 });
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', buildPlan: 'New plan' }));
+  assertEquals(res.status, 409);
+  assertEquals(o.build_plan ?? null, null);
+});
+
+Deno.test('owner-brief: sending dismisses the order\'s draft_ready and draft_failed alerts', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'draft_ready', dedupeKey: 'draft_ready:1', priority: 0, title: 't' });
+  await s.db.addOwnerAlert({ orderId: o.id, kind: 'draft_failed', dedupeKey: 'draft_failed:2', priority: 0, title: 't' });
+  await s.db.addOwnerAlert({ orderId: null, kind: 'draft_ready', dedupeKey: 'other', priority: 0, title: 't' });
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a' }))).status, 200);
+  assertEquals(s.db.ownerAlerts.filter((a) => !a.dismissed_at).map((a) => a.dedupe_key), ['other']);
+});
+
+Deno.test('owner-brief: a preview order with no sketch is 409 no_preview unless withoutPreview; nothing is uploaded or sent', async () => {
+  const s = setup();
+  const o = await seed(s.db, { add_preview: true, preview_refund: null });
+  for (const extra of [{}, { withoutPreview: false }]) {
+    const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', ...extra }));
+    assertEquals([res.status, await res.json()], [409, { error: 'no_preview' }]);
+  }
+  assertEquals([s.db.briefObjects.size, s.db.briefs.length, emails(s.calls).length], [0, 0, 0]);
+});
+
+Deno.test('owner-brief: withoutPreview sends, sets the $20 owed and raises "Refund the $20 in Stripe: #<n>" once', async () => {
+  const s = setup();
+  const o = await seed(s.db, { add_preview: true, preview_refund: null });
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', withoutPreview: true }));
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).outcome, 'sent');
+  assertEquals(o.preview_refund, 'owed');
+  const alerts = s.db.ownerAlerts.filter((a) => a.kind === 'preview_refund');
+  assertEquals(alerts.map((a) => [a.order_id, a.title, a.dedupe_key]), [[o.id, 'Refund the $20 in Stripe: #1001', `preview_refund:${o.id}`]]);
+  assert(!emails(s.calls)[0].text.includes('Tap through your preview'));
+  // an update later: the owner already chose, so no second ask and no second alert
+  const upd = await s.handler(req({ orderId: o.id, expectedVersion: 1, markdown: '# b' }));
+  assertEquals(upd.status, 200);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'preview_refund').length, 1);
+});
+
+Deno.test('owner-brief: with an ok sketch the email carries "Tap through your preview"; no refund is owed', async () => {
+  const s = setup();
+  const o = await seed(s.db, { add_preview: true, sketch_url: 'https://sketch.nw-abcdefghij.pages.dev' });
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', withoutPreview: true }));
+  assertEquals(res.status, 200);
+  const [mail] = emails(s.calls);
+  assert(mail.text.includes('Tap through your preview: https://sketch.nw-abcdefghij.pages.dev'), mail.text);
+  assert(mail.html.includes('href="https://sketch.nw-abcdefghij.pages.dev"'));
+  assertEquals(o.preview_refund ?? null, null);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'preview_refund').length, 0);
+  // an order without the add-on never gets the link
+  const t = setup();
+  const p = await seed(t.db, { sketch_url: null });
+  await t.handler(req({ orderId: p.id, expectedVersion: 0, markdown: '# a' }));
+  assert(!emails(t.calls)[0].text.includes('Tap through your preview'));
+});
+
+Deno.test('owner-brief: bad draftId, buildPlan or withoutPreview are 400', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  for (const extra of [{ draftId: 0 }, { draftId: 1.5 }, { draftId: '1' }, { buildPlan: 5 }, { buildPlan: 'x'.repeat(20_001) }, { withoutPreview: 'yes' }]) {
+    const r = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', ...extra }));
+    assertEquals(r.status, 400, JSON.stringify(extra).slice(0, 60));
+  }
+  assertEquals(s.db.briefs.length, 0);
+});

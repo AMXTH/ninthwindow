@@ -35,12 +35,24 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'stuck_hold_orphaned': return 'Stuck: a hold could not be cancelled';
     case 'build_plan_saved': return 'Build plan saved';
     case 'build_started': {
+      const what = detail.kind === 'sketch' ? 'Preview' : 'Build';
       const by = detail.by === 'auto' ? 'automatically' : detail.by === 'owner' ? 'by you' : null;
-      return by ? `Build started ${by}` : 'Build started';
+      return by ? `${what} started ${by}` : `${what} started`;
     }
     case 'build_ok': return 'Build finished: the preview is ready';
     case 'build_failed': return 'Build failed';
-    case 'build_stopped': return 'Build stopped';
+    case 'build_stopped': return detail.kind === 'sketch' ? 'Preview stopped' : 'Build stopped';
+    case 'build_dropped': return 'Build dropped: the order moved on';
+    // plan 3a-3: Claude's drafts, example briefs, the Clickable preview (a sketch) and its $20
+    case 'draft_queued': return detail.redraft === true ? 'Redraft asked' : 'Claude is drafting the brief';
+    case 'draft_started': return 'Claude started the draft';
+    case 'draft_ready': return 'Draft brief ready';
+    case 'draft_failed': return 'Draft failed';
+    case 'draft_retry': return 'Draft tried again';
+    case 'brief_example': return detail.on === true ? 'Brief marked as an example' : 'Brief no longer an example';
+    case 'sketch_ok': return 'Preview ready';
+    case 'sketch_failed': return 'Preview failed';
+    case 'preview_refund': return detail.state === 'refunded' ? 'Preview $20 refunded' : 'Sent without the preview: $20 refund owed';
     default:
       if (kind.startsWith('sms_')) return 'Text update';
       if (kind.startsWith('stuck_')) return 'Stuck: needs a look';

@@ -47,6 +47,11 @@ async function open(page: Page) {
   await signIn(page);
   await expect(page.getByRole('heading', { name: '#12 · Maria' })).toBeVisible();
 }
+/** Opens a fold-out section by its title, if it is closed (plan 3a-3 §7). */
+async function unfold(page: Page, title: string) {
+  const row = page.getByRole('button', { name: new RegExp(`^${title}\\b`) });
+  if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
+}
 
 test('the order: belt, header, payment line, cards, links and timeline', async ({ page }) => {
   await mockAuth(page);
@@ -54,6 +59,7 @@ test('the order: belt, header, payment line, cards, links and timeline', async (
   await open(page);
   expect(fns.find((c) => c.path === 'owner-order')?.body).toEqual({ orderId: ID });
   await expect(page.getByRole('img', { name: 'Order progress: Submitted, step 1 of 5' })).toBeVisible();
+  for (const t of ['What they asked for', 'Money', 'Timeline']) await unfold(page, t);
   await expect(page.getByTestId('payment')).toHaveText('$15 paid · $84 held · approve by Tue 10 Dec, 7:00 am ET');
   await expect(page.getByText('Client note: Darker at night')).toBeVisible();
   await expect(page.getByRole('link', { name: 'example.com/plants' })).toBeVisible();
@@ -67,7 +73,8 @@ test('Copy for Claude puts the order on the clipboard', async ({ page, context }
   await mockAuth(page);
   await mockFunctions(page, { 'owner-order': () => ({ json: orderView() }) });
   await open(page);
-  await page.getByRole('button', { name: 'Copy for Claude' }).click();
+  await unfold(page, 'What they asked for');
+  await page.locator('[data-section=asked]').getByRole('button', { name: 'Copy for Claude' }).click();
   await expect(page.getByText('Copied. Paste it into the Claude app.')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CLAUDE_TEXT);
 });
@@ -207,6 +214,7 @@ test('photos open full size, and Save photos downloads each one', async ({ page 
   await open(page);
   // the sign-in key swallows the ghost click at its spot for 600 ms, and photo 2 can land right there
   await page.waitForTimeout(700);
+  await unfold(page, 'What they asked for');
   await page.getByRole('button', { name: 'Open photo 2 of 2' }).click();
   await expect(page.getByRole('dialog', { name: 'Photo 2 of 2' }).getByRole('img')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
@@ -379,3 +387,217 @@ for (const size of [{ width: 360, height: 640 }, { width: 640, height: 360 }]) {
     }
   });
 }
+
+// Plan 3a-3 §7 (owner notes #34, #36): the sections fold, and what needs the owner is lit and open.
+const fold = (page: Page, title: string) => page.getByRole('button', { name: new RegExp(`^${title}\\b`) });
+const READY_DRAFT = { id: 7, n: 2, status: 'ready', fit: 'fits', fitNote: null, title: 'Plant Shelf', brief: 'A calm shelf.', buildPlan: 'Plan', ownerNote: null,
+  createdAt: new Date(Date.now() - 600_000).toISOString() };
+
+test('an order with a ready draft opens on The brief, lit; the other sections start closed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ dueAt: '2030-12-20T10:00:00Z' }, {
+    drafts: [READY_DRAFT], addPreview: true, sketches: [], sketchUrl: null, previewRefund: null }) }) });
+  await open(page);
+  await expect(fold(page, 'The brief')).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold(page, 'The brief')).toContainText('needs you');
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toBeVisible();
+  // Clickable preview is lit too, but only the first one that needs the owner opens by itself
+  await expect(fold(page, 'Clickable preview')).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold(page, 'Clickable preview')).toContainText('needs you');
+  for (const t of ['What they asked for', 'Money', 'Timeline']) await expect(fold(page, t)).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('Client note: Darker at night')).toBeHidden();
+  // tap to open, tap again to close
+  await fold(page, 'What they asked for').click();
+  await expect(page.getByText('Client note: Darker at night')).toBeVisible();
+  await fold(page, 'What they asked for').click();
+  await expect(page.getByText('Client note: Darker at night')).toBeHidden();
+  // the header stays: number, name, plan, stage, belt
+  await expect(page.getByRole('img', { name: /Order progress/ })).toBeVisible();
+  // the open state is kept on this phone until the stage changes
+  await fold(page, 'Timeline').click();
+  await page.reload();
+  await expect(fold(page, 'Timeline')).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});
+
+test('Rounds stays closed on a delivered order with no rounds (#36), and opens itself when a round waits', async ({ page }) => {
+  await mockAuth(page);
+  let rounds: unknown[] = [];
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ stage: 'delivered', paymentState: 'captured', briefVersion: 1 }, {
+    previewUrl: 'https://p.example.test', appSlug: 'nw-abcdefghij', rounds, roundsLeft: { left: 12, perDay: false, open: true, reason: null }, handover: null }) }) });
+  await open(page);
+  await expect(fold(page, 'Rounds')).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold(page, 'Rounds')).not.toContainText('needs you');
+  rounds = [{ id: 1, number: 1, status: 'queued', sentAt: '2026-12-09T15:00:00Z', dueAt: null, deliveredAt: null, rawWords: null, notes: [] }];
+  await page.reload();
+  await expect(fold(page, 'Rounds')).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold(page, 'Rounds')).toContainText('needs you');
+});
+
+// Plan 3a-3 Task 9: Claude's drafts in the brief box.
+const DRAFT_2 = { ...READY_DRAFT, n: 2, fit: 'trimmed', fitNote: 'sharing lists with friends needs a server, so it moved to “Later, if you want it”.',
+  brief: '### Plant Shelf\n\nA calm shelf of your plants.', buildPlan: 'Screens (3): Today, Shelf, Plant', ownerNote: 'simpler, 3 screens' };
+const sentAt = (body: unknown) => body as Record<string, unknown>;
+
+test('a ready draft fills the brief and the build plan; Send brief carries draftId and buildPlan', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({}, { drafts: [DRAFT_2] }) }),
+    'owner-brief': () => ({ json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true, planSaved: true } }),
+  });
+  await open(page);
+  await expect(page.getByText(/^Draft 2 · written .+ ET · from your note “simpler, 3 screens”$/)).toBeVisible();
+  await expect(page.getByText('Trimmed:')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue(DRAFT_2.brief);
+  await expect(page.getByRole('textbox', { name: /Build plan \(only you/ })).toHaveValue(DRAFT_2.buildPlan);
+  await expect(page.getByRole('button', { name: 'Use draft' })).toHaveCount(0);
+  for (const name of ['Redraft…', 'Copy for Claude', 'Send brief']) {
+    const b = page.locator('.fl-brief').getByRole('button', { name });
+    const box = (await b.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole('textbox', { name: /Build plan \(only you/ }).fill('Screens (2): Today, Plant');
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  await expect(page.getByText('Sent. Emailed ✓ · Texted ✓')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({
+    orderId: ID, expectedVersion: 0, markdown: DRAFT_2.brief, draftId: 7, buildPlan: 'Screens (2): Today, Plant',
+  });
+});
+
+test('text already on the phone stays; Use draft swaps the draft in', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, { drafts: [DRAFT_2] }) }) });
+  await page.addInitScript(([k]) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem(k!, 'My own words'); sessionStorage.setItem('seeded', '1'); } }, [DRAFT_KEY]);
+  await open(page);
+  const box = page.getByRole('textbox', { name: /Brief text/ });
+  await expect(box).toHaveValue('My own words');
+  await page.getByRole('button', { name: 'Use draft' }).click();
+  await expect(box).toHaveValue(DRAFT_2.brief);
+  await expect(page.getByRole('textbox', { name: /Build plan \(only you/ })).toHaveValue(DRAFT_2.buildPlan);
+  await expect(page.getByRole('button', { name: 'Use draft' })).toHaveCount(0);
+});
+
+test('Redraft… sends the note, shows Redrafting… and refreshes the box when the new draft is ready', async ({ page }) => {
+  await mockAuth(page);
+  let drafts: unknown[] = [READY_DRAFT];
+  let loadsSinceAsk = -1;
+  const fns = await mockFunctions(page, {
+    'owner-order': (body) => {
+      if (sentAt(body).action === 'redraft') {
+        loadsSinceAsk = 0;
+        return { json: { draftId: 8 } };
+      }
+      if (loadsSinceAsk >= 0 && ++loadsSinceAsk >= 2) drafts = [{ ...DRAFT_2, id: 8, ownerNote: 'simpler' }, READY_DRAFT];
+      else if (loadsSinceAsk >= 0) drafts = [{ ...READY_DRAFT, id: 8, n: 2, status: 'queued', brief: null, buildPlan: null, ownerNote: 'simpler' }, READY_DRAFT];
+      return { json: orderView({}, { drafts }) };
+    },
+  });
+  await open(page);
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue('A calm shelf.');
+  await page.getByRole('button', { name: 'Redraft…' }).click();
+  await page.getByRole('textbox', { name: /What should change/ }).fill('simpler');
+  await page.getByRole('button', { name: 'Redraft', exact: true }).click();
+  await expect(page.getByText('Redrafting…')).toBeVisible();
+  expect(fns.find((c) => sentAt(c.body)?.action === 'redraft')?.body).toEqual({ orderId: ID, action: 'redraft', note: 'simpler' });
+  // the 10 s look-again brings draft 2, and the unedited draft 1 in the box gives way to it
+  await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue(DRAFT_2.brief, { timeout: 15_000 });
+  await expect(page.getByText('Redrafting…')).toHaveCount(0);
+  await expect(page.getByText(/^Draft 2 · written/)).toBeVisible();
+});
+
+test('a preview order with no sketch asks "Send without the preview?" before sending', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({}, { drafts: [READY_DRAFT], addPreview: true, sketches: [], sketchUrl: null, previewRefund: null }) }),
+    'owner-brief': (body) => (sentAt(body).withoutPreview
+      ? { json: { outcome: 'sent', version: 1, changes: 0, emailed: true, texted: false, planSaved: false } }
+      : { status: 409, json: { error: 'no_preview' } }),
+  });
+  await open(page);
+  await page.getByRole('button', { name: 'Send brief' }).click();
+  const confirm = page.getByRole('group', { name: 'Confirm' });
+  await expect(confirm.getByText('Send without the preview?', { exact: true })).toBeVisible();
+  await confirm.getByRole('button', { name: 'Send anyway' }).click();
+  await expect(page.getByText("Sent. Emailed ✓ · Texted —. The build plan wasn't saved. It's still in the box; send again or try later.")).toBeVisible();
+  const sends = fns.filter((c) => c.path === 'owner-brief').map((c) => sentAt(c.body));
+  expect(sends.map((b) => b.withoutPreview)).toEqual([undefined, true]);
+  expect(sends[1]).toMatchObject({ draftId: 7, buildPlan: 'Plan' });
+});
+
+test('a failed draft says to write it in the Claude app, with Copy for Claude and no Redraft', async ({ page }) => {
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, { drafts: [{ ...READY_DRAFT, status: 'failed', brief: null, buildPlan: null }] }) }) });
+  await open(page);
+  await unfold(page, 'The brief');
+  await expect(page.getByText('Draft failed: write it in the Claude app')).toBeVisible();
+  await expect(page.locator('.fl-brief').getByRole('button', { name: 'Copy for Claude' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redraft…' })).toHaveCount(0);
+});
+
+// Plan 3a-3 Task 10: the Clickable preview panel and Use as example.
+const SHOT_DIR = process.env.TASK10_SHOTS;
+const SKETCH_URL = 'https://sketch.nw-7k2q9xw4fd.pages.dev';
+
+test('Clickable preview: Make preview sends the brief box plan; a ready sketch shows its link and Make again…', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  let sketches: { id: number; status: string; createdAt: string }[] = [];
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ stage: 'brief', briefVersion: 1, dueAt: '2030-12-20T10:00:00Z' }, {
+      buildPlan: 'Screens (3): Today, Shelf, Plant', addPreview: true, sketches, sketchUrl: sketches[0]?.status === 'ok' ? SKETCH_URL : null,
+      previewRefund: null, drafts: [{ ...READY_DRAFT, createdAt: '2026-12-12T01:00:00Z' }],
+      briefs: [{ version: 1, markdown: '# Plan', pdfUrl: 'https://pdf.example.test/1', counted: false, createdAt: '2026-12-13T02:58:00Z', draftId: 7, example: true }],
+    }) }),
+    'owner-build': () => {
+      sketches = [{ id: 4, status: 'ok', createdAt: new Date(Date.now() - 60_000).toISOString() }];
+      return { json: { buildId: 4 } };
+    },
+  });
+  await open(page);
+  await unfold(page, 'Clickable preview');
+  await expect(fold(page, 'Clickable preview')).toContainText('after the brief');
+  const make = page.getByRole('button', { name: 'Make preview' });
+  expect((await make.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await make.click();
+  await expect(page.locator('.fl-sketch').getByText('Sketch 1 ready')).toBeVisible();
+  expect(fns.find((c) => c.path === 'owner-build')?.body).toEqual({ orderId: ID, action: 'sketch', plan: 'Screens (3): Today, Shelf, Plant' });
+  await expect(page.getByRole('link', { name: 'sketch.nw-7k2q9xw4fd.pages.dev' })).toHaveAttribute('href', SKETCH_URL);
+  await expect(page.getByText('It goes out with Send brief. 2 more sketches allowed.')).toBeVisible();
+  const again = page.getByRole('button', { name: 'Make again…' });
+  expect((await again.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Briefs sent: the example switch, on, with the reminder
+  await unfold(page, 'Briefs sent');
+  const sw = page.getByRole('switch', { name: 'Use as example' });
+  await expect(sw).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByText('Claude reads your 3 latest examples on every new draft. Check it has no contact details.')).toBeVisible();
+  await expect(page.getByText('from Draft 2 · the client sees this')).toBeVisible();
+  expect((await sw.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  if (SHOT_DIR) {
+    await fold(page, 'The brief').click();
+    await page.evaluate(() => document.querySelector('[data-section="preview"]')!.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: `${SHOT_DIR}/task-10-preview-360.png` });
+    await page.evaluate(() => document.querySelector('[data-section="sent"]')!.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: `${SHOT_DIR}/task-10-sent-360.png` });
+  }
+  // Make again… asks for a note
+  await again.click();
+  await page.getByRole('textbox', { name: 'What should change?' }).fill('bigger buttons');
+  await page.getByRole('button', { name: 'Make again', exact: true }).click();
+  await expect.poll(() => fns.filter((c) => c.path === 'owner-build').length).toBe(2);
+  expect(fns.filter((c) => c.path === 'owner-build')[1]!.body).toMatchObject({ action: 'sketch', note: 'bigger buttons' });
+});
+
+test('Clickable preview: nothing scrolls sideways at 640×360', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 360 });
+  await mockAuth(page);
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({}, {
+    buildPlan: 'Plan', addPreview: true, sketches: [{ id: 4, status: 'running', createdAt: new Date().toISOString() }], sketchUrl: null, previewRefund: null }) }) });
+  await open(page);
+  await unfold(page, 'Clickable preview');
+  await expect(page.locator('.fl-sketch').getByText('Making sketch 1…')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});

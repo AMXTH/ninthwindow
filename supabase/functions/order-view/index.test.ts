@@ -5,8 +5,8 @@ import { makeHandler as view } from './index.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
   'secondChanceUntil', 'closedBriefOnly', 'briefGist',
-  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl'];
-const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null };
+  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'sketchUrl'];
+const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, sketchUrl: null };
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -276,4 +276,57 @@ Deno.test('order-view: a failing rounds count or list hides those parts only, wi
     assertEquals([res.status, b.roundsLeft, b.roundsMax, b.perDay, b.rounds, b.appUrl], [200, null, null, null, [], 'https://nw-abcdefghij.pages.dev']);
   });
   assertEquals(logs, 'rounds_left_failed\nrounds_list_failed');
+});
+
+Deno.test('order-view (3a-3): sketchUrl only after a send that came after the first ok sketch', async () => {
+  const URL = 'https://sketch.nw-abcdefghij.pages.dev';
+  const get = async (s: ReturnType<typeof setupOrder>) => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl;
+  const send = (s: ReturnType<typeof setupOrder>, id: string, v: number) =>
+    s.db.sendBrief({ orderId: id, expectedVersion: v, markdown: '# One', pdfPath: `${id}/v${v + 1}-x.pdf`, force: false });
+  const ok = (s: ReturnType<typeof setupOrder>, id: string) => s.db.orderEvents.push({ order_id: id, kind: 'sketch_ok', detail: {} });
+
+  // sketch ok, then brief sent -> link
+  let s = setupOrder();
+  let o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  ok(s, o.id);
+  assertEquals(await get(s), null, 'made, but the owner has not sent the brief');
+  await send(s, o.id, 0);
+  assertEquals(await get(s), URL);
+  o.sketch_url = null; // no ok sketch
+  assertEquals(await get(s), null);
+
+  // brief sent, then sketch ok (made at stage brief) -> no link
+  s = setupOrder();
+  o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0 });
+  await send(s, o.id, 0);
+  o.sketch_url = URL;
+  ok(s, o.id);
+  assertEquals(await get(s), null, 'the send did not carry this sketch');
+  await send(s, o.id, 1); // Send brief again (an update) carries it
+  assertEquals(await get(s), URL);
+
+  // sketch ok, sent, remade -> link (known limit: one fixed address)
+  s = setupOrder();
+  o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  ok(s, o.id);
+  await send(s, o.id, 0);
+  ok(s, o.id);
+  assertEquals(await get(s), URL);
+});
+
+Deno.test('order-view (3a-3): no sketchUrl once the order is declined, closed or being cancelled', async () => {
+  const URL = 'https://sketch.nw-abcdefghij.pages.dev';
+  const get = async (s: ReturnType<typeof setupOrder>) => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).sketchUrl;
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { stage: 'submitted', add_preview: true, brief_version: 0, sketch_url: URL });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'sketch_ok', detail: {} });
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: `${o.id}/v1-x.pdf`, force: false });
+  assertEquals(await get(s), URL);
+  o.stage = 'declined'; // declined by the client, or closed by the owner
+  assertEquals(await get(s), null);
+  o.stage = 'brief';
+  for (const p of ['refunding', 'refunded'] as const) {
+    o.payment_state = p as never; // cancel and refund
+    assertEquals(await get(s), null, p);
+  }
 });

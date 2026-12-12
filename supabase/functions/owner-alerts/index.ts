@@ -5,7 +5,8 @@ import { ALERT_STYLE, raiseAlert } from '../_shared/alerts.ts';
 
 /**
  * POST (owner only), one of:
- *   { dismiss: id }  dismisses that alert -> { dismissed: boolean } (false: unknown or already dismissed)
+ *   { dismiss: id }  dismisses that alert -> { dismissed: boolean } (false: unknown or already dismissed). Done on an open
+ *                    preview_refund alert first records the order's $20 as refunded (set_preview_refund 'refunded').
  *   { test: kind }   raises a test alert titled "Test: <kind>" that plays that kind's sound (the owner's setting or the
  *                    default), deduped on test:<now ms>, with no order -> { outcome } as raiseAlert answers
  * 400 bad_request for anything else. Alerts carry the kind only: no names, emails or phones.
@@ -20,7 +21,12 @@ export function makeHandler(deps: Deps) {
     if (!b || (b.dismiss === undefined) === (b.test === undefined)) return bad();
     if (b.dismiss !== undefined) {
       if (typeof b.dismiss !== 'number' || !Number.isSafeInteger(b.dismiss) || b.dismiss < 1) return bad();
-      return json({ dismissed: await deps.db.dismissAlert(b.dismiss) }, 200, origin);
+      // Done on "Refund the $20 in Stripe" (plan 3a-3 §5): the $20 is recorded as refunded first, so a failure leaves the
+      // row open to tap again, and a later Cancel and refund never refunds it twice
+      const id = b.dismiss;
+      const a = (await deps.db.listOpenAlerts()).find((x) => x.id === id);
+      if (a?.kind === 'preview_refund' && a.order_id) await deps.db.setPreviewRefund(a.order_id, 'refunded');
+      return json({ dismissed: await deps.db.dismissAlert(id) }, 200, origin);
     }
     if (typeof b.test !== 'string' || !Object.hasOwn(ALERT_STYLE, b.test)) return bad();
     const kind = b.test as AlertKind;

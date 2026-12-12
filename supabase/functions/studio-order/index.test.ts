@@ -1,6 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { post, seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
 import { makeHandler } from './index.ts';
+import { HOUSE_STYLE } from '../_shared/houseStyle.ts';
 
 const KEY = 'studio-key-abcdefghijklmnopqrstuvwxyz0123456';
 const req = (body: unknown, key = KEY) => {
@@ -35,6 +36,7 @@ Deno.test('studio-order: a running build gives exactly the robot\'s brief and no
     brief: { markdown: '# Latest brief', pdfUrl: null }, buildPlan: 'Make it blue', sendBackNote: 'bigger logo',
     refs: [{ name: 'photo one.jpg', url: `https://signed.test/uploads/orders/${o.id}/photo one.jpg?expiresIn=300` }],
     links: [{ url: 'https://example.com/look', note: 'like this' }],
+    houseStyle: HOUSE_STYLE, fromSketch: false,
   });
   const text = JSON.stringify(body);
   for (const secret of ['ann@example.com', 'Ann', '5551234567', '1001']) assert(!text.includes(secret), secret);
@@ -140,7 +142,7 @@ Deno.test('studio-order: a round gives its accepted notes only: no struck note, 
   assertEquals(body, {
     buildId: 3, kind: 'round', slug: 'nw-abcdefghij', plan: 'two_weeks', firstBuild: false,
     brief: { markdown: '# **Pip** the Plant Pal\n\nWater reminders.', pdfUrl: null }, buildPlan: 'Make it blue', sendBackNote: 'more contrast',
-    refs: [], links: [{ url: 'https://example.com/look', note: 'like this' }],
+    refs: [], links: [{ url: 'https://example.com/look', note: 'like this' }], houseStyle: HOUSE_STYLE,
     roundNumbers: [1, 2],
     notes: [
       { round: 1, text: 'Make the button blue', kind: 'change', applied: false },
@@ -286,4 +288,66 @@ Deno.test('studio-order: a round already built (a Send back) marks its notes app
     { round: 1, text: 'Blue', kind: 'change', applied: true },
     { round: 2, text: 'Green', kind: 'change', applied: false },
   ]);
+});
+
+// ---- Plan 3a-3 Task 7: sketches and the house style ----
+
+const previewSeed = (s: ReturnType<typeof setup>) => seed(s).then((o) => Object.assign(o, { stage: 'submitted', add_preview: true }));
+const SKETCH = 'https://sketch.nw-abcdefghij.pages.dev';
+
+Deno.test('studio-order: a sketch is answered like a build: kind sketch, the house style, firstBuild until a sketch was ok', async () => {
+  const s = setup();
+  const o = await previewSeed(s);
+  await s.db.startBuild(o.id, 'sketch', 'owner', 'brighter');
+  const [status, body] = await ask(s, { buildId: 1 });
+  assertEquals(status, 200);
+  assertEquals([body.kind, body.slug, body.firstBuild, body.buildPlan, body.sendBackNote, body.houseStyle],
+    ['sketch', 'nw-abcdefghij', true, 'Make it blue', 'brighter', HOUSE_STYLE]);
+  assertEquals('fromSketch' in body, false);
+  for (const secret of ['ann@example.com', 'Ann', '5551234567', '1001']) assert(!JSON.stringify(body).includes(secret), secret);
+  await s.db.finishBuild(1, FAIL);
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  assertEquals((await ask(s, { buildId: 2 }))[1].firstBuild, true, 'a failed sketch left nothing to change');
+  await s.db.finishBuild(2, OK(SKETCH));
+  await s.db.startBuild(o.id, 'sketch', 'owner', 'again');
+  assertEquals((await ask(s, { buildId: 3 }))[1].firstBuild, false, 'a Make again changes the ok sketch');
+});
+
+Deno.test('studio-order: the first build after an ok sketch is a first build from the sketch (fromSketch); a later one is not', async () => {
+  const s = setup();
+  const o = await previewSeed(s);
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, OK(SKETCH));
+  o.stage = 'approved';
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  const [, first] = await ask(s, { buildId: 2 });
+  assertEquals([first.kind, first.firstBuild, first.fromSketch, first.houseStyle], ['build', true, true, HOUSE_STYLE]);
+  await s.db.finishBuild(2, OK());
+  await s.db.startBuild(o.id, 'build', 'owner', 'Send back');
+  const [, again] = await ask(s, { buildId: 3 });
+  assertEquals([again.firstBuild, again.fromSketch], [false, false]);
+});
+
+Deno.test('studio-order: a first build after only failed sketches starts from the template (fromSketch false)', async () => {
+  const s = setup();
+  const o = await previewSeed(s);
+  await s.db.startBuild(o.id, 'sketch', 'owner', null);
+  await s.db.finishBuild(1, FAIL);
+  o.stage = 'approved';
+  await s.db.startBuild(o.id, 'build', 'owner', null);
+  const [, body] = await ask(s, { buildId: 2 });
+  assertEquals([body.firstBuild, body.fromSketch], [true, false]);
+});
+
+Deno.test('studio-order: a round carries the house style; deliver and handover do not', async () => {
+  const s = setup();
+  const o = await delivered(s);
+  addNote(s.db, addRound(s.db, o.id, 1), 'Make the button blue');
+  await s.db.startBuild(o.id, 'round', 'owner', null);
+  const [, round] = await ask(s, { buildId: 3 });
+  assertEquals([round.kind, round.houseStyle, 'fromSketch' in round], ['round', HOUSE_STYLE, false]);
+  await s.db.finishBuild(3, OK());
+  await s.db.startBuild(o.id, 'deliver', 'owner', null);
+  const [, deliver] = await ask(s, { buildId: 4 });
+  assertEquals([deliver.kind, 'houseStyle' in deliver], ['deliver', false]);
 });

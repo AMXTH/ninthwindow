@@ -37,6 +37,11 @@ async function open(page: Page, hash: string, heading: string | RegExp) {
   await expect(page.getByRole('heading', { name: heading })).toBeVisible();
 }
 const keyNames = (page: Page) => page.getByRole('button').allTextContents();
+/** Opens a fold-out section by its title, if it is closed (plan 3a-3 §7). */
+async function unfold(page: Page, title: string) {
+  const row = page.getByRole('button', { name: new RegExp(`^${title}\\b`) });
+  if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
+}
 
 test('a delivered order: rounds, the flagged line, Strike with a reason, Build, Close job, Disconnect; no Delete for a live order', async ({ page }) => {
   await mockAuth(page);
@@ -128,6 +133,7 @@ test('testing: Deliver beside Send back and Cancel and refund; the refund needs 
       : { json: view({ stage: 'testing', hasFeeIntent: false }, { rounds: [], handover: null, keysActive: 0 }) }),
   });
   await open(page, `#order-${ID}`, '#12 · Maria');
+  await unfold(page, 'Money');
   const keys = await keyNames(page);
   expect(keys).toEqual(expect.arrayContaining(['Deliver', 'Send back', 'Cancel and refund']));
   expect(keys).not.toContain('Delete test order');
@@ -150,6 +156,7 @@ test('a test order has Delete test order, behind the typed number', async ({ pag
       : (b as { list?: boolean }).list ? { json: { orders: [] } } : { json: view({}, { test: true }) }),
   });
   await open(page, `#order-${ID}`, '#12 · Maria');
+  await unfold(page, 'Money');
   await page.getByRole('button', { name: 'Delete test order' }).click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.getByRole('button', { name: 'Delete test order' })).toBeDisabled();

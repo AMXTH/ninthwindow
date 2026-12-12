@@ -8,6 +8,7 @@ import { sendText, textBody } from '../_shared/sms.ts';
 import { raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { dayLine, deadline, orderLink } from '../_shared/orders.ts';
+import { MAX_BUILD_PLAN_CHARS } from '../_shared/briefDraft.ts';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** An 8 MB PDF as base64, plus room for the rest of the JSON. */
@@ -58,7 +59,24 @@ async function secondChance(deps: Deps, o: OrderRow, first: boolean, now: Date):
 }
 
 /**
- * POST { orderId, expectedVersion, markdown? | pdfBase64?, force? } -> { outcome, version, changes, emailed, texted }.
+ * The brief went out without the Clickable preview the client paid for: the $20 is owed (set_preview_refund) and the
+ * owner gets "Refund the $20 in Stripe: #<n>" (Done records it as refunded, in owner-alerts). Never throws.
+ */
+async function previewOwed(deps: Deps, o: OrderRow): Promise<void> {
+  try {
+    if (!(await deps.db.setPreviewRefund(o.id, 'owed'))) return;
+    await raiseAlert(deps, {
+      orderId: o.id, kind: 'preview_refund', dedupeKey: `preview_refund:${o.id}`, order: { number: o.number, plan: o.plan },
+      title: `Refund the $20 in Stripe: #${o.number}`,
+    });
+  } catch {
+    console.error('owner_brief_preview_refund_failed');
+  }
+}
+
+/**
+ * POST { orderId, expectedVersion, markdown? | pdfBase64?, force?, draftId?, buildPlan?, withoutPreview? }
+ *   -> { outcome, version, changes, emailed, texted, planSaved? }.
  * The owner sends the first brief or an update. Exactly one of markdown (pasted, made into a PDF here) or pdfBase64
  * (an uploaded PDF, stored and attached as it is). Each attempt's PDF gets its own object,
  * briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; send_brief then counts the version once (Review Focus 2) and an
@@ -71,6 +89,11 @@ async function secondChance(deps: Deps, o: OrderRow, first: boolean, now: Date):
  * Then the client gets brief_ready or brief_updated with the PDF attached, a text when they opted in, and the
  * order's new-order and brief-due alerts are dismissed. On an expired hold the email offers the second chance (above). A failed email or text never fails the call: emailed or
  * texted is false. Never charges or touches the hold. Logs reason codes only.
+ * Plan 3a-3: draftId is the draft the brief came from (send_brief records it only for a draft of this order). buildPlan
+ * (at most 20,000 characters; blank clears it) is saved with set_build_plan once the send succeeded (R4); planSaved says
+ * whether it was. A Clickable preview order with no ok sketch, not yet sent without one, is 409 no_preview unless
+ * withoutPreview is true; then it sends, the $20 is owed and "Refund the $20 in Stripe: #<n>" rings. An ok sketch puts
+ * "Tap through your preview" in the email. Sending also dismisses the order's draft_ready and draft_failed alerts.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('owner-brief', async (req, origin) => {
@@ -80,9 +103,12 @@ export function makeHandler(deps: Deps) {
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req, MAX_REQUEST);
     if (!b || typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
-    const { orderId, expectedVersion, markdown, pdfBase64, force } = b;
+    const { orderId, expectedVersion, markdown, pdfBase64, force, draftId, buildPlan, withoutPreview } = b;
     if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) return bad();
     if (force !== undefined && typeof force !== 'boolean') return bad();
+    if (draftId !== undefined && (typeof draftId !== 'number' || !Number.isSafeInteger(draftId) || draftId < 1)) return bad();
+    if (buildPlan !== undefined && (typeof buildPlan !== 'string' || buildPlan.length > MAX_BUILD_PLAN_CHARS)) return bad();
+    if (withoutPreview !== undefined && typeof withoutPreview !== 'boolean') return bad();
     if ((markdown === undefined) === (pdfBase64 === undefined)) return bad();
     let md: string | null = null;
     let uploaded: Uint8Array | null = null;
@@ -100,6 +126,9 @@ export function makeHandler(deps: Deps) {
     if ((o.brief_version ?? 0) !== expectedVersion) return json({ error: 'stale', version: o.brief_version ?? 0 }, 409, origin);
     if (!['submitted', 'brief'].includes(o.stage)) return json({ error: 'wrong_stage' }, 409, origin);
     if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return json({ error: 'not_paid' }, 409, origin);
+    // The Clickable preview (plan 3a-3 §5): bought, no ok sketch, and the owner has not chosen yet -> "Send without the preview?"
+    const noSketch = o.add_preview === true && !o.sketch_url && !o.preview_refund;
+    if (noSketch && withoutPreview !== true) return json({ error: 'no_preview' }, 409, origin);
 
     const now = deps.now();
     const pdf = uploaded ?? await briefPdf(md!, {
@@ -109,7 +138,9 @@ export function makeHandler(deps: Deps) {
     const pdfPath = `${o.id}/v${expectedVersion + 1}-${crypto.randomUUID()}.pdf`;
     await deps.db.uploadBriefPdf(pdfPath, pdf);
 
-    const r = await deps.db.sendBrief({ orderId: o.id, expectedVersion, markdown: md, pdfPath, force: force === true });
+    const r = await deps.db.sendBrief({
+      orderId: o.id, expectedVersion, markdown: md, pdfPath, force: force === true, draftId: (draftId as number | undefined) ?? null,
+    });
     if (r.outcome !== 'sent' && r.outcome !== 'updated') {
       await deps.db.deleteBriefObject(pdfPath).catch(() => console.error('owner_brief_cleanup_failed'));
     }
@@ -117,6 +148,13 @@ export function makeHandler(deps: Deps) {
     if (r.outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
     if (r.outcome !== 'sent' && r.outcome !== 'updated') return json({ error: r.outcome }, 409, origin);
     const changes = r.changes ?? 0;
+    // R4: the build plan box is saved with the send, so the Build panel starts filled. A failure never fails the send.
+    let planSaved: boolean | undefined;
+    if (typeof buildPlan === 'string') {
+      planSaved = await deps.db.setBuildPlan(o.id, buildPlan.trim() === '' ? null : buildPlan).catch(() => false);
+      if (!planSaved) console.error('owner_brief_plan_failed');
+    }
+    if (noSketch) await previewOwed(deps, o);
 
     const url = await link(deps, o);
     if (!url) console.error('owner_brief_no_link');
@@ -131,6 +169,7 @@ export function makeHandler(deps: Deps) {
         await sendEmail(o.client_email, r.outcome === 'sent' ? 'brief_ready' : 'brief_updated', {
           link: url ?? '', number: String(o.number), date: holdActive ? deadline(o.hold_expires_at) : '', left: String(Math.max(0, 3 - changes)),
           final: changes >= 3 ? '1' : '', hold_expired: until ? '1' : '', until: deadline(until),
+          sketch: o.add_preview && o.sketch_url?.startsWith('https://') ? o.sketch_url : '',
         }, {
           apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '',
           attachments: [{ filename: `NinthWindow-brief-${o.number}.pdf`, content: pdf }],
@@ -146,7 +185,7 @@ export function makeHandler(deps: Deps) {
       : false;
     await deps.db.dismissAlerts(o.id, RESOLVED_BY.brief_sent).catch(() => console.error('owner_brief_dismiss_failed'));
 
-    return json({ outcome: r.outcome, version: r.version, changes, emailed, texted }, 200, origin);
+    return json({ outcome: r.outcome, version: r.version, changes, emailed, texted, ...(planSaved === undefined ? {} : { planSaved }) }, 200, origin);
   });
 }
 

@@ -23,6 +23,9 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   promise_missed: { sound: 'siren', priority: 2 },
   cleanup_failed: { sound: 'falling', priority: 1 },
   client_happy: { sound: 'magic', priority: 0 },
+  draft_ready: { sound: 'pianobar', priority: 0 },
+  draft_failed: { sound: 'falling', priority: 0 },
+  preview_refund: { sound: 'mechanical', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -41,7 +44,7 @@ export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved',
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
 export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started' | 'handover_sent', AlertKind[]> = {
-  brief_sent: ['new_order', 'brief_due'],
+  brief_sent: ['new_order', 'brief_due', 'draft_ready', 'draft_failed'],
   approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
@@ -69,6 +72,9 @@ const LABEL: Record<AlertKind, string> = {
   promise_missed: 'Promise missed',
   cleanup_failed: 'Clean-up failed',
   client_happy: 'Client is happy',
+  draft_ready: 'Draft brief ready',
+  draft_failed: 'Draft failed: write it in the Claude app',
+  preview_refund: 'Refund the $20 in Stripe',
   test: 'Test alert',
 };
 

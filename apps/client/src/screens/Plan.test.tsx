@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { Plan } from './Plan.tsx';
+import { api, ApiError, type Prices } from '../api.ts';
+import { useFlow } from '../state.ts';
+
+vi.mock('../sync.ts', () => ({
+  syncDraft: vi.fn(async () => ({ ok: true })),
+  isOffline: () => false,
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PRICES: Prices = {
+  tier: 'founding', feeCents: 1500, previewCents: 2000,
+  plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
+    thirty_days: { totalCents: 14900, holdCents: 13400 } },
+};
+const TODAY_TICKED = 'Today: $15 brief fee (credited) + $20 preview = $35';
+const SUB = "Tap through your main screens before you approve your brief. Not credited to the plan; kept once it's sent.";
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  useFlow.getState().reset();
+  useFlow.setState({ resumeToken: 'tok', plan: 'two_weeks', firstName: 'Ann', email: 'ann@example.com' });
+  // rejects, so the page never navigates to the payment page; the tests read what checkout was sent
+  vi.spyOn(api, 'checkout').mockRejectedValue(new ApiError(500, 'stub'));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+async function show(prices: Prices) {
+  vi.spyOn(api, 'prices').mockResolvedValue(prices);
+  await act(async () => { root.render(<Plan />); });
+}
+const box = () => host.querySelector<HTMLInputElement>('input[type=checkbox]');
+const today = () => host.querySelector('.nw-plan__breakdown')?.textContent ?? '';
+const pay = async () => {
+  const b = [...host.querySelectorAll('button')].find((x) => /Continue to secure payment/.test(x.textContent ?? ''))!;
+  await act(async () => { b.click(); });
+};
+
+describe('Plan: Clickable preview tick box', () => {
+  it('is a real checkbox with the exact label and subtext, unticked to start', async () => {
+    await show(PRICES);
+    const c = box()!;
+    expect(c).toBeTruthy();
+    expect(c.checked).toBe(false);
+    const label = host.querySelector(`label[for="${c.id}"]`)!;
+    expect(label.textContent).toContain('Clickable preview +$20');
+    expect(label.textContent).toContain(SUB);
+    expect(today()).toBe('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief in up to 72 hours');
+  });
+
+  it('ticked: the Today line adds the preview, and checkout gets preview: true and the quote\'s previewCents', async () => {
+    await show(PRICES);
+    await act(async () => { box()!.click(); });
+    expect(box()!.checked).toBe(true);
+    expect(host.querySelector('.nw-plan__today')!.textContent).toBe(TODAY_TICKED);
+    await pay();
+    expect(api.checkout).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(api.checkout).mock.calls[0]![0];
+    expect(sent.preview).toBe(true);
+    expect(sent.quote).toEqual({ tier: 'founding', feeCents: 1500, totalCents: 9900, previewCents: 2000 });
+  });
+
+  it('untouched: preview is false and the quote has no previewCents', async () => {
+    await show(PRICES);
+    await pay();
+    const sent = vi.mocked(api.checkout).mock.calls[0]![0];
+    expect(sent.preview).toBe(false);
+    expect(sent.quote).not.toHaveProperty('previewCents');
+  });
+
+  it('is remembered in the flow state', async () => {
+    await show(PRICES);
+    await act(async () => { box()!.click(); });
+    expect(useFlow.getState().preview).toBe(true);
+  });
+
+  it.each([0, undefined])('is not shown when previewCents is %s, even if it was ticked before', async (previewCents) => {
+    useFlow.setState({ preview: true });
+    await show({ ...PRICES, previewCents });
+    expect(host.querySelector('.nw-plan__device')).toBeTruthy();
+    expect(host.textContent).not.toContain('Clickable preview');
+    await pay();
+    const sent = vi.mocked(api.checkout).mock.calls[0]![0];
+    expect(sent.preview).toBe(false);
+    expect(sent.quote).not.toHaveProperty('previewCents');
+    expect(today()).toBe('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief in up to 72 hours');
+  });
+});

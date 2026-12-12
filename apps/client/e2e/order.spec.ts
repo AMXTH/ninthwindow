@@ -535,3 +535,20 @@ test('1 photo reads as "1 photo"; an old order view without the new fields still
   await expect(section(page, 'What you asked for')).toContainText('1 photo');
   await expect(section(page, 'What you asked for')).not.toContainText('1 photos');
 });
+
+test('preview link: with a sketchUrl the order page offers "Tap through your preview" (https, new tab, noopener)', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, sketchUrl: 'https://sketch.example.test/nw-abc/' }));
+  const link = page.getByRole('link', { name: /Tap through your preview/ });
+  await expect(link).toHaveAttribute('href', 'https://sketch.example.test/nw-abc/');
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test('preview link: no sketchUrl, null, or a link that is not https shows nothing', async ({ page }) => {
+  for (const sketchUrl of [undefined, null, 'http://sketch.example.test/', 'javascript:alert(1)']) {
+    await openOrder(page, () => ({ ...VIEW, sketchUrl }));
+    await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
+    await expect(page.getByText('Tap through your preview')).toHaveCount(0);
+  }
+});

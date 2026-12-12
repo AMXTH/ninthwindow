@@ -52,6 +52,20 @@ describe('Order: looks again while a build runs', () => {
     expect(orderCalls()).toBe(4); // no build running: no more polling
   });
 
+  it('reloads while a sketch is running even with no build', async () => {
+    let st = 'running';
+    fetchMock.mockImplementation(async () => orderView({}, { build: null, sketches: [{ id: 4, status: st, createdAt: null }] }));
+    act(() => root.render(<Order id="o1" />));
+    await tick(0);
+    await tick(15_000);
+    expect(orderCalls()).toBe(2);
+    st = 'ok';
+    await tick(15_000);
+    expect(orderCalls()).toBe(3);
+    await tick(60_000);
+    expect(orderCalls()).toBe(3);
+  });
+
   it('does not poll with no build, and stops on unmount', async () => {
     fetchMock.mockImplementation(async () => orderView({}, { build: null }));
     act(() => root.render(<Order id="o1" />));
@@ -65,5 +79,35 @@ describe('Order: looks again while a build runs', () => {
     await tick(60_000);
     expect(orderCalls()).toBe(n);
     root = createRoot(host); // for afterEach
+  });
+});
+
+describe('Order: looks again while a draft is written', () => {
+  it('reloads every 10 s while the newest draft is queued or running, and stops when it is ready', async () => {
+    let status = 'running';
+    fetchMock.mockImplementation(async () => orderView({ stage: 'submitted', briefVersion: 0 }, {
+      drafts: [{ id: 1, n: 1, status, fit: null, fitNote: null, title: null, brief: status === 'ready' ? 'B' : null, buildPlan: null, ownerNote: null, createdAt: '2026-12-12T02:00:00Z' }] as OwnerOrder['drafts'],
+    }));
+    act(() => root.render(<Order id="o1" />));
+    await tick(0);
+    expect(host.textContent).toContain('Drafting');
+    await tick(10_000);
+    expect(orderCalls()).toBe(2);
+    status = 'ready';
+    await tick(10_000);
+    expect(orderCalls()).toBe(3);
+    await tick(60_000);
+    expect(orderCalls()).toBe(3);
+  });
+
+  it('uses one timer at 10 s when a build and a draft run together', async () => {
+    fetchMock.mockImplementation(async () => orderView({ stage: 'brief', briefVersion: 0 }, {
+      build: null, sketches: [{ id: 4, status: 'running', createdAt: null }],
+      drafts: [{ id: 1, n: 1, status: 'queued', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: null, createdAt: '2026-12-12T02:00:00Z' }],
+    }));
+    act(() => root.render(<Order id="o1" />));
+    await tick(0);
+    for (let i = 0; i < 3; i++) await tick(10_000);
+    expect(orderCalls()).toBe(4);
   });
 });

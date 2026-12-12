@@ -37,3 +37,21 @@ Deno.test('timelineText: the build robot in plain words', () => {
   assertEquals(timelineText('build_failed', { summary: 'failed in job: verify' }), 'Build failed');
   assertEquals(timelineText('build_stopped', {}), 'Build stopped');
 });
+
+Deno.test('timelineText (3a-3): drafts, examples, the preview refund and sketches in plain words', () => {
+  assertEquals(timelineText('draft_queued', { n: 1, redraft: false }), 'Claude is drafting the brief');
+  assertEquals(timelineText('draft_queued', { n: 2, redraft: true }), 'Redraft asked');
+  assertEquals(timelineText('draft_started', {}), 'Claude started the draft');
+  assertEquals(timelineText('draft_ready', {}), 'Draft brief ready');
+  assertEquals(timelineText('draft_failed', { error: 'claude_timeout' }), 'Draft failed');
+  assertEquals(timelineText('draft_retry', {}), 'Draft tried again');
+  assertEquals(timelineText('brief_example', { on: true }), 'Brief marked as an example');
+  assertEquals(timelineText('brief_example', { on: false }), 'Brief no longer an example');
+  assertEquals(timelineText('preview_refund', { state: 'owed' }), 'Sent without the preview: $20 refund owed');
+  assertEquals(timelineText('preview_refund', { state: 'refunded' }), 'Preview $20 refunded');
+  assertEquals(timelineText('sketch_ok', { preview_url: 'https://x.test' }), 'Preview ready');
+  assertEquals(timelineText('sketch_failed', { summary: 'boom' }), 'Preview failed');
+  assertEquals(timelineText('build_started', { kind: 'sketch', by: 'owner' }), 'Preview started by you');
+  assertEquals(timelineText('build_stopped', { kind: 'sketch' }), 'Preview stopped');
+  assertEquals(timelineText('build_dropped', {}), 'Build dropped: the order moved on');
+});

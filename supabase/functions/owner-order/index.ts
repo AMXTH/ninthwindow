@@ -8,12 +8,16 @@ import { dispatchCleanup } from '../_shared/studio.ts';
 import { alertForOrder } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
-import { orderLink, usd } from '../_shared/orders.ts';
+import { orderLink, readPrices, usd } from '../_shared/orders.ts';
+import { kickInBackground } from '../_shared/briefDraft.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
 const MAX_LIST = 200;
 const HOUR = 3_600_000;
+/** The drafts shown with an order (at most 5 are ever made) and a Redraft note's limit (brief_drafts.owner_note). */
+const MAX_DRAFTS = 5;
+const MAX_NOTE = 500;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -121,6 +125,8 @@ async function refundUpTo(stripe: Stripe, intent: string, target: number | undef
  */
 async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: string | null): Promise<Response> {
   if (!o.hold_intent || (feeToo && !o.fee_intent)) return json({ error: 'no_intent' }, 409, origin);
+  // read before the claim: a failure here leaves the order as it was
+  const p = feeToo ? await previewPart(deps, o) : { now: 0, before: 0 };
   const claim = await deps.db.claimCancelRefund(o.id);
   if (claim.outcome !== 'claimed') return json({ error: claim.outcome }, 409, origin);
   const hold = claim.holdIntent ?? o.hold_intent;
@@ -128,7 +134,9 @@ async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: st
   // the hold was captured in full: total - fee (the stored hold), or whatever is left of it when the amounts are missing
   const holdCents = o.total_cents != null && o.fee_cents != null ? o.total_cents - o.fee_cents : o.hold_cents ?? undefined;
   const feeCents = o.fee_cents ?? undefined;
-  const refunds: [string, number | undefined][] = [[hold, holdCents], ...(feeToo && fee ? [[fee, feeCents] as [string, number | undefined]] : [])];
+  // the fee intent also took the $20 preview: its target covers what is refunded now and what was refunded by hand (Done)
+  const feeTarget = feeCents === undefined ? undefined : feeCents + p.now + p.before;
+  const refunds: [string, number | undefined][] = [[hold, holdCents], ...(feeToo && fee ? [[fee, feeTarget] as [string, number | undefined]] : [])];
   const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
   const needed = async (status: number, error: string) => {
     await alertForOrder(deps, o.id, 'refund_needed');
@@ -158,11 +166,68 @@ async function cancelRefund(deps: Deps, o: OrderRow, feeToo: boolean, origin: st
     console.warn('refund_complete_refused', now?.stage ?? 'gone');
     return needed(409, 'wrong_stage');
   }
-  const refundedCents = refunds.reduce((n, [, c]) => n + (c ?? 0), 0);
+  const refundedCents = refunds.reduce((n, [, c]) => n + (c ?? 0), 0) - p.before;
   await emailRefunded(deps, o, refundedCents, feeToo);
   await deps.db.dismissAlertByKey(`refund_needed:${o.id}`).catch(() => console.warn('alert_dismiss_failed', 'refund_needed'));
+  if (p.now > 0 && o.preview_refund === 'owed') {
+    // the owed $20 went back with the fee: recorded, and its "Refund the $20 in Stripe" row closed
+    try {
+      await deps.db.setPreviewRefund(o.id, 'refunded');
+      await deps.db.dismissAlertByKey(`preview_refund:${o.id}`);
+    } catch {
+      console.warn('preview_refund_record_failed', 'db_error');
+    }
+  }
   const cleanup = await cleanUp(deps, o.app_slug ?? null);
   return json({ stage: 'declined', paymentState: 'refunded', refundedCents, feeToo, cleanup }, 200, origin);
+}
+
+/** The Clickable preview price this order paid with its fee, in cents: order_created's preview_cents, else (an event that
+ * lacks it) the current settings price for the order's tier, else 0. */
+async function previewPaid(deps: Deps, o: OrderRow): Promise<number> {
+  const created = (await deps.db.listOrderEvents(o.id)).find((e) => e.kind === 'order_created');
+  const c = created?.detail?.preview_cents;
+  if (typeof c === 'number' && Number.isSafeInteger(c) && c >= 0) return c;
+  const pricing = await deps.db.getPricing();
+  const prices = readPrices(pricing.prices, pricing.foundingLimit);
+  return prices && (o.tier === 'founding' || o.tier === 'standard') ? prices[o.tier].preview : 0;
+}
+
+/**
+ * The preview's share of a fee-too refund (plan 3a-3 §5): `now`, refunded by this Cancel and refund (no sketch was sent
+ * and it is not refunded yet); `before`, refunded already by hand (the owner's Done). A sketch counts as sent once a
+ * brief went out while it was there and no refund was owed (set_preview_refund's rule): then the $20 is kept.
+ */
+async function previewPart(deps: Deps, o: OrderRow): Promise<{ now: number; before: number }> {
+  if (!o.add_preview) return { now: 0, before: 0 };
+  if (o.preview_refund === 'refunded') return { now: 0, before: await previewPaid(deps, o) };
+  const sent = !!o.sketch_url && (o.brief_version ?? 0) > 0 && o.preview_refund !== 'owed';
+  return sent ? { now: 0, before: 0 } : { now: await previewPaid(deps, o), before: 0 };
+}
+
+/**
+ * Redraft (plan 3a-3 §1): the note, trimmed, must be 1 to 500 characters (400 note, so it never reaches the column's
+ * check). queue_brief_draft, then brief-draft is kicked without waiting. 200 { draftId }; 409 busy, limit, wrong_stage;
+ * 404 not_found.
+ */
+async function redraft(deps: Deps, orderId: string, raw: unknown, origin: string | null): Promise<Response> {
+  const note = typeof raw === 'string' ? raw.trim() : '';
+  const len = [...note].length;
+  if (len < 1 || len > MAX_NOTE) return json({ error: 'note' }, 400, origin);
+  const q = await deps.db.queueBriefDraft(orderId, note);
+  if (q.outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
+  if (q.outcome !== 'queued' || q.draftId === null) return json({ error: q.outcome }, 409, origin);
+  await kickInBackground(deps, q.draftId);
+  return json({ draftId: q.draftId }, 200, origin);
+}
+
+/** Use as example (plan 3a-3 §4) on one brief version: 200 { briefVersion, example }; 404 not_found; 409 pdf_only. */
+async function example(deps: Deps, orderId: string, version: number, on: boolean, origin: string | null): Promise<Response> {
+  const row = (await deps.db.listBriefs(orderId)).find((r) => r.version === version);
+  if (!row) return json({ error: 'not_found' }, 404, origin);
+  if (row.markdown === null) return json({ error: 'pdf_only' }, 409, origin);
+  if (!(await deps.db.setBriefExample(row.id, on))) return json({ error: 'not_found' }, 404, origin);
+  return json({ briefVersion: version, example: on }, 200, origin);
 }
 
 /**
@@ -198,12 +263,17 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              timeline in plain words (unknown event kinds are hidden).
  *                              The client's email and phone appear under `contact` only when reveal is true, which also
  *                              writes a contact_revealed event; otherwise the key is absent.
- *                              Also the latest build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
+ *                              Also the latest non-sketch build (or null), buildPlan, previewUrl (the last good preview), appSlug, buildDueAt, approvedAt and autoBuildHours.
  *                              order.hasFeeIntent: the brief fee has its own payment (cancel_refund's feeToo needs it).
  *                              In the list, a delivered order with an open round carries round { number, status }, and closing: true once the job is closed.
  *                              The order path (Plan 3a-2): rounds, oldest first, each with its notes (flag reason, the
  *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
+ *                              Plan 3a-3: drafts (the latest 5, newest first: id, n, status, fit, fitNote, title, brief,
+ *                              buildPlan, ownerNote, createdAt), addPreview, sketchUrl (the latest ok sketch), sketches
+ *                              (newest first: id, status, createdAt), previewRefund (null, owed, refunded), and on each
+ *                              brief draftId and example. With feeToo, cancel_refund also refunds the $20 preview when no
+ *                              sketch was sent and it was not refunded by hand (see previewPart).
  *                              handover (null until Handover ready): readyAt, autoSendAt (ready + handover_auto_hours,
  *                              null once sent), sentAt, zipPath and finalUrl (the checked handover build's address), versions (the zip's contents, oldest first:
  *                              { tag, kind: first|round, round: number|null, deliveredAt }).
@@ -212,6 +282,10 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              brief fee too. 200 { stage, paymentState, refundedCents, feeToo, cleanup }; 409 busy,
  *                              wrong_stage, not_paid, no_intent; 502 refund_failed (Stripe, or the database after Stripe
  *                              refunded: the order stays refunding and refund_needed rings; tap again to retry). See cancelRefund.
+ *   { orderId, action: 'redraft', note }   Redraft (plan 3a-3): 200 { draftId } (brief-draft kicked); 400 note (blank or
+ *                              over 500 characters once trimmed); 409 busy, limit, wrong_stage. See redraft.
+ *   { orderId, action: 'example', briefVersion, on }   Use as example on a sent brief: 200 { briefVersion, example };
+ *                              404 not_found; 409 pdf_only.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
  *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
@@ -249,6 +323,15 @@ export function makeHandler(deps: Deps) {
     }
 
     if (typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
+    if (b.action === 'redraft') {
+      if (b.reveal !== undefined || typeof b.note !== 'string') return bad();
+      return redraft(deps, b.orderId, b.note, origin);
+    }
+    if (b.action === 'example') {
+      const v = b.briefVersion;
+      if (b.reveal !== undefined || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || typeof b.on !== 'boolean') return bad();
+      return example(deps, b.orderId, v, b.on, origin);
+    }
     if (b.action !== undefined) {
       if (b.reveal !== undefined || (b.action !== 'cancel_refund' && b.action !== 'delete_test')) return bad();
       if (b.action === 'cancel_refund' && typeof b.feeToo !== 'boolean') return bad();
@@ -262,17 +345,19 @@ export function makeHandler(deps: Deps) {
     if (!o) return json({ error: 'not_found' }, 404, origin);
     if (b.reveal === true) await deps.db.addOrderEvent(o.id, 'contact_revealed', {});
 
-    const [photos, briefRows, events, build, autoBuildHours, roundRows, roundsLeft, keysActive, builds] = await Promise.all([
+    const [photos, briefRows, events, autoBuildHours, roundRows, roundsLeft, keysActive, builds, draftRows] = await Promise.all([
       Promise.all(photoPaths(o).map((p) => deps.db.createUploadUrl(p).then((url) => ({ url }), () => null))),
       deps.db.listBriefs(o.id),
       deps.db.listOrderEvents(o.id),
-      deps.db.latestBuild(o.id),
       deps.db.getAutoBuildHours(),
       deps.db.listRounds(o.id),
       deps.db.roundsLeft(o.id),
       deps.db.activeNotesKeys(o.id),
-      o.handover_ready_at ? deps.db.listBuilds(o.id) : Promise.resolve([]),
+      deps.db.listBuilds(o.id),
+      deps.db.latestBriefDrafts(o.id, MAX_DRAFTS),
     ]);
+    // the latest build that is not a sketch (sketches have their own list below); listBuilds is oldest first
+    const build = builds.filter((x) => x.kind !== 'sketch').at(-1) ?? null;
     const rounds = await Promise.all(roundRows.map(async (r) => ({
       id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
       notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({
@@ -310,7 +395,7 @@ export function makeHandler(deps: Deps) {
       : null;
     const briefs = await Promise.all(briefRows.map(async (r) => ({
       version: r.version, markdown: r.markdown, pdfUrl: await deps.db.createBriefUrl(r.pdf_path).catch(() => null),
-      counted: r.counted, createdAt: r.created_at,
+      counted: r.counted, createdAt: r.created_at, draftId: r.draft_id ?? null, example: r.example === true,
     })));
     const timeline = events.flatMap((e) => {
       const text = timelineText(e.kind, e.detail);
@@ -350,6 +435,16 @@ export function makeHandler(deps: Deps) {
       keysActive,
       test: o.test === true,
       handover,
+      // plan 3a-3: the order's drafts (newest first), the Clickable preview and its $20
+      drafts: draftRows.map((d) => ({
+        id: d.id, n: d.n, status: d.status, fit: d.fit, fitNote: d.fit_note, title: d.title, brief: d.brief_md, buildPlan: d.build_plan,
+        ownerNote: d.owner_note, createdAt: d.created_at,
+      })),
+      addPreview: o.add_preview === true,
+      sketchUrl: o.sketch_url ?? null,
+      sketches: builds.filter((x) => x.kind === 'sketch').sort((x, y) => y.id - x.id)
+        .map((x) => ({ id: x.id, status: x.status, createdAt: x.started_at })),
+      previewRefund: o.preview_refund ?? null,
     };
     if (b.reveal === true) body.contact = { email: o.client_email, phone: o.phone ?? null };
     return json(body, 200, origin);

@@ -44,7 +44,9 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
   // the first delivery is running (it takes a minute or two): the keys that would start it again wait
   const delivering = b?.kind === 'deliver' && (b.status === 'starting' || b.status === 'running');
   const hasPlan = (order.buildPlan ?? '').trim() !== '';
-  const planBox = o.stage !== 'building';
+  // before approval the brief box is the only build-plan editor
+  const planInBrief = o.stage === 'submitted' || o.stage === 'brief';
+  const planBox = o.stage !== 'building' && !planInBrief;
   const lastEnded = b && (b.status === 'failed' || b.status === 'stopped') && o.stage !== 'building' ? b : null;
   const endWords = lastEnded && buildEndWords(lastEnded.status, lastEnded.summary);
   // Build and Build again use the saved plan, so unsaved edits must be saved first.
@@ -65,6 +67,8 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
           </div>
         </div>
       )}
+
+      {planInBrief && <p className="nw-sm">The build plan is in The brief.</p>}
 
       {lastEnded && <p className="nw-sm">Last build {lastEnded.status}: {endWords}</p>}
 

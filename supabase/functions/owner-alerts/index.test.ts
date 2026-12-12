@@ -1,5 +1,5 @@
 import { assertEquals } from 'jsr:@std/assert@1';
-import { ownerReq, setupOwner, T0 } from '../_shared/orderTestKit.ts';
+import { ownerReq, seedOrder, setupOwner, T0 } from '../_shared/orderTestKit.ts';
 import { makeHandler } from './index.ts';
 
 const ENV = { PUSHOVER_APP_TOKEN: 'tok', PUSHOVER_USER_KEY: 'usr', OWNER_EMAIL: 'o@example.com' };
@@ -57,4 +57,29 @@ Deno.test('owner-alerts: bad bodies are 400', async () => {
     assertEquals((await h(ownerReq(body))).status, 400, JSON.stringify(body));
   }
   assertEquals(s.db.ownerAlerts.length, 0);
+});
+
+Deno.test('owner-alerts (3a-3): Done on a preview_refund alert records the $20 as refunded, then dismisses it', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { add_preview: true, preview_refund: 'owed' });
+  s.db.ownerAlerts.push({ ...alert(1), order_id: o.id, kind: 'preview_refund', dedupe_key: `preview_refund:${o.id}` }, alert(2));
+  const h = makeHandler(s.deps);
+  assertEquals(await (await h(ownerReq({ dismiss: 1 }))).json(), { dismissed: true });
+  assertEquals(o.preview_refund, 'refunded');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'preview_refund').map((e) => e.detail), [{ state: 'refunded' }]);
+  assertEquals(s.db.ownerAlerts[0].dismissed_at, T0.toISOString());
+  // another kind's Done touches no money state
+  const p = await seedOrder(s.db, { number: 1002, add_preview: true, preview_refund: 'owed' });
+  s.db.ownerAlerts[1].order_id = p.id;
+  assertEquals(await (await h(ownerReq({ dismiss: 2 }))).json(), { dismissed: true });
+  assertEquals(p.preview_refund, 'owed');
+});
+
+Deno.test('owner-alerts (3a-3): if recording the refund fails, the preview_refund alert stays open (500)', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { add_preview: true, preview_refund: 'owed' });
+  s.db.ownerAlerts.push({ ...alert(1), order_id: o.id, kind: 'preview_refund', dedupe_key: `preview_refund:${o.id}` });
+  s.db.setPreviewRefund = () => Promise.reject(new Error('db_error'));
+  assertEquals((await makeHandler(s.deps)(ownerReq({ dismiss: 1 }))).status, 500);
+  assertEquals(s.db.ownerAlerts[0].dismissed_at, null);
 });

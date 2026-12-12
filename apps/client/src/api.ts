@@ -181,10 +181,14 @@ type RawDraft = Omit<Draft, 'uploads'> & { uploads?: unknown };
 export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
 /** Today's prices from the `prices` function: exactly what checkout will charge (cents; hold = total − fee). */
-export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number };
+export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number;
+  /** Sent only with the Clickable preview ticked: the price the client was shown for it. */
+  previewCents?: number };
 export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }>;
   /** The owner has order-update texts switched on: Plan then offers the opt-in. */
-  smsEnabled?: boolean };
+  smsEnabled?: boolean;
+  /** The Clickable preview's price in cents (same in both tiers). Missing or 0: Plan does not offer it. */
+  previewCents?: number };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
   | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
@@ -206,6 +210,8 @@ export type OrderView = {
   brief?: { markdown: string | null; pdfUrl: string };
   /** The first paragraph of the owner's brief (at most 200 characters); null for a PDF-only brief or an older server. */
   briefGist?: string | null;
+  /** The Clickable preview, once the owner has sent a brief carrying it (https only); null or missing: none. */
+  sketchUrl?: string | null;
   /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
   /** Brief changes used, of briefChangesMax. Missing on an older server. */
@@ -290,7 +296,7 @@ export const api = {
     guarded<SummaryResult>('summarize', { resumeToken, mode, ...(key === undefined ? {} : { key }) }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   /** `quote` is what the client was shown for this plan (from `prices`): checkout answers 409 price_changed, and
    * makes no payment page, when today's price differs. */
-  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote; phone?: string; smsConsent?: boolean }) => guarded<{ url: string }>('checkout', c),
+  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote; preview?: boolean; phone?: string; smsConsent?: boolean }) => guarded<{ url: string }>('checkout', c),
   /** Public and rate-limited: no Turnstile. */
   prices: () => call<Prices>('prices', {}),
   /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:

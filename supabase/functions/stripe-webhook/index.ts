@@ -7,6 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { deadline, isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
+import { kickInBackground } from '../_shared/briefDraft.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -20,7 +21,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : null);
 const idOf = (v: unknown) => str(v) ?? str((v as Obj | null)?.id);
 
 interface Paid {
-  sessionId: string; draftId: string; plan: string; tier: string; fee: number; total: number; hold: number;
+  sessionId: string; draftId: string; plan: string; tier: string; fee: number; total: number; hold: number; preview: number;
   email: string; firstName: string; customer: string | null; feeIntent: string;
 }
 
@@ -36,13 +37,17 @@ export function readSession(s: Obj): Paid | { reject: string } {
   if (![m.fee, m.total, m.hold].every((v) => typeof v === 'string' && INT_RE.test(v))) return { reject: 'amounts' };
   const fee = Number(m.fee), total = Number(m.total), hold = Number(m.hold);
   if (hold <= 0 || total !== fee + hold) return { reject: 'amounts' };
-  if (s.amount_total !== fee) return { reject: 'amount_total' };
+  // The Clickable preview (checkout metadata; absent on older sessions) is paid now with the fee and is not credited to
+  // the plan: total and hold are unchanged.
+  if (m.preview !== undefined && !(typeof m.preview === 'string' && INT_RE.test(m.preview))) return { reject: 'amounts' };
+  const preview = m.preview === undefined ? 0 : Number(m.preview);
+  if (s.amount_total !== fee + preview) return { reject: 'amount_total' };
   const email = str((s.customer_details as Obj | null)?.email) ?? str(s.customer_email);
   if (!email || !EMAIL_RE.test(email)) return { reject: 'email' };
   const feeIntent = idOf(s.payment_intent);
   if (!feeIntent || typeof s.id !== 'string') return { reject: 'ids' };
   const firstName = (str(m.firstName) ?? '').slice(0, 60);
-  return { sessionId: s.id, draftId: m.draftId, plan: m.plan, tier: m.tier, fee, total, hold, email, firstName, customer: idOf(s.customer), feeIntent };
+  return { sessionId: s.id, draftId: m.draftId, plan: m.plan, tier: m.tier, fee, total, hold, preview, email, firstName, customer: idOf(s.customer), feeIntent };
 }
 
 function emailOpts(deps: Deps) {
@@ -146,7 +151,7 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
   }
   try {
     const vars = {
-      link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0),
+      link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0), ...(o.add_preview ? { preview: '1' } : {}),
       until: deadline(o.second_chance_until),
     };
     const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
@@ -184,6 +189,20 @@ async function moveUploads(db: Db, o: OrderRow): Promise<void> {
   }
   await db.setOrderUploads(o.id, next);
   await db.addOrderEvent(o.id, 'uploads_moved', { moved: next.length, dropped });
+}
+
+/**
+ * R2: the order's first draft starts once the photos are in place. queue_brief_draft answers 'queued' only for the first
+ * automatic call (a second delivery of the event gets 'busy' with the same draft), so exactly one kick goes out. The kick
+ * runs after the answer (EdgeRuntime.waitUntil) and never fails the event: a lost kick is re-kicked by the hourly job.
+ */
+async function startDraft(deps: Deps, orderId: string): Promise<void> {
+  try {
+    const q = await deps.db.queueBriefDraft(orderId, null);
+    if (q.outcome === 'queued' && q.draftId !== null) await kickInBackground(deps, q.draftId);
+  } catch {
+    console.warn('draft_queue_failed', 'error');
+  }
 }
 
 async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode: unknown): Promise<void> {
@@ -237,6 +256,7 @@ async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode
   const o = await load();
   if (o.payment_state === 'hold_failed' && o.hold_intent) await mail(o, 'hold_confirm');
   await moveUploads(deps.db, await load());
+  await startDraft(deps, orderId);
   if (mailError) throw mailError;
 }
 

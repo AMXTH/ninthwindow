@@ -6,7 +6,8 @@ import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
-import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
+import { draftFailedAlert, kickInBackground } from '../_shared/briefDraft.ts';
+import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -32,7 +33,8 @@ import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/s
  *               there is no link; a failed send releases the claim and a later run (up to 3 days) sends it.
  *               A Stripe or database failure leaves the order for the next hour (failed).
  *   staleBuilds failStaleBuilds(3): a build with no report from the robot after 3 h is failed (no_report; the stage goes
- *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>.
+ *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>; a sketch's
+ *               says "Preview failed: #<n> (no report)" (its stage never moved).
  *   autoBuild   each approved order past settings.auto_build_hours with no build yet (autoBuildCandidates): with a build
  *               plan it is started (by 'auto') and dispatched, build_auto:<buildId> "Auto-build started: #<n> <plan>"; a
  *               refused dispatch finishes the build as failed (stage back to approved) and rings build_failed. Without a
@@ -63,6 +65,10 @@ import { dispatchCleanup, startAndDispatch, type StudioKind } from '../_shared/s
  *   Every step that starts a build counts { started, failed, skipped } (+ deferred past the budget); skipped is a
  *   start_build refusal (busy: the owner got there first, wrong_stage, ...). Started builds are never delivered by the
  *   hourly job except the handover's final deliver.
+ *   drafts      staleBriefDrafts (R2): a draft left queued or running over 15 minutes is put back to queued and kicked again
+ *               (once; the retry uses BRIEF_RETRY_MODEL); one stale a second time is failed by the call, and rings
+ *               draft_failed:<draftId> "Draft failed: write it in the Claude app: #<n>" while the order still waits for its
+ *               brief (submitted or brief). Counts { due, kicked, failed }.
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  */
@@ -240,9 +246,12 @@ const STALE_HOURS = 3;
 
 async function staleBuilds(deps: Deps, run: Run) {
   const rows = await deps.db.failStaleBuilds(STALE_HOURS);
-  return raiseAll(deps, run, rows.map((b) => ({
+  // A sketch's row says so ("Preview failed: #<n>"); a failed lookup falls back to the build wording.
+  const kinds = await Promise.all(rows.map((b) => deps.db.getBuild(b.buildId).then((x) => x?.kind ?? 'build', () => 'build' as const)));
+  return raiseAll(deps, run, rows.map((b, i) => ({
     orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
-    title: `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
+    title: kinds[i] === 'sketch' ? `${alertTitle('sketch', FAILED_TITLE.sketch, b)} (no report)`
+      : `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
   })));
 }
 
@@ -445,6 +454,27 @@ async function cleanups(deps: Deps, run: Run) {
   return c;
 }
 
+async function drafts(deps: Deps, run: Run) {
+  const rows = await deps.db.staleBriefDrafts();
+  const c = { due: rows.length, kicked: 0, failed: 0 };
+  for (const d of rows) {
+    try {
+      if (!d.failed) {
+        await kickInBackground(deps, d.id);
+        c.kicked++;
+        continue;
+      }
+      c.failed++;
+      if (!d.alert) continue; // SQL decided: a brief was sent since the draft, or the order moved on
+      const o = await deps.db.getOrder(d.orderId);
+      if (o) await raiseOne(deps, run, { failed: 0 }, draftFailedAlert(o, d.id));
+    } catch {
+      console.warn('draft_step_failed', 'error');
+    }
+  }
+  return c;
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -477,6 +507,7 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['handoverRemind', handoverRemind],
   ['promises', promises],
   ['cleanups', cleanups],
+  ['drafts', drafts],
   ['retry', retry],
 ];
 
