@@ -40,7 +40,7 @@ function versions(builds: BuildRow[], beforeId: number) {
  * POST (the studio robot, `Authorization: Bearer <STUDIO_KEY>`), exactly one of `{ buildId }` or `{ cleanupId }`.
  * What the robot needs for one build (while it is starting or running), by its kind:
  *   build    { buildId, kind, slug, plan, firstBuild, brief: { markdown, pdfUrl }, buildPlan, sendBackNote, refs, links,
- *            houseStyle, fromSketch }: houseStyle is docs/house-style.md (R1, for .studio/inputs/house-style.md);
+ *            houseStyle, fromSketch[, sketchNotes] }: houseStyle is docs/house-style.md (R1, for .studio/inputs/house-style.md);
  *            firstBuild is true until a build, round, deliver or handover was ok (a sketch is not a build); fromSketch is
  *            true on a first build after an ok sketch (the robot starts from the sketch's code, not the template).
  *   sketch   (the Clickable preview, plan 3a-3 §5) as build without fromSketch, kind 'sketch'; firstBuild is true until
@@ -135,8 +135,23 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
     refs: refs.filter((r) => r !== null),
     links: refLinks(o.answers),
     houseStyle: HOUSE_STYLE,
-    ...(build.kind === 'build' ? { fromSketch: firstBuild && await okSketchBefore() } : {}),
+    ...(build.kind === 'build' ? await sketchPart(deps, o, build, firstBuild) : {}),
   };
+}
+
+/**
+ * A build's fromSketch, and with it sketchNotes: the Make again notes of the order's ok sketches before this build
+ * (oldest first, blank ones left out). The sketch's code already holds those changes; the notes tell Claude to keep
+ * them when it turns the sketch into the real app, as they are not in the build plan.
+ */
+async function sketchPart(deps: Deps, o: OrderRow, build: BuildRow, firstBuild: boolean) {
+  if (!firstBuild) return { fromSketch: false };
+  const sketches = (await deps.db.listBuilds(o.id))
+    .filter((b) => b.kind === 'sketch' && b.status === 'ok' && b.id < build.id)
+    .sort((a, b) => a.id - b.id);
+  if (sketches.length === 0) return { fromSketch: false };
+  const sketchNotes = sketches.map((b) => (b.note ?? '').trim()).filter((n) => n !== '');
+  return { fromSketch: true, sketchNotes };
 }
 
 /** The rounds a round build covers: their numbers, the accepted lines only, and those lines' photos. */

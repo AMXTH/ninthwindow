@@ -212,6 +212,10 @@ export type OrderView = {
   briefGist?: string | null;
   /** The Clickable preview, once the owner has sent a brief carrying it (https only); null or missing: none. */
   sketchUrl?: string | null;
+  /** The Clickable preview add-on as paid, in cents; null or missing: not bought (or an older server). */
+  previewCents?: number | null;
+  /** owed: the preview's charge is being refunded (no sketch was sent); refunded: it was. */
+  previewRefund?: 'owed' | 'refunded' | null;
   /** Kept for one release (the older answer); `brief.pdfUrl` replaces it. */
   briefUrl?: string;
   /** Brief changes used, of briefChangesMax. Missing on an older server. */

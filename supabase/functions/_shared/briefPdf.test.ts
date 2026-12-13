@@ -93,3 +93,19 @@ Deno.test('briefPdf: an empty brief and no first name still give one page with t
   assertStringIncludes(t, 'Brief for order #7');
   assert(!t.includes('For '));
 });
+
+Deno.test('briefPdf: the logo and order sit at the top, and every page has the footer with its page count', async () => {
+  const para = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. ';
+  let md = '# Plant tracker\n\n';
+  for (let i = 0; md.length < 12_000; i++) md += i % 6 === 0 ? `## Section ${i}\n\n` : `${para.repeat(3)}\n\n`;
+  const pdf = await briefPdf(md, META);
+  const pages = await valid(pdf);
+  assert(pages >= 2);
+  const first = await pageText(pdf, 0);
+  for (const s of ['Ninth', 'Window', 'Brief · Order #1001']) assertStringIncludes(first, s);
+  for (let i = 0; i < pages; i++) {
+    const t = await pageText(pdf, i);
+    assertStringIncludes(t, 'NinthWindow · Brief for order #1001');
+    assertStringIncludes(t, `Page ${i + 1} of ${pages}`);
+  }
+});

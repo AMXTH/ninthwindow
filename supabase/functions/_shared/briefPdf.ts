@@ -27,12 +27,44 @@ const M = 54;
 const COL = W - 2 * M;
 const INK = rgb(0.08, 0.08, 0.09);
 const MUTED = rgb(0.36, 0.38, 0.41);
+/** The house mint (#3ccf9a) and the soft panel grey (#f4f5f7), as on the order page and in the emails. */
+const MINT = rgb(0.235, 0.812, 0.604);
+const PANEL = rgb(0.957, 0.961, 0.969);
+const FOOT = 34; // footer band height
+
+/** The NinthWindow cube (apps/client/public/icons/cube-line.svg), as paths in its 20..180 viewBox. */
+const CUBE_FACE = 'M141.8 74.3 158.2 65v67.9l-16.4 9.4z';
+const CUBE_LINES = ['M100 30 160 64v70l-60 34-60-34V64z', 'M40 64 100 98 160 64M100 98v70'];
+const CUBE_FINS = 'M60 75.3 120 41.3M80 86.7 140 52.7M60 75.3v70M80 86.7v70M120 86.7v70M140 75.3v70';
+
+/** Draws the cube with its top-left corner at (x, top), `size` points wide. */
+function drawCube(page: PDFPage, x: number, top: number, size: number) {
+  const scale = size / 160;
+  const at = { x: x - 20 * scale, y: top + 20 * scale, scale };
+  page.drawSvgPath(CUBE_FACE, { ...at, color: MINT });
+  for (const d of CUBE_LINES) page.drawSvgPath(d, { ...at, borderColor: INK, borderWidth: 4.5 });
+  page.drawSvgPath(CUBE_FINS, { ...at, borderColor: INK, borderWidth: 3.375 });
+}
+
+/** The wordmark: the cube, then "Ninth" bold and "Window" regular, baseline at y. Returns its width. */
+function drawWordmark(page: PDFPage, f: { bold: PDFFont; regular: PDFFont }, x: number, y: number, size: number): number {
+  const cube = size * 1.5;
+  drawCube(page, x, y + size * 1.05, cube);
+  const tx = x + cube + size * 0.4;
+  page.drawText('Ninth', { x: tx, y, size, font: f.bold, color: INK });
+  const nw = f.bold.widthOfTextAtSize('Ninth', size);
+  page.drawText('Window', { x: tx + nw, y, size, font: f.regular, color: INK });
+  return cube + size * 0.4 + nw + f.regular.widthOfTextAtSize('Window', size);
+}
 
 type Fonts = { regular: PDFFont; bold: PDFFont; italic: PDFFont; boldItalic: PDFFont };
 type Token = { text: string; font: PDFFont; space: boolean };
 type Run = { text: string; font: PDFFont; x: number };
 
-/** A pasted brief as a simple PDF: header, headings, paragraphs, lists and rules, word-wrapped across pages. */
+/**
+ * The client's brief as a PDF in the house look: the NinthWindow logo and a mint rule at the top, headings with a mint
+ * mark, and a footer with the logo, the order number and the page count on every page. Word-wrapped across pages.
+ */
 export async function briefPdf(md: string, meta: { number: number; firstName: string | null; date: string }): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(`NinthWindow brief, order #${meta.number}`);
@@ -48,7 +80,7 @@ export async function briefPdf(md: string, meta: { number: number; firstName: st
   let page: PDFPage = doc.addPage([W, H]);
   let y = H - M;
   const room = (h: number) => {
-    if (y - h < M) {
+    if (y - h < M + FOOT) {
       page = doc.addPage([W, H]);
       y = H - M;
     }
@@ -138,24 +170,28 @@ export async function briefPdf(md: string, meta: { number: number; firstName: st
     y -= 6;
   };
 
-  // Header
-  page.drawText(pdfSafe(`NinthWindow · Brief for order #${meta.number}`), { x: M, y: y - 12, size: 12, font: f.bold, color: INK });
-  y -= 12;
-  const sub = [meta.firstName ? `For ${meta.firstName}` : '', meta.date].filter(Boolean).join(' · ');
-  if (sub) {
-    page.drawText(pdfSafe(sub), { x: M, y: y - 14, size: 9, font: f.regular, color: MUTED });
-    y -= 14;
-  }
-  gapBelow(6);
-  rule();
-  gapBelow(6);
+  // Header: the logo on the left, the order on the right, a mint rule under both
+  const top = y - 16;
+  drawWordmark(page, f, M, top, 16);
+  const label = pdfSafe(`Brief · Order #${meta.number}`);
+  page.drawText(label, { x: W - M - f.bold.widthOfTextAtSize(label, 11), y: top + 4, size: 11, font: f.bold, color: INK });
+  const sub = pdfSafe([meta.firstName ? `For ${meta.firstName}` : '', meta.date].filter(Boolean).join(' · '));
+  if (sub) page.drawText(sub, { x: W - M - f.regular.widthOfTextAtSize(sub, 9), y: top - 9, size: 9, font: f.regular, color: MUTED });
+  y = top - 22;
+  page.drawRectangle({ x: M, y, width: COL, height: 2.5, color: MINT });
+  gapBelow(18);
 
   const SIZES = { 1: 18, 2: 15, 3: 13 } as const;
   for (const b of parseMarkdown(md)) {
     if (b.t === 'h') {
-      gapBelow(6);
+      gapBelow(b.level === 1 ? 6 : 10);
+      room(SIZES[b.level] * 1.4 + 24); // a heading never sits alone at the foot of a page
+      if (b.level === 2) {
+        // a mint mark beside each section heading, like the cards' title bar
+        page.drawRectangle({ x: M - 12, y: y - SIZES[2] * 1.4 - 2, width: 4, height: SIZES[2] * 0.95, color: MINT });
+      }
       paragraph(tokens(b.inl, true), SIZES[b.level]);
-      gapBelow(4);
+      gapBelow(b.level === 1 ? 8 : 4);
     } else if (b.t === 'p') {
       paragraph(tokens(b.inl), 11);
       gapBelow(7);
@@ -171,5 +207,14 @@ export async function briefPdf(md: string, meta: { number: number; firstName: st
       gapBelow(5);
     }
   }
+  // Footer on every page: a small logo, the order number, and the page count
+  const pages = doc.getPages();
+  pages.forEach((pg, i) => {
+    pg.drawRectangle({ x: 0, y: 0, width: W, height: FOOT, color: PANEL });
+    drawCube(pg, M, 24, 14);
+    pg.drawText(pdfSafe(`NinthWindow · Brief for order #${meta.number}`), { x: M + 20, y: 13, size: 8.5, font: f.regular, color: MUTED });
+    const n = `Page ${i + 1} of ${pages.length}`;
+    pg.drawText(n, { x: W - M - f.regular.widthOfTextAtSize(n, 8.5), y: 13, size: 8.5, font: f.regular, color: MUTED });
+  });
   return await doc.save();
 }

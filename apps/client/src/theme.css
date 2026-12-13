@@ -456,9 +456,9 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-chip--glow { background: rgba(60, 207, 154, .14); color: #8ff0c9; }
 .nw-plan__breakdown { text-align: center; color: var(--ink-2); padding: 0 6px; }
 .nw-plan__breakdown > span { white-space: nowrap; }
-/* the Clickable preview tick: a white card with a mint key-style box; the whole card is the 44 px target */
+/* the Clickable preview tick: a white card with a mint key-style box (a 44 px target); the explanation folds behind "What's that?" */
 .nw-preview { display: flex; align-items: flex-start; gap: 14px; min-height: 44px; padding: 14px 16px; text-align: left;
-  background: var(--card); border-radius: 22px; box-shadow: var(--lift-card); cursor: pointer; }
+  background: var(--card); border-radius: 22px; box-shadow: var(--lift-card); }
 .nw-preview input { appearance: none; -webkit-appearance: none; flex: none; width: 44px; height: 44px; margin: -6px -6px -6px -8px; border: 0;
   border-radius: 12px; background: transparent; position: relative; cursor: pointer; }
 .nw-preview input::before { content: ''; position: absolute; inset: 7px; border-radius: 10px; background: #fff;
@@ -469,7 +469,14 @@ textarea.nw-answer__text { resize: vertical; }
   border-left: 3px solid #0d3b2a; border-bottom: 3px solid #0d3b2a; transform: rotate(-45deg); }
 .nw-preview input:focus-visible { outline: none; box-shadow: var(--focus); }
 .nw-preview__text { display: grid; gap: 4px; min-width: 0; }
-.nw-preview__label { font-weight: 700; font-size: 1.05rem; color: var(--ink); }
+.nw-preview__label { font-weight: 700; font-size: 1.05rem; color: var(--ink); cursor: pointer; padding-top: 6px; }
+.nw-preview__more { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin: -8px 0 -10px;
+  padding: 0; border: 0; background: none; font: inherit; font-size: .95rem; color: var(--ink-2); text-decoration: underline;
+  text-decoration-color: var(--acc); text-underline-offset: 3px; cursor: pointer; }
+.nw-preview__more::after { content: ''; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid currentColor; }
+.nw-preview__more[aria-expanded="true"]::after { transform: rotate(180deg); }
+.nw-preview__more:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 8px; }
+.nw-preview__sub b { color: var(--ink); }
 .nw-preview__sub { color: var(--ink-2); font-size: .95rem; line-height: 1.5; }
 .nw-plan__today { display: block; }
 .nw-plan__today b { font-weight: 700; color: var(--ink); }
@@ -499,6 +506,12 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-order { gap: 12px; }
 .nw-order__part { display: grid; gap: 8px; margin-top: 10px; }
 .nw-order__h2 { font-size: 17px; margin: 0; }
+.nw-order__summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; list-style: none; }
+.nw-order__summary::-webkit-details-marker { display: none; }
+.nw-order__summary::after { content: ''; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--ink); margin-left: 12px; }
+.nw-order__fold[open] > .nw-order__summary::after { transform: rotate(180deg); }
+.nw-order__summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 4px; border-radius: 8px; }
+.nw-order__fold-body { display: grid; gap: 8px; margin-top: 4px; }
 .nw-order__steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; line-height: 1.5; }
 .nw-order__ask { padding: 12px 14px; display: grid; gap: 2px; }
 .nw-order__ask-title { font-weight: 600; color: var(--ink); }

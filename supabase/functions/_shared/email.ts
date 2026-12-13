@@ -13,8 +13,10 @@ export const EMAIL_CUBE = 'https://ninthwindow.app/icons/email-cube.png';
 export const REPLY_TO = 'team@ninthwindow.app';
 /** A summary card as an email shows it: what the client asked for, in their summary's words. */
 export type EmailCard = { title: string; text: string };
-const MAX_CARDS = 20;
-const MAX_CARD_TEXT = 600;
+/** An email shows a short taste of what they asked for; the order page has all of it. */
+const MAX_CARDS = 6;
+const MAX_CARD_TEXT = 200;
+export const CARDS_MORE = 'See all of it on your order page.';
 
 interface Copy {
   subject: string;
@@ -163,7 +165,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     lines: [
       `Thank you${v.name ? `, ${v.name}` : ''}.`,
       'Your brief will be ready in up to 72 hours, often sooner.',
-      ...(v.preview ? ["You added the Clickable preview ($20): a tappable sketch of your main screens, sent with your brief. The $20 is kept once it's sent."] : []),
+      ...(v.preview ? ["You added the Clickable preview ($20): a simple tap-through sketch of your main screens, sent with your brief. Sample content, not the finished look. If we don't send it, the $20 is refunded."] : []),
     ],
     steps: [
       'We write your brief: a plan of your app.',
@@ -206,12 +208,17 @@ const P = 'margin:0 0 12px;line-height:1.5';
 const H2 = 'font-family:Urbanist,Arial,sans-serif;font-size:16px;margin:20px 0 8px';
 const cut = (t: string) => (t.length > MAX_CARD_TEXT ? `${t.slice(0, MAX_CARD_TEXT)}…` : t);
 
+/** The logo: the "Ninth" bold, "Window" regular wordmark, with the big cube under it (alt left empty: the wordmark says it). */
+const LOGO = `<p style="margin:0 0 4px;text-align:center;font-family:Urbanist,Arial,sans-serif;font-size:26px;color:#141518">`
+  + `<b style="font-weight:700">Ninth</b><span style="font-weight:400">Window</span></p>`
+  + `<p style="margin:0 0 8px;text-align:center"><img src="${EMAIL_CUBE}" width="120" height="120" alt="" style="display:inline-block;border:0"></p>`;
+
 export function renderEmail(template: EmailTemplate, vars: Record<string, string>, cards: EmailCard[] = []) {
   const c = TEMPLATES[template](vars);
   const url = c.cta ? vars[c.cta.urlVar] : undefined;
-  const shown = c.cardsHeading
-    ? cards.slice(0, MAX_CARDS).map((k) => ({ title: k.title.trim(), text: cut(k.text.trim()) })).filter((k) => k.text)
-    : [];
+  const filled = c.cardsHeading ? cards.map((k) => ({ title: k.title.trim(), text: k.text.trim() })).filter((k) => k.text) : [];
+  const shown = filled.slice(0, MAX_CARDS).map((k) => ({ title: k.title, text: cut(k.text) }));
+  const more = filled.length > MAX_CARDS || filled.some((k) => k.text.length > MAX_CARD_TEXT);
   const after = c.after ?? [];
   const links = (c.links ?? []).flatMap((l) => (vars[l.urlVar] ? [{ label: l.label, url: vars[l.urlVar] }] : []));
 
@@ -219,7 +226,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     ...c.lines,
     ...(c.steps ? ['What happens next', ...c.steps.map((s, i) => `${i + 1}. ${s}`)] : []),
     ...(c.cta && url ? [`${c.cta.label}: ${url}`] : []),
-    ...(shown.length ? [c.cardsHeading!, ...shown.map((k) => `${k.title}\n${k.text}`)] : []),
+    ...(shown.length ? [c.cardsHeading!, ...shown.map((k) => `${k.title}\n${k.text}`), ...(more ? [CARDS_MORE] : [])] : []),
     ...after,
     ...links.map((l) => `${l.label}: ${l.url}`),
     '', 'NinthWindow',
@@ -227,7 +234,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
 
   const html = `<div style="font-family:Inter,Arial,sans-serif;background:#eef0f2;padding:24px;color:#141518">`
     + `<div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:24px">`
-    + (c.internal ? '' : `<p style="margin:0 0 8px;text-align:center"><img src="${EMAIL_CUBE}" width="120" height="120" alt="NinthWindow" style="display:inline-block;border:0"></p>`)
+    + (c.internal ? '' : LOGO)
     + `<h1 style="font-family:Urbanist,Arial,sans-serif;font-size:20px;margin:0 0 12px">${esc(c.subject)}</h1>`
     + c.lines.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')
     + (c.steps
@@ -243,6 +250,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
         + shown.map((k) => `<div style="background:#f4f5f7;border-radius:12px;padding:12px 14px;margin:0 0 8px">`
           + `<p style="margin:0 0 4px;font-weight:600;font-size:14px">${esc(k.title)}</p>`
           + `<p style="margin:0;line-height:1.5;white-space:pre-wrap">${esc(k.text)}</p></div>`).join('')
+        + (more ? (url ? `<p style="${P}"><a href="${esc(url)}" style="color:#141518">${esc(CARDS_MORE)}</a></p>` : `<p style="${P}">${esc(CARDS_MORE)}</p>`) : '')
       : '')
     + after.map((l) => `<p style="margin:16px 0 0;line-height:1.5">${esc(l)}</p>`).join('')
     + links.map((l) => `<p style="margin:16px 0 0;line-height:1.5"><a href="${esc(l.url)}" style="color:#141518">${esc(l.label)}</a></p>`).join('')

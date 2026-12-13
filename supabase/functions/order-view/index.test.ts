@@ -5,8 +5,8 @@ import { makeHandler as view } from './index.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
   'secondChanceUntil', 'closedBriefOnly', 'briefGist',
-  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'sketchUrl'];
-const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, sketchUrl: null };
+  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'previewCents', 'previewRefund', 'sketchUrl'];
+const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, previewCents: null, previewRefund: null, sketchUrl: null };
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -329,4 +329,28 @@ Deno.test('order-view (3a-3): no sketchUrl once the order is declined, closed or
     o.payment_state = p as never; // cancel and refund
     assertEquals(await get(s), null, p);
   }
+});
+
+Deno.test('order-view (3a-3): previewCents is the amount charged for the preview, from order_created; previewRefund follows', async () => {
+  const get = async (s: ReturnType<typeof setupOrder>) => {
+    const b = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
+    return { previewCents: b.previewCents, previewRefund: b.previewRefund };
+  };
+  let s = setupOrder();
+  let o = await seedOrder(s.db, { stage: 'submitted', add_preview: false });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'order_created', detail: { preview_cents: 0 } });
+  assertEquals(await get(s), { previewCents: null, previewRefund: null }, 'no add-on');
+
+  s = setupOrder();
+  o = await seedOrder(s.db, { stage: 'submitted', add_preview: true });
+  s.db.orderEvents.push({ order_id: o.id, kind: 'order_created', detail: { preview_cents: 2000 } });
+  assertEquals(await get(s), { previewCents: 2000, previewRefund: null });
+  o.preview_refund = 'owed';
+  assertEquals((await get(s)).previewRefund, 'owed');
+  o.preview_refund = 'refunded';
+  assertEquals(await get(s), { previewCents: 2000, previewRefund: 'refunded' });
+
+  s = setupOrder();
+  await seedOrder(s.db, { stage: 'submitted', add_preview: true }); // no event: the line is hidden, never guessed
+  assertEquals((await get(s)).previewCents, null);
 });

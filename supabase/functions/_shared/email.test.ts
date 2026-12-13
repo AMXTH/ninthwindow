@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { EMAIL_CUBE, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { CARDS_MORE, EMAIL_CUBE, REPLY_TO, renderEmail, sendEmail } from './email.ts';
 import { emailCards } from './emailCards.ts';
 
 const opts = { apiKey: 'k', from: 'NinthWindow <team@ninthwindow.app>' };
@@ -13,10 +13,11 @@ async function sentBody(template: Parameters<typeof sendEmail>[1]) {
   return body;
 }
 
-Deno.test('client emails carry the pearl cube and reply to team@', async () => {
+Deno.test('client emails carry the wordmark above the pearl cube and reply to team@', async () => {
   const { html } = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#resume-x' });
   assertStringIncludes(html, `src="${EMAIL_CUBE}"`);
-  assertStringIncludes(html, 'alt="NinthWindow"');
+  assertStringIncludes(html, '<b style="font-weight:700">Ninth</b><span style="font-weight:400">Window</span>');
+  assert(html.indexOf('>Ninth</b>') < html.indexOf(EMAIL_CUBE), 'the wordmark sits above the cube');
   assertEquals((await sentBody('draft_saved')).reply_to, REPLY_TO);
   assertEquals((await sentBody('order_received')).reply_to, REPLY_TO);
 });
@@ -47,19 +48,23 @@ Deno.test('draft_saved with cards shows what they told us so far', () => {
   assertStringIncludes(text, "Here's what you've told us so far");
 });
 
-Deno.test('cards are escaped, cut at 600 characters, and at most 20', () => {
+Deno.test('cards are escaped, cut at 200 characters, at most 6, with a pointer to the order page when cut', () => {
   const evil = [{ title: '<b>T</b>', text: '<script>"x"</script>' }];
-  const { html } = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#r' }, evil);
+  const { html, text: short } = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#r' }, evil);
   assert(!html.includes('<script>'));
   assertStringIncludes(html, '&lt;script&gt;&quot;x&quot;');
   assertStringIncludes(html, '&lt;b&gt;T&lt;/b&gt;');
+  assert(!short.includes(CARDS_MORE), 'nothing was cut');
   const long = renderEmail('draft_saved', { link: 'x' }, [{ title: 'L', text: 'y'.repeat(700) }]).text;
-  assertStringIncludes(long, 'y'.repeat(600) + '…');
-  assert(!long.includes('y'.repeat(601)));
+  assertStringIncludes(long, 'y'.repeat(200) + '…');
+  assert(!long.includes('y'.repeat(201)));
+  assertStringIncludes(long, CARDS_MORE);
   const many = Array.from({ length: 25 }, (_, i) => ({ title: `Card ${i + 1}.`, text: 't' }));
-  const m = renderEmail('draft_saved', { link: 'x' }, many).text;
-  assertStringIncludes(m, 'Card 20.');
-  assert(!m.includes('Card 21.'));
+  const m = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#r' }, many);
+  assertStringIncludes(m.text, 'Card 6.');
+  assert(!m.text.includes('Card 7.'));
+  assertStringIncludes(m.text, CARDS_MORE);
+  assertStringIncludes(m.html, `href="https://ninthwindow.app/#r" style="color:#141518">${CARDS_MORE}</a>`);
 });
 
 Deno.test('emailCards prefers the summary cards, falls back to the answers, and ignores junk', () => {
@@ -259,11 +264,12 @@ Deno.test('hosting_ending and order_refunded: subject and first line', () => {
   assert(!renderEmail('order_refunded', { ...V, amount: '$99.00' }).text.includes('brief fee'));
 });
 
-Deno.test('order_received for a preview order mentions the Clickable preview and that it is kept once sent', () => {
+Deno.test('order_received for a preview order mentions the Clickable preview, that it is a sketch, and the refund', () => {
   const { html, text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', preview: '1' }, []);
   for (const part of [html, text]) {
     assertStringIncludes(part, 'Clickable preview');
-    assertStringIncludes(part, "kept once it's sent");
+    assertStringIncludes(part, 'not the finished look');
+    assertStringIncludes(part, "If we don't send it, the $20 is refunded.");
   }
   const plain = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001' }, []);
   assert(!plain.html.includes('Clickable preview'));

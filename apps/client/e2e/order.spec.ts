@@ -502,6 +502,10 @@ test('submitted: what happens next, what you asked for, plan and payment, and wh
   await expect(steps.getByRole('listitem').nth(1)).toContainText("Approve, and we charge the $84 we're holding");
 
   const asked = section(page, 'What you asked for');
+  // starts folded so the approve buttons stay near the top; the title opens it
+  await expect(asked.getByText('A plant-care tracker')).toBeHidden();
+  await asked.getByText('What you asked for').click();
+  await expect(asked.getByText('A plant-care tracker')).toBeVisible();
   await expect(asked).toContainText("What it's for");
   await expect(asked).toContainText('A plant-care tracker');
   await expect(asked).toContainText('2 photos');
@@ -513,7 +517,8 @@ test('submitted: what happens next, what you asked for, plan and payment, and wh
   const money = section(page, 'Your plan and payment');
   await expect(money).toContainText('2 weeks');
   await expect(money).toContainText('Up to 14 rounds of changes over 2 weeks.');
-  await expect(money).toContainText('$15 paid');
+  await expect(money).toContainText('$15 brief fee paid, credited to your total.');
+  await expect(money.getByTestId('preview-paid')).toHaveCount(0);
   await expect(money).toContainText('$84 held on your card, not charged until you approve');
 
   const ask = section(page, 'Questions?');
@@ -551,4 +556,22 @@ test('preview link: no sketchUrl, null, or a link that is not https shows nothin
     await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
     await expect(page.getByText('Tap through your preview')).toHaveCount(0);
   }
+});
+
+test('the Clickable preview is itemized: paid today, plan and payment, and its refund', async ({ page }) => {
+  let v: View = { ...VIEW, previewCents: 2000, previewRefund: null };
+  await beforeHoldEnds(page);
+  await openOrder(page, () => v);
+  await expect(page.getByTestId('money')).toContainText('Paid today$35');
+  const money = section(page, 'Your plan and payment');
+  await expect(money).toContainText('$15 brief fee paid, credited to your total.');
+  await expect(money.getByTestId('preview-paid')).toHaveText('$20 paid for the Clickable preview, not part of the plan price.');
+  v = { ...v, previewRefund: 'refunded' };
+  await page.reload();
+  await expect(money.getByTestId('preview-paid')).toHaveText("$20 Clickable preview: refunded, as we didn't send it.");
+});
+
+test('building after capture: paid in all counts a kept preview', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, stage: 'building', paymentState: 'captured', previewCents: 2000, previewRefund: null }));
+  await expect(page.getByText('Paid in all: $119.')).toBeVisible();
 });

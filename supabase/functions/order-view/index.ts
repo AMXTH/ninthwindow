@@ -64,6 +64,16 @@ async function sketchSent(deps: Deps, orderId: string): Promise<boolean> {
   return first >= 0 && events.slice(first).some((e) => e.kind === 'brief_sent' || e.kind === 'brief_updated');
 }
 
+/** The Clickable preview's charged amount in cents, from the order's order_created event; null when unreadable. */
+async function previewPaid(deps: Deps, orderId: string): Promise<number | null> {
+  const events = await deps.db.listOrderEvents(orderId).catch(() => {
+    console.warn('preview_events_failed');
+    return [];
+  });
+  const c = events.find((e) => e.kind === 'order_created')?.detail?.preview_cents;
+  return typeof c === 'number' && Number.isInteger(c) && c > 0 ? c : null;
+}
+
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
@@ -74,6 +84,8 @@ async function sketchSent(deps: Deps, orderId: string): Promise<boolean> {
  * downloadUrl, a 10-minute signed URL for the handover zip, only when complete and before hostedUntil.
  * sketchUrl (plan 3a-3): the Clickable preview's address, while the sketch is ok and only after a Send brief that came after the first ok sketch,
  * and never once the order is declined, closed or being cancelled (refunding or refunded); else null.
+ * previewCents: the Clickable preview's charged amount when the order bought it (else null), and previewRefund: owed or
+ * refunded when that $20 is being or has been refunded (else null).
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -134,6 +146,10 @@ export function makeHandler(deps: Deps) {
         : null,
       // the Clickable preview (plan 3a-3 §5): an ok sketch, and only after a send that carried it (see sketchSent); never
       // once the order is declined or closed, or being cancelled (its project is cleaned up)
+      // the Clickable preview add-on as paid (its order_created event holds the amount charged): the page itemizes it.
+      // previewRefund: owed (being refunded) or refunded; null otherwise. A read failure hides the line only.
+      previewCents: o.add_preview ? await previewPaid(deps, o.id) : null,
+      previewRefund: o.add_preview ? o.preview_refund ?? null : null,
       sketchUrl: o.sketch_url && o.stage !== 'declined' && o.payment_state !== 'refunding' && o.payment_state !== 'refunded'
           && await sketchSent(deps, o.id) ? o.sketch_url : null,
     });
