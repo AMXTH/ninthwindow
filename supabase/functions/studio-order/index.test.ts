@@ -328,6 +328,29 @@ Deno.test('studio-order: the first build after an ok sketch is a first build fro
   assertEquals([again.firstBuild, again.fromSketch], [false, false]);
 });
 
+Deno.test('studio-order: a build from the sketch carries the ok sketches\' Make again notes (sketchNotes)', async () => {
+  const s = setup();
+  const o = await previewSeed(s);
+  const run = async (kind: 'sketch' | 'build', note: string | null, result: Parameters<typeof s.db.finishBuild>[1] | null) => {
+    const { outcome, buildId } = await s.db.startBuild(o.id, kind, 'owner', note);
+    assertEquals(outcome, 'started', `${kind} ${note}`);
+    if (result) await s.db.finishBuild(buildId!, result);
+    return buildId!;
+  };
+  // three sketches at most: the first has no note, a failed one's note never counts, notes are trimmed
+  await run('sketch', null, OK(SKETCH));
+  await run('sketch', 'This one failed', FAIL);
+  await run('sketch', '  Make the header green  ', OK(SKETCH));
+  o.stage = 'approved';
+  const id = await run('build', null, null);
+  const [st, body] = await ask(s, { buildId: id });
+  assertEquals(st, 200, JSON.stringify(body));
+  assertEquals([body.fromSketch, body.sketchNotes], [true, ['Make the header green']]);
+  await s.db.finishBuild(id, OK());
+  const again = (await ask(s, { buildId: await run('build', 'Send back', null) }))[1];
+  assertEquals([again.fromSketch, 'sketchNotes' in again], [false, false], 'only the build from the sketch');
+});
+
 Deno.test('studio-order: a first build after only failed sketches starts from the template (fromSketch false)', async () => {
   const s = setup();
   const o = await previewSeed(s);
