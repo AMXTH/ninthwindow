@@ -375,6 +375,9 @@ export function Order({ token }: { token: string }) {
   const ps = view.paymentState;
   const confirmingPayment = pending || ps === 'capturing';
   const hold = dollars(view.holdCents);
+  const previewPaid = view.previewCents ?? 0;
+  // a refunded (or being refunded) preview is not part of what the client paid in all
+  const previewKept = view.previewRefund ? 0 : previewPaid;
   const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
   const holdFailed = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
@@ -451,7 +454,7 @@ export function Order({ token }: { token: string }) {
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>
           <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
-            <div><span className="nw-sm">Paid today</span><b>{dollars(view.feeCents)}</b></div>
+            <div><span className="nw-sm">Paid today</span><b>{dollars(view.feeCents + previewPaid)}</b></div>
             {showHold && (
               <>
                 <div><span className="nw-sm">Held on card</span><b>{hold}</b></div>
@@ -473,7 +476,7 @@ export function Order({ token }: { token: string }) {
         <Card className="nw-order__note">
           <p className="nw-row nw-body"><span className="nw-led nw-led--on nw-order__pulse" aria-hidden="true" />We're building your app.</p>
           <p className="nw-sm">
-            {ps === 'captured' ? `Paid in all: ${dollars(view.feeCents + view.holdCents)}. ` : ''}We'll email you as it moves along the belt.
+            {ps === 'captured' ? `Paid in all: ${dollars(view.feeCents + view.holdCents + previewKept)}. ` : ''}We'll email you as it moves along the belt.
           </p>
         </Card>
       )}
@@ -613,6 +616,7 @@ const isHttps = (u: string | null | undefined): u is string => {
  */
 function OrderDetails({ view }: { view: OrderView }) {
   const hold = dollars(view.holdCents);
+  const previewPaid = view.previewCents ?? 0;
   const links = view.refLinks ?? [];
   const photos = view.photos ?? 0;
   const cards = view.summary.filter((c) => c.text.trim());
@@ -648,7 +652,16 @@ function OrderDetails({ view }: { view: OrderView }) {
       )}
       <Part title="Your plan and payment">
         <p className="nw-body"><b>{PLAN_NAME[view.plan] ?? view.plan}</b> — {PLAN_LINE[view.plan] ?? ''}</p>
-        <p className="nw-sm">{dollars(view.feeCents)} paid, credited to your total.</p>
+        <p className="nw-sm">{dollars(view.feeCents)} brief fee paid, credited to your total.</p>
+        {previewPaid > 0 && (
+          <p className="nw-sm" data-testid="preview-paid">
+            {view.previewRefund === 'refunded'
+              ? `${dollars(previewPaid)} Clickable preview: refunded, as we didn't send it.`
+              : view.previewRefund === 'owed'
+                ? `${dollars(previewPaid)} Clickable preview: being refunded, as we didn't send it.`
+                : `${dollars(previewPaid)} paid for the Clickable preview, not part of the plan price.`}
+          </p>
+        )}
         {view.stage === 'submitted' && (ps === 'held' || ps === 'capturing') && (
           <p className="nw-sm">{hold} held on your card, not charged until you approve.</p>
         )}
