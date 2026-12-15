@@ -1,5 +1,6 @@
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'npm:pdf-lib@1.17.1';
 import { type MdInline, parseMarkdown } from './markdown.ts';
+import type { OfferCard } from './offer.ts';
 
 /** The characters of WinAnsiEncoding above ASCII that are not Latin-1 (its 0x80-0x9F range). */
 const WIN_ANSI_EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'.split('').map((c) => c.codePointAt(0)!));
@@ -13,7 +14,8 @@ const INVISIBLE = /[​-‏⁠︀-️﻿]/g;
  */
 export function pdfSafe(s: string): string {
   let out = '';
-  for (const ch of s.replace(/\t/g, ' ').replace(INVISIBLE, '')) {
+  // the quote's credit line uses a true minus sign, which WinAnsi lacks: a hyphen draws it
+  for (const ch of s.replace(/\t/g, ' ').replace(/\u2212/g, '-').replace(INVISIBLE, '')) {
     const c = ch.codePointAt(0)!;
     if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) || WIN_ANSI_EXTRA.has(c)) out += ch;
     else if (c >= 0x20 && !(c >= 0x7f && c <= 0x9f)) out += '?';
@@ -64,8 +66,11 @@ type Run = { text: string; font: PDFFont; x: number };
 /**
  * The client's brief as a PDF in the house look: the NinthWindow logo and a mint rule at the top, headings with a mint
  * mark, and a footer with the logo, the order number and the page count on every page. Word-wrapped across pages.
+ * With an offer (Plan 4a), the Path 2 card follows the brief: its title, its items, then its lines.
  */
-export async function briefPdf(md: string, meta: { number: number; firstName: string | null; date: string }): Promise<Uint8Array> {
+export async function briefPdf(
+  md: string, meta: { number: number; firstName: string | null; date: string; offer?: OfferCard | null },
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(`NinthWindow brief, order #${meta.number}`);
   doc.setProducer('NinthWindow');
@@ -205,6 +210,27 @@ export async function briefPdf(md: string, meta: { number: number; firstName: st
         gapBelow(2);
       });
       gapBelow(5);
+    }
+  }
+  if (meta.offer) {
+    // The Path 2 card: a heading with the mint mark, the items as a list, then the quote lines
+    const plain = (text: string, bold = false): Token[] => tokens([{ text, bold }]);
+    gapBelow(10);
+    rule();
+    gapBelow(6);
+    room(SIZES[2] * 1.4 + 24);
+    page.drawRectangle({ x: M - 12, y: y - SIZES[2] * 1.4 - 2, width: 4, height: SIZES[2] * 0.95, color: MINT });
+    paragraph(plain(meta.offer.title, true), SIZES[2]);
+    gapBelow(4);
+    for (const item of meta.offer.items) {
+      const inl = parseMarkdown(item).flatMap((b) => (b.t === 'p' || b.t === 'h' ? b.inl : []));
+      paragraph(tokens(inl.length ? inl : [{ text: item }]), 11, 18, { text: '•', width: 14 });
+      gapBelow(2);
+    }
+    if (meta.offer.items.length) gapBelow(5);
+    for (const line of meta.offer.lines) {
+      paragraph(plain(line, line.startsWith('Total:')), 11);
+      gapBelow(3);
     }
   }
   // Footer on every page: a small logo, the order number, and the page count

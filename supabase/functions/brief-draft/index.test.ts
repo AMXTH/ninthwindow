@@ -12,6 +12,7 @@ const answer = (obj: unknown, stop = 'end_turn') =>
 const DRAFT = {
   brief: "# Sam's plant app\n\nIt reminds you to water. Questions: sam@example.com", buildPlan: '## Screens\n\n1. Home',
   fit: 'fits', fitNote: '', title: "Sam's plants",
+  estimateHours: 7, suggestions: ['**Streaks**: a flame for each day you water', "**Photos**: see Sam's plants grow"],
 };
 
 async function setup(claude: Claude = () => answer(DRAFT), stage = 'submitted') {

@@ -1,5 +1,7 @@
-import { assertEquals } from 'jsr:@std/assert@1';
-import { createDb } from './db.ts';
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { createDb, createFakeDb } from './db.ts';
+import { seedOrder, T0 } from './orderTestKit.ts';
+import { priceQuote } from './quote.ts';
 
 Deno.test('uploadBriefPdf writes a new object to the private briefs bucket (no upsert)', async () => {
   const calls: { url: string; method: string; upsert: string | null; type: string | null }[] = [];
@@ -14,4 +16,81 @@ Deno.test('uploadBriefPdf writes a new object to the private briefs bucket (no u
   assertEquals(calls[0]!.url, 'https://proj.supabase.co/storage/v1/object/briefs/11111111-2222-3333-4444-555555555555/v2-abc.pdf');
   assertEquals(calls[0]!.upsert, 'false');
   assertEquals(calls[0]!.type, 'application/pdf');
+});
+
+// Plan 4a Task 6: the Path 2 offer (0032; pgTAP is the source of truth, the fake mirrors it)
+const quote = (totalCents: number, hours = 6) => ({
+  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+  totalCents, kind: 'full' as const, items: [],
+});
+
+Deno.test('fake offerPath2: inserts offered, replaces offered or cancelled, never a row past offered; cancel only offered', async () => {
+  const db = createFakeDb(() => T0);
+  const a = await seedOrder(db);
+  const b = await seedOrder(db, { number: 1002 });
+  assertEquals(await db.path2Job(a.id), null);
+  await db.offerPath2(a.id, 1, quote(26900), '2026-12-18');
+  const j = (await db.path2Job(a.id))!;
+  assertEquals([j.orderId, j.state, j.quote.totalCents, j.eta, j.firstSession, j.secondSession], [a.id, 'offered', 26900, '2026-12-18', null, null]);
+  await db.offerPath2(a.id, 2, quote(33000), '2026-12-19');
+  assertEquals((await db.path2Job(a.id))!.quote.totalCents, 33000);
+  assertEquals(db.path2Jobs.length, 1);
+  assertEquals(db.path2Jobs[0]!.brief_id, 2);
+  // the client chose: the row is frozen
+  db.path2Jobs[0]!.state = 'queued';
+  await db.offerPath2(a.id, 3, quote(99900), '2027-01-05');
+  assertEquals([(await db.path2Job(a.id))!.quote.totalCents, (await db.path2Job(a.id))!.eta], [33000, '2026-12-19']);
+  assertEquals(await db.cancelPath2Offer(a.id), false);
+  assertEquals((await db.path2Job(a.id))!.state, 'queued');
+  // cancelled, then offered again
+  await db.offerPath2(b.id, 4, quote(12000), '2026-12-30');
+  assertEquals(await db.cancelPath2Offer(b.id), true);
+  assertEquals((await db.path2Job(b.id))!.state, 'cancelled');
+  await db.offerPath2(b.id, 5, quote(13000), '2026-12-31');
+  assertEquals([(await db.path2Job(b.id))!.state, (await db.path2Job(b.id))!.quote.totalCents], ['offered', 13000]);
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'path2_offered').length, 4);
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'path2_cancelled').length, 1);
+});
+
+Deno.test('fake path2HoursAhead: the hours of queued, awaiting_first and in_progress jobs', async () => {
+  const db = createFakeDb(() => T0);
+  assertEquals(await db.path2HoursAhead(), 0);
+  const states = ['offered', 'queued', 'awaiting_first', 'in_progress', 'awaiting_second', 'complete', 'cancelled'];
+  for (const [i, state] of states.entries()) {
+    const o = await seedOrder(db, { number: 1100 + i });
+    await db.offerPath2(o.id, i + 1, quote(10000, i + 1), '2026-12-20');
+    db.path2Jobs.at(-1)!.state = state;
+  }
+  assertEquals(await db.path2HoursAhead(), 2 + 3 + 4);
+});
+
+Deno.test('createDb: offer_path2 and cancel_path2_offer rpc; path2_jobs reads', async () => {
+  const calls: { path: string; search: string; body: unknown; method: string }[] = [];
+  const job = {
+    id: 9, order_id: 'o1', state: 'queued', quote: quote(26900), eta: '2026-12-18', first_session: null, second_session: 'cs_2',
+  };
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    calls.push({ path: u.pathname, search: decodeURIComponent(u.search), method: r.method, body: r.method === 'POST' ? await r.json() : null });
+    if (u.pathname === '/rest/v1/rpc/offer_path2' || u.pathname === '/rest/v1/rpc/cancel_path2_offer') return Response.json(true);
+    if (u.pathname === '/rest/v1/path2_jobs') {
+      if (u.searchParams.has('order_id')) return Response.json([job]);
+      return Response.json([{ quote: { hours: 6 } }, { quote: { hours: 2.5 } }, { quote: {} }]);
+    }
+    return Response.json(null);
+  }) as unknown as typeof fetch;
+  const db = createDb('https://proj.supabase.co', 'service-key', f);
+  await db.offerPath2('o1', 3, quote(26900), '2026-12-18');
+  assertEquals(await db.cancelPath2Offer('o1'), true);
+  assertEquals(await db.path2Job('o1'), {
+    id: 9, orderId: 'o1', state: 'queued', quote: quote(26900), eta: '2026-12-18', firstSession: null, secondSession: 'cs_2',
+  });
+  assertEquals(await db.path2HoursAhead(), 8.5);
+  const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
+  assertEquals(bodies('offer_path2'), [{ p_order: 'o1', p_brief: 3, p_quote: quote(26900), p_eta: '2026-12-18' }]);
+  assertEquals(bodies('cancel_path2_offer'), [{ p_order: 'o1' }]);
+  const reads = calls.filter((c) => c.path === '/rest/v1/path2_jobs').map((c) => c.search);
+  assert(reads[0]!.includes('order_id=eq.o1'), reads[0]);
+  assert(reads[1]!.includes('state=in.(queued,awaiting_first,in_progress)'), reads[1]);
 });

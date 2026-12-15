@@ -18,6 +18,10 @@ const MAX_CARD_TITLE = 120;
 const MAX_CARD_TEXT = 1500;
 const MAX_NOTE = 500;
 const MAX_CARDS = 30;
+/** The draft's hours estimate for the quoted job, and its suggestions (an idea that fits: 2 or 3, each at most 120 characters). */
+export const MIN_ESTIMATE_HOURS = 1;
+export const MAX_ESTIMATE_HOURS = 60;
+export const MAX_SUGGESTION = 120;
 
 export const DRAFT_SCHEMA = {
   type: 'object',
@@ -27,8 +31,10 @@ export const DRAFT_SCHEMA = {
     fit: { type: 'string', enum: ['fits', 'trimmed'] },
     fitNote: { type: 'string', description: 'One line for the owner on how the idea fits the scope cap.' },
     title: { type: 'string', description: "The app's working name." },
+    estimateHours: { type: 'integer', description: "The owner's hours for the quoted job, 1 to 60." },
+    suggestions: { type: 'array', items: { type: 'string' }, description: '2 or 3 additions when the idea fits; empty when trimmed.' },
   },
-  required: ['brief', 'buildPlan', 'fit', 'fitNote', 'title'],
+  required: ['brief', 'buildPlan', 'fit', 'fitNote', 'title', 'estimateHours', 'suggestions'],
   additionalProperties: false,
 };
 
@@ -52,6 +58,8 @@ The other fields:
 - "fit": "fits" when the whole idea fits the scope cap, "trimmed" when something moved to "${LATER_HEADING}".
 - "fitNote": one short line for the owner, e.g. "Trimmed: sharing with friends needs a server; moved to Later". It may be empty when the idea fits.
 - "title": the app's working name, a few words.
+- estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. 1 to 60.
+- suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed.
 
 When the data holds an owner note and a previous draft, write a new draft that follows the note, within these rules.
 
@@ -146,6 +154,8 @@ export function buildDraftRequest(
     parts.push(`<previous_draft>\n${JSON.stringify({
       brief: clean(p.brief_md, MAX_BRIEF_CHARS, name), buildPlan: clean(p.build_plan, MAX_BUILD_PLAN_CHARS, name),
       fit: p.fit ?? '', fitNote: clean(p.fit_note, MAX_FIT_NOTE, name), title: clean(p.title, MAX_TITLE, name),
+      ...(p.estimate_hours ? { estimateHours: p.estimate_hours } : {}),
+      ...(Array.isArray(p.suggestions) ? { suggestions: p.suggestions.map((x) => clean(x, MAX_SUGGESTION, name)) } : {}),
     }, null, 1)}\n</previous_draft>`);
     parts.push(`The owner's note on the previous draft (a request about how the new draft should change):\n<owner_note>${clean(redraft.note, MAX_NOTE, name)}</owner_note>`);
   }
@@ -156,17 +166,25 @@ export function buildDraftRequest(
 const LATER_RE = new RegExp(`^#{1,6}\\s*${escapeRe(LATER_HEADING)}\\s*$`, 'm');
 
 /**
- * Checks Claude's answer (the five string fields, nothing else; lengths; fit) and cleans it: scrubOutput (emails and
- * phone numbers; code, arrows, quotes and number lists kept) and the client's first name out of every field. A trimmed draft must end with the Later section.
- * Null when anything is off. `model` is left '' for the caller to fill in.
+ * Checks Claude's answer (the five string fields, estimateHours and suggestions, nothing else; lengths; fit) and cleans
+ * it: scrubOutput (emails and phone numbers; code, arrows, quotes and number lists kept) and the client's first name out
+ * of every text. A trimmed draft must end with the Later section and has no suggestions; one that fits has 2 or 3, each
+ * 1 to 120 characters. estimateHours is a whole number, 1 to 60. Null when anything is off. `model` is left '' for the
+ * caller to fill in.
  */
 export function cleanDraft(raw: unknown, firstName: string): DraftResult | null {
   if (!isObj(raw)) return null;
   const keys = Object.keys(raw).sort().join(',');
-  if (keys !== 'brief,buildPlan,fit,fitNote,title') return null;
-  const { brief, buildPlan, fit, fitNote, title } = raw;
+  if (keys !== 'brief,buildPlan,estimateHours,fit,fitNote,suggestions,title') return null;
+  const { brief, buildPlan, fit, fitNote, title, estimateHours, suggestions } = raw;
   if (typeof brief !== 'string' || typeof buildPlan !== 'string' || typeof fitNote !== 'string' || typeof title !== 'string') return null;
   if (fit !== 'fits' && fit !== 'trimmed') return null;
+  if (typeof estimateHours !== 'number' || !Number.isInteger(estimateHours) || estimateHours < MIN_ESTIMATE_HOURS
+    || estimateHours > MAX_ESTIMATE_HOURS) return null;
+  if (!Array.isArray(suggestions) || !suggestions.every((x) => typeof x === 'string')) return null;
+  const tips = (suggestions as string[]).map((x) => removeName(scrubOutput(x.trim()), firstName).trim());
+  if (fit === 'trimmed' ? tips.length !== 0 : tips.length < 2 || tips.length > 3) return null;
+  if (tips.some((x) => !x || x.length > MAX_SUGGESTION)) return null;
   const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();
   const out = { brief: fix(brief), buildPlan: fix(buildPlan), fitNote: fix(fitNote), title: fix(title) };
   if (!out.brief || out.brief.length > MAX_BRIEF_CHARS) return null;
@@ -176,7 +194,7 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   if (out.brief !== brief.trim() || out.buildPlan !== buildPlan.trim() || out.fitNote !== fitNote.trim() || out.title !== title.trim()) {
     console.warn('draft_scrubbed'); // a reason code only
   }
-  return { ...out, fit, model: '' };
+  return { ...out, fit, estimateHours, suggestions: tips, model: '' };
 }
 
 /** The owner's alert for a draft that failed (shared by brief-draft and the hourly job): "Draft failed: write it in the Claude app: #<n>". */

@@ -270,7 +270,8 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              owner's ruling, a 5-minute signed photo URL) and the client's raw words; roundsLeft
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
  *                              Plan 3a-3: drafts (the latest 5, newest first: id, n, status, fit, fitNote, title, brief,
- *                              buildPlan, ownerNote, createdAt), addPreview, sketchUrl (the latest ok sketch), sketches
+ *                              buildPlan, ownerNote, createdAt; Plan 4a: estimateHours and suggestions, null on older
+ *                              drafts), addPreview, sketchUrl (the latest ok sketch), sketches
  *                              (newest first: id, status, createdAt), previewRefund (null, owed, refunded), and on each
  *                              brief draftId and example. With feeToo, cancel_refund also refunds the $20 preview when no
  *                              sketch was sent and it was not refunded by hand (see previewPart).
@@ -438,7 +439,7 @@ export function makeHandler(deps: Deps) {
       // plan 3a-3: the order's drafts (newest first), the Clickable preview and its $20
       drafts: draftRows.map((d) => ({
         id: d.id, n: d.n, status: d.status, fit: d.fit, fitNote: d.fit_note, title: d.title, brief: d.brief_md, buildPlan: d.build_plan,
-        ownerNote: d.owner_note, createdAt: d.created_at,
+        ownerNote: d.owner_note, createdAt: d.created_at, estimateHours: d.estimate_hours ?? null, suggestions: d.suggestions ?? null,
       })),
       addPreview: o.add_preview === true,
       sketchUrl: o.sketch_url ?? null,

@@ -1,5 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { CARDS_MORE, EMAIL_CUBE, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { CARDS_MORE, EMAIL_CUBE, offerVars, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { offerCard } from './offer.ts';
+import { priceQuote } from './quote.ts';
 import { emailCards } from './emailCards.ts';
 
 const opts = { apiKey: 'k', from: 'NinthWindow <team@ninthwindow.app>' };
@@ -285,4 +287,27 @@ Deno.test('brief emails (3a-3): an ok sketch adds the "Tap through your preview"
       assert(!part.includes('Tap through your preview'));
     }
   }
+});
+
+Deno.test('brief emails: the Path 2 card with its title, items, quote lines and finish date; none without one', () => {
+  const card = offerCard({
+    ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+    kind: 'recommended', items: ['**Streaks**: a flame <for> each day', 'Photos'],
+  }, '2026-12-18');
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    const r = renderEmail(t, { ...BRIEF_VARS, ...offerVars(card) });
+    for (const part of [r.text, r.html]) {
+      assertStringIncludes(part, 'The recommended version');
+      assertStringIncludes(part, 'Total: $269.00');
+      assertStringIncludes(part, 'Review and setup, 6 hours: $240.00');
+      assertStringIncludes(part, 'Doing it yourself');
+      assertStringIncludes(part, 'Estimated finish: Fri 18 Dec 2026');
+    }
+    assertStringIncludes(r.text, '- **Streaks**: a flame <for> each day');
+    assertStringIncludes(r.html, '<b>Streaks</b>: a flame &lt;for&gt; each day');
+    const none = renderEmail(t, { ...BRIEF_VARS, ...offerVars(null) });
+    for (const part of [none.text, none.html]) assert(!/(full|recommended) version|Total:|Estimated finish/.test(part), part);
+  }
+  assertStringIncludes(renderEmail('brief_ready', { ...BRIEF_VARS, ...offerVars({ ...card, title: 'The full version', items: [] }) }).text,
+    'The full version');
 });

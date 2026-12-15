@@ -23,8 +23,8 @@ insert into briefs(order_id, version, markdown, pdf_path, counted, created_at) v
 select is((select string_agg(column_name || ':' || data_type, ',' order by column_name) from information_schema.columns
   where table_schema = 'public' and table_name = 'brief_drafts'),
   'attempts:integer,brief_md:text,build_plan:text,created_at:timestamp with time zone,error_code:text,'
-  || 'finished_at:timestamp with time zone,fit:text,fit_note:text,id:bigint,model:text,n:integer,order_id:uuid,'
-  || 'owner_note:text,rekicks:integer,started_at:timestamp with time zone,status:text,title:text', 'brief_drafts columns');
+  || 'estimate_hours:integer,finished_at:timestamp with time zone,fit:text,fit_note:text,id:bigint,model:text,n:integer,order_id:uuid,'
+  || 'owner_note:text,rekicks:integer,started_at:timestamp with time zone,status:text,suggestions:jsonb,title:text', 'brief_drafts columns');
 select ok((select relrowsecurity from pg_class where oid = 'public.brief_drafts'::regclass)
   and not exists (select 1 from pg_policies where tablename = 'brief_drafts'), 'brief_drafts: RLS on, no policies');
 select ok(not exists (select 1 from unnest(array['anon', 'authenticated']) r
@@ -409,7 +409,7 @@ select is((select prosecdef from pg_proc where oid = 'public.auto_build_candidat
 select ok((select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
     and not has_function_privilege('authenticated', f, 'execute'))
   from unnest(array['queue_brief_draft(uuid,text)', 'claim_brief_draft(bigint)',
-    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text)', 'stale_brief_drafts()', 'draft_alert_due(uuid,timestamptz)', 'set_brief_example(bigint,boolean)',
+    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text,int,jsonb)', 'stale_brief_drafts()', 'draft_alert_due(uuid,timestamptz)', 'set_brief_example(bigint,boolean)',
     'example_briefs(int)', 'set_preview_refund(uuid,text)', 'send_brief(uuid,int,text,text,boolean,bigint)',
     'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)', 'auto_build_candidates()']) f),
   'the 0029 functions: service_role only');

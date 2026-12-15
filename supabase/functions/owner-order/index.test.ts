@@ -584,7 +584,8 @@ Deno.test('delete_test: busy while a build is open (nothing removed); a storage 
 
 // ---------- Plan 3a-3 Task 6: drafts, Redraft, examples, the preview's money ----------
 
-const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5' };
+const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5',
+  estimateHours: 12, suggestions: [] };
 /** A finished draft of the order: queued, claimed, then ready (or failed with an error code). */
 async function draft(s: ReturnType<typeof setupOwner>, orderId: string, note: string | null, ok = true) {
   const { draftId } = await s.db.queueBriefDraft(orderId, note);
@@ -625,10 +626,11 @@ Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sket
   assertEquals(body.drafts.map((d: { n: number }) => d.n), [5, 4, 3, 2, 1]);
   assertEquals(body.drafts[0], {
     id: 5, n: 5, status: 'failed', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: 'bolder', createdAt: T0ISO,
+    estimateHours: null, suggestions: null,
   });
   assertEquals(body.drafts[4], {
     id: first, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', brief: READY.brief, buildPlan: READY.buildPlan,
-    ownerNote: null, createdAt: T0ISO,
+    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [],
   });
   assertEquals([body.addPreview, body.sketchUrl, body.previewRefund], [true, 'https://sketch.nw-abcdefghij.pages.dev', null]);
   assertEquals(body.sketches, [{ id: 2, status: 'starting', createdAt: T0ISO }, { id: 1, status: 'ok', createdAt: T0ISO }], 'newest first');

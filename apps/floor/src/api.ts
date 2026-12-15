@@ -111,6 +111,8 @@ export type DraftStatus = 'queued' | 'running' | 'ready' | 'failed';
 export type BriefDraft = {
   id: number; n: number; status: DraftStatus; fit: 'fits' | 'trimmed' | null; fitNote: string | null; title: string | null;
   brief: string | null; buildPlan: string | null; ownerNote: string | null; createdAt: string;
+  /** Plan 4a: the hours estimate for the quoted job and the suggestions (null on drafts made before). */
+  estimateHours?: number | null; suggestions?: string[] | null;
 };
 
 /** owner-order { orderId } */

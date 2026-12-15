@@ -2,6 +2,8 @@ export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' 
   | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed'
   // Plan 3a-2: the order path
   | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded';
+import type { OfferCard } from './offer.ts';
+
 /** A file sent with the email (Resend takes the content as base64). */
 export type EmailAttachment = { filename: string; content: Uint8Array };
 
@@ -26,6 +28,8 @@ interface Copy {
   /** Heading over the cards, when the email is given any. */
   cardsHeading?: string;
   cta?: { label: string; urlVar: string };
+  /** A boxed card after the button: a title, its items as a list, then its lines (the brief's Path 2 quote). */
+  box?: OfferCard;
   /** Lines after the button. */
   after?: string[];
   /** Plain links after those lines (a var that is empty leaves its link out). */
@@ -37,7 +41,16 @@ interface Copy {
 // Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
 // brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
 // until (the second chance's last day, spec §13: Confirm your card becomes the button), sketch (the Clickable preview's
-// address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out); hold_lapsed: until.
+// address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out), offer_title,
+// offer_items and offer_lines (the Path 2 card, Plan 4a: items and lines one per line; see offerVars); hold_lapsed: until.
+
+/** The brief email's vars for a Path 2 card (none for null: the brief goes out without one). */
+export function offerVars(card: OfferCard | null | undefined): Record<string, string> {
+  return card ? { offer_title: card.title, offer_items: card.items.join('\n'), offer_lines: card.lines.join('\n') } : {};
+}
+/** **bold** in already-escaped text (the draft's suggestions are "a bold name and a short reason"). */
+const boldMd = (html: string) => html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+const lines = (v: string | undefined) => (v ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
 
 /** Plan 3 design §5: how rounds work, in the delivery email and each "We've got your round". */
 export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
@@ -59,6 +72,7 @@ function briefCopy(subject: string, intro: string, v: Record<string, string>): C
       ...(v.hold_expired && v.until ? [`Do this by ${v.until}.`] : []),
     ],
     cta: { label: v.hold_expired && v.until ? 'Confirm your card' : 'Read and approve your brief', urlVar: 'link' },
+    ...(v.offer_title ? { box: { title: v.offer_title, items: lines(v.offer_items), lines: lines(v.offer_lines) } } : {}),
     links: [{ label: 'Tap through your preview', urlVar: 'sketch' }],
   };
 }
@@ -226,6 +240,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     ...c.lines,
     ...(c.steps ? ['What happens next', ...c.steps.map((s, i) => `${i + 1}. ${s}`)] : []),
     ...(c.cta && url ? [`${c.cta.label}: ${url}`] : []),
+    ...(c.box ? [c.box.title, ...(c.box.items.length ? [c.box.items.map((i) => `- ${i}`).join('\n')] : []), c.box.lines.join('\n')] : []),
     ...(shown.length ? [c.cardsHeading!, ...shown.map((k) => `${k.title}\n${k.text}`), ...(more ? [CARDS_MORE] : [])] : []),
     ...after,
     ...links.map((l) => `${l.label}: ${l.url}`),
@@ -244,6 +259,14 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     + (c.cta && url
       ? `<p style="margin:16px 0"><a href="${esc(url)}" style="display:inline-block;background:#3ccf9a;color:#141518;`
         + `text-decoration:none;font-weight:600;padding:12px 20px;border-radius:12px">${esc(c.cta.label)}</a></p>`
+      : '')
+    + (c.box
+      ? `<div style="background:#f4f5f7;border-radius:12px;padding:12px 14px;margin:0 0 12px">`
+        + `<h2 style="${H2};margin-top:0">${esc(c.box.title)}</h2>`
+        + (c.box.items.length
+          ? `<ul style="margin:0 0 8px;padding-left:20px;line-height:1.5">${c.box.items.map((i) => `<li>${boldMd(esc(i))}</li>`).join('')}</ul>` : '')
+        + c.box.lines.map((l) => `<p style="margin:0 0 4px;line-height:1.5${l.startsWith('Total:') ? ';font-weight:600' : ''}">${esc(l)}</p>`).join('')
+        + '</div>'
       : '')
     + (shown.length
       ? `<h2 style="${H2}">${esc(c.cardsHeading!)}</h2>`
