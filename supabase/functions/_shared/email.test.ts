@@ -1,5 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { CARDS_MORE, EMAIL_CUBE, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { CARDS_MORE, EMAIL_CUBE, offerVars, REPLY_TO, renderEmail, sendEmail } from './email.ts';
+import { offerCard } from './offer.ts';
+import { priceQuote } from './quote.ts';
 import { emailCards } from './emailCards.ts';
 
 const opts = { apiKey: 'k', from: 'NinthWindow <team@ninthwindow.app>' };
@@ -32,6 +34,7 @@ Deno.test('order_received lists the 3 steps, the request and the reply line', ()
   const cards = [{ title: 'What it is for', text: 'Track my plants' }, { title: 'Who uses it', text: 'Just me' }];
   const { html, text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001' }, cards);
   assertStringIncludes(html, 'What happens next');
+  assertStringIncludes(html, 'Your brief will be ready in up to 24 hours, often sooner.');
   assertEquals(html.match(/<li/g)?.length, 3);
   assertStringIncludes(html, 'What you asked for');
   assertStringIncludes(html, 'What it is for');
@@ -284,4 +287,81 @@ Deno.test('brief emails (3a-3): an ok sketch adds the "Tap through your preview"
       assert(!part.includes('Tap through your preview'));
     }
   }
+});
+
+Deno.test('brief emails: the Path 2 card with its title, items, quote lines and finish date; none without one', () => {
+  const card = offerCard({
+    ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+    kind: 'recommended', items: ['**Streaks**: a flame <for> each day', 'Photos'],
+  }, '2026-12-18');
+  for (const t of ['brief_ready', 'brief_updated'] as const) {
+    const r = renderEmail(t, { ...BRIEF_VARS, ...offerVars(card) });
+    for (const part of [r.text, r.html]) {
+      assertStringIncludes(part, 'The recommended version');
+      assertStringIncludes(part, 'Total: $269.00');
+      assertStringIncludes(part, 'Review and setup, 6 hours: $240.00');
+      assertStringIncludes(part, 'Doing it yourself');
+      assertStringIncludes(part, 'Estimated finish: Fri 18 Dec 2026');
+    }
+    assertStringIncludes(r.text, '- **Streaks**: a flame <for> each day');
+    assertStringIncludes(r.html, '<b>Streaks</b>: a flame &lt;for&gt; each day');
+    const none = renderEmail(t, { ...BRIEF_VARS, ...offerVars(null) });
+    for (const part of [none.text, none.html]) assert(!/(full|recommended) version|Total:|Estimated finish/.test(part), part);
+  }
+  assertStringIncludes(renderEmail('brief_ready', { ...BRIEF_VARS, ...offerVars({ ...card, title: 'The full version', items: [] }) }).text,
+    'The full version');
+});
+
+Deno.test('path2_started: "Your full build is starting" with the pay link and the half amount; the order page as a fallback', () => {
+  const v = { link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_1', amount: '$135.00', number: '1007' };
+  const r = renderEmail('path2_started', v);
+  assertEquals(r.subject, 'Your full build is starting');
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, '$135.00');
+    assertStringIncludes(part, 'order #1007');
+    assertStringIncludes(part, 'Pay the first half');
+  }
+  assertStringIncludes(r.text, 'Pay the first half: https://checkout.stripe.com/c/pay/cs_1');
+  assertStringIncludes(r.text, 'Open your order page: https://ninthwindow.app/#order-t');
+  // no Checkout page just now: the button goes to the order page (its Pay the first half makes one)
+  const none = renderEmail('path2_started', { ...v, pay: '' });
+  assertStringIncludes(none.text, 'Pay the first half: https://ninthwindow.app/#order-t');
+  assert(!none.text.includes('checkout.stripe.com'));
+});
+
+Deno.test('path2_ready: "Your app is ready: pay the second half when you\'re happy" with the second link and amount', () => {
+  const v = { link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_2', amount: '$134.00', number: '1007' };
+  const r = renderEmail('path2_ready', v);
+  assertEquals(r.subject, "Your app is ready: pay the second half when you're happy");
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, '$134.00');
+    assertStringIncludes(part, 'Pay the second half');
+  }
+  assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
+  assertStringIncludes(renderEmail('path2_ready', { ...v, pay: '' }).text, 'Pay the second half: https://ninthwindow.app/#order-t');
+  // no link to try it is in this email: it says the link comes separately, never "ready to try"
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, "We'll send you the link to try it");
+    assert(!part.includes('ready to try'), 'no "ready to try" without a link');
+  }
+});
+
+Deno.test('basic: the delivery email asks for one check and one fix, with no rounds wording', () => {
+  const { text, html } = renderEmail('app_delivered', { ...V, plan: 'basic', until: 'Thu 24 Dec, 4:00 pm ET' });
+  assertStringIncludes(text, "Check it works. If something's broken, tell us once and we'll fix it.");
+  assert(!text.includes('Send a round whenever'));
+});
+
+Deno.test('basic: order_received steps name the three choices and the one check, not rounds of changes', () => {
+  const { text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'basic' }, []);
+  assertStringIncludes(text, 'Build the $39 version');
+  assertStringIncludes(text, "No thanks, I'll keep my brief");
+  assertStringIncludes(text, "tell us once and we'll fix it");
+  assert(!text.includes("rounds of changes"));
+  assertStringIncludes(text, "(we charge the $24 we're holding), the bigger version if we quote one,");
+  assert(!text.includes('or the full version'));
+  const held = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', plan: 'basic', amount: '$30' }, []).text;
+  assertStringIncludes(held, "we charge the $30 we're holding");
+  const older = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'starter' }, []).text;
+  assertStringIncludes(older, "plan's rounds of changes");
 });

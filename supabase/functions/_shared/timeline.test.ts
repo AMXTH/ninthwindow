@@ -3,6 +3,7 @@ import { timelineText } from './timeline.ts';
 
 Deno.test('timelineText: the brief changes in words', () => {
   assertEquals(timelineText('brief_sent', {}), 'Brief sent');
+  assertEquals(timelineText('brief_sent', { auto: true }), 'Brief sent by itself');
   assertEquals(timelineText('brief_updated', { changes: 2, extra: false }), 'Brief changed (2 of 3)');
   assertEquals(timelineText('brief_updated', { changes: 3, extra: true }), 'Brief updated (extra)');
 });

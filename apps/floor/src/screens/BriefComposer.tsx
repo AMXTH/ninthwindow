@@ -7,6 +7,7 @@ import { safeStorage } from '@nw/lib/storage.ts';
 import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type OwnerOrder, type RedraftAnswer } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { failWords, soonStamp } from './parts.tsx';
+import { fieldsFrom, foldMode, kindOf, QuoteFold, readFields, type QuoteFields } from './QuoteFold.tsx';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** owner-brief's limit on the build plan sent with a brief. */
@@ -32,6 +33,8 @@ const ERROR_WORDS: Record<string, string> = {
   not_found: 'This order no longer exists.',
   bad_request: "The brief couldn't be read. Check it and try again.",
   limit: 'All 3 changes are used. Confirm to send it beyond the 3 changes.',
+  past_line: 'Past our line: the quote is over $1,000 at the current rate. Lower the hours or costs.',
+  bad_quote: "The quote couldn't be used (its total must be more than $0). Check its numbers.",
 };
 const REDRAFT_WORDS: Record<string, string> = {
   note: `Write what should change, in at most ${MAX_NOTE} characters.`,
@@ -105,6 +108,9 @@ type Confirm = { kind: 'limit' | 'preview'; extra: { force?: boolean; withoutPre
  * a Clickable preview order with no sketch answers no_preview, which asks "Send without the preview?" first. After a
  * send `onSent` runs (the order screen reloads and returns to the top); a brief sent meanwhile from another device
  * answers stale: `onStale` reloads the order to check, and the screen stays where it is.
+ * Plan 4a: beside the draft, the "Full version quote" fold (QuoteFold): prefilled from the draft the box came from (else
+ * the newest ready one), its total live at today's rate and margin; it goes with Send brief as `quote`, and Send is off
+ * while it can't go ("Past our line" over $1,000). Paused, or a job the client already chose: no quote is sent.
  */
 export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
@@ -130,6 +136,13 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   /** The Redraft just asked for, until the order shows it written (or failed). */
   const [waiting, setWaiting] = useState<number | null>(null);
   const ids = { tabs: useId(), text: useId(), count: useId(), file: useId(), plan: useId(), ask: useId() };
+  /** The draft the quote follows: the one the box's text came from, else the newest ready one. */
+  const src = drafts.find((d) => d.id === box.from) ?? offered;
+  const [qFields, setQFields] = useState<QuoteFields>(() => fieldsFrom(src, view.path2));
+  useEffect(() => { setQFields(fieldsFrom(src, view.path2)); }, [src?.id]); // a new draft brings its own hours and items
+  const qMode = foldMode(view.path2Settings, view.path2, order.plan);
+  const qKind = kindOf(src);
+  const quote = qMode === 'quote' && view.path2Settings ? readFields(qFields, qKind, view.path2Settings) : null;
 
   // A draft that lands while the screen is open (the 10 s look-again) meets the box as on arrival.
   useEffect(() => {
@@ -154,7 +167,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
     : beyond ? 'Send updated brief (beyond the 3 changes)' : 'Send updated brief (uses 1 of 3)';
   const tooLong = text.length > MAX_BRIEF_CHARS;
   const planTooLong = planShown.length > MAX_PLAN;
-  const ready = (tab === 'text' ? text.trim() !== '' && !tooLong : pdf !== null) && !planTooLong;
+  const ready = (tab === 'text' ? text.trim() !== '' && !tooLong : pdf !== null) && !planTooLong && !(quote && !quote.body);
   const landed = waiting !== null && drafts.some((d) => d.id === waiting && (d.status === 'ready' || d.status === 'failed'));
   const redrafting = pending !== null || (waiting !== null && !landed);
   const canRedraft = drafts.some((d) => d.status === 'ready') && drafts.length < MAX_DRAFTS && !redrafting;
@@ -183,6 +196,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           ...(box.plan !== null ? { buildPlan: box.plan } : {}),
           ...(extra.force ? { force: true } : {}),
           ...(extra.withoutPreview ? { withoutPreview: true } : {}),
+          ...(quote?.body ? { quote: quote.body } : {}),
         }),
         ...(tab === 'pdf' ? { timeoutMs: UPLOAD_TIMEOUT_MS } : {}),
       });
@@ -298,6 +312,9 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         <textarea id={ids.plan} className="nw-field fl-brief__text fl-brief__plan" value={planShown} maxLength={MAX_PLAN}
           onChange={(e) => { const p = e.target.value; setBox((b) => ({ ...b, plan: p })); setDone(null); }} />
       </div>
+
+      <QuoteFold mode={qMode} kind={qKind} fields={qFields} onFields={setQFields}
+        settings={view.path2Settings} />
 
       <div className="fl-keys">
         {canRedraft && !asking && <Key onPress={() => { setAsking(true); setAskError(null); }}>Redraft…</Key>}

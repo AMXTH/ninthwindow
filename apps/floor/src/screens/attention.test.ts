@@ -115,3 +115,22 @@ describe('nextOpen: the open sections kept on the phone until the stage changes'
     expect(nextOpen(ready, { stage: 'submitted', open: [], lit: ['brief'] }, NOW)).toEqual(set());
   });
 });
+
+describe('attention: the full build (Plan 4a)', () => {
+  const job = (state: 'queued' | 'in_progress') => ({
+    state, kind: 'full' as const, items: [], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500, lines: [],
+    eta: null, firstPaidAt: null, secondPaidAt: null,
+  });
+  const full = (state: 'queued' | 'in_progress', busy: number) =>
+    orderView({ stage: 'full_build', paymentState: 'released' }, { path2: job(state), path2Settings: { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy } });
+
+  it('a queued job lights Full build while a slot is free; not when every slot is taken, nor once in progress', () => {
+    expect(attention(full('queued', 1), NOW)).toEqual(set('path2'));
+    expect(attention(full('queued', 2), NOW)).toEqual(set());
+    expect(attention(full('in_progress', 1), NOW)).toEqual(set());
+  });
+
+  it('stage full_build opens Full build on arrival', () => {
+    expect(initialOpen(full('in_progress', 1), NOW)).toEqual(set('path2'));
+  });
+});

@@ -181,15 +181,25 @@ type RawDraft = Omit<Draft, 'uploads'> & { uploads?: unknown };
 export type TrackKind = 'open' | 'start' | 'save' | 'summary' | 'checkout';
 export type SummaryResult = { cards: SummaryCard[]; roundsLeft: number; fallback: boolean };
 /** Today's prices from the `prices` function: exactly what checkout will charge (cents; hold = total − fee). */
-export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number;
-  /** Sent only with the Clickable preview ticked: the price the client was shown for it. */
-  previewCents?: number };
-export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Record<PlanId, { totalCents: number; holdCents: number }>;
+export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: number };
+export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Partial<Record<PlanId, { totalCents: number; holdCents: number }>>;
   /** The owner has order-update texts switched on: Plan then offers the opt-in. */
-  smsEnabled?: boolean;
-  /** The Clickable preview's price in cents (same in both tiers). Missing or 0: Plan does not offer it. */
-  previewCents?: number };
-export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
+  smsEnabled?: boolean };
+export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined' | 'full_build';
+/** A Path 2 job's state (path2_jobs): offered with the brief, then queued or awaiting the first half, and on. */
+export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'complete';
+/**
+ * The brief's quoted option, frozen when the brief was sent. kind full: the client's whole idea (a trimmed brief);
+ * recommended: the brief plus our suggestions (`items`, which may hold **bold**). lines: the price lines ("Label: $x.xx"),
+ * the Total line last; diy: the do-it-yourself comparison; eta: the estimated finish (YYYY-MM-DD, Eastern); payUrl: the
+ * Checkout page for the half now due, while it is open.
+ */
+export type Path2View = {
+  kind: 'full' | 'recommended'; state: Path2State; totalCents: number; halfCents: number; items: string[]; lines: string[];
+  diy: string; eta: string | null; payUrl: string | null;
+};
+/** order-full: awaiting_first comes with the first half's Checkout page, awaiting_second with the second half's (null when it cannot be made just now); queued with the eta. */
+export type FullChoice = { state: Path2State; payUrl?: string | null; eta?: string | null };
 export type PaymentState =
   | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
 export type OrderView = {
@@ -201,7 +211,7 @@ export type OrderView = {
   feeCents: number;
   holdCents: number;
   holdExpiresAt: string | null;
-  /** When the order was made (ISO): the brief is due 72 hours later. */
+  /** When the order was made (ISO): the brief is due 24 hours later. */
   createdAt: string | null;
   summary: SummaryCard[];
   /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
@@ -245,6 +255,8 @@ export type OrderView = {
   hostedUntil?: string | null;
   /** Complete: a 10-minute signed link to the app's zip, while it is hosted. */
   downloadUrl?: string | null;
+  /** The brief's quoted full or recommended version; null or missing: none (the $39 version and No thanks only). */
+  path2?: Path2View | null;
 };
 export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
 export type OrderRound = { number: number; status: RoundStatus; dueAt: string | null };
@@ -300,7 +312,7 @@ export const api = {
     guarded<SummaryResult>('summarize', { resumeToken, mode, ...(key === undefined ? {} : { key }) }, { timeoutMs: SUMMARIZE_TIMEOUT_MS }),
   /** `quote` is what the client was shown for this plan (from `prices`): checkout answers 409 price_changed, and
    * makes no payment page, when today's price differs. */
-  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote; preview?: boolean; phone?: string; smsConsent?: boolean }) => guarded<{ url: string }>('checkout', c),
+  checkout: (c: { resumeToken: string; plan: PlanId; email: string; firstName: string; quote: SeenQuote; phone?: string; smsConsent?: boolean }) => guarded<{ url: string }>('checkout', c),
   /** Public and rate-limited: no Turnstile. */
   prices: () => call<Prices>('prices', {}),
   /** The order page token for a paid Checkout Session (Stripe's return link), once the webhook has made the order:
@@ -310,6 +322,9 @@ export const api = {
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),
   declineOrder: (orderToken: string) => call<OrderAction>('order-decline', { orderToken }),
+  /** Build the full (or recommended) version: 409 wrong_stage / no_offer, or busy while the $39 approval is being
+   * charged. Also asks again for the first half's page. */
+  chooseFull: (orderToken: string) => call<FullChoice>('order-full', { orderToken }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
   /** Connect my app, and Install: a fresh pairing code. */
   connectApp: (orderToken: string) => call<PairCode>('order-app', { orderToken, action: 'connect' }),

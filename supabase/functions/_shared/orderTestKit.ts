@@ -10,19 +10,32 @@ export interface StripeCall { method: string; path: string; key?: string }
 
 /**
  * Fake Stripe for capture / cancel / retrieve on payment intents. Every reply, 5xx included, is cached per
- * Idempotency-Key and replayed for that key, as Stripe does for 24 h.
+ * Idempotency-Key and replayed for that key, as Stripe does for 24 h. A Checkout session create takes a moment; a second
+ * request with its key while the first is still in flight gets 409 idempotency_key_in_use (not cached), as Stripe does.
  */
 export function setupOrder(opts: {
   capture?: () => StripeReply | Promise<StripeReply>;
   cancel?: () => StripeReply;
   retrieve?: () => StripeReply | Promise<StripeReply>;
+  /** POST /checkout/sessions (default: a new open session cs_p2_<n> per Idempotency-Key). */
+  session?: () => StripeReply;
+  /** GET /checkout/sessions/<id> (default: open, with its url). */
+  sessionGet?: (id: string) => StripeReply;
 } = {}) {
   const db = createFakeDb(() => T0);
   const calls: StripeCall[] = [];
   const byKey = new Map<string, StripeReply>();
+  const inFlight = new Set<string>();
   const capture = opts.capture ?? (() => ({ status: 200, body: { id: 'pi_hold_1', status: 'succeeded' } }));
   const cancel = opts.cancel ?? (() => ({ status: 200, body: { id: 'pi_hold_1', status: 'canceled' } }));
   const retrieve = opts.retrieve ?? (() => ({ status: 200, body: { id: 'pi_hold_1', status: 'requires_capture' } }));
+  /** The form bodies of the Checkout Sessions created, in order (each one Stripe really made). */
+  const sessions: URLSearchParams[] = [];
+  const session = opts.session ?? (() => {
+    const id = `cs_p2_${sessions.length - 1}`; // this session is already counted
+    return { status: 200, body: { id, url: `https://checkout.stripe.com/c/pay/${id}` } };
+  });
+  const sessionGet = opts.sessionGet ?? ((id: string) => ({ status: 200, body: { id, status: 'open', url: `https://checkout.stripe.com/c/pay/${id}` } }));
   const f = (async (url: string, init: RequestInit = {}) => {
     const headers = (init.headers ?? {}) as Record<string, string>;
     const path = url.replace('https://api.stripe.com/v1', '');
@@ -30,17 +43,27 @@ export function setupOrder(opts: {
     const key = headers['idempotency-key'];
     calls.push({ method: init.method ?? 'GET', path, key });
     const cached = key ? byKey.get(key) : undefined;
+    if (!cached && key && inFlight.has(key)) {
+      return Response.json({ error: { type: 'idempotency_error', code: 'idempotency_key_in_use' } }, { status: 409 });
+    }
     let r: StripeReply;
     if (cached) r = cached;
     else if (path === '/payment_intents/pi_hold_1/capture') r = await capture();
     else if (path === '/payment_intents/pi_hold_1/cancel') r = cancel();
     else if (path === '/payment_intents/pi_hold_1' && (init.method ?? 'GET') === 'GET') r = await retrieve();
+    else if (path === '/checkout/sessions' && init.method === 'POST') {
+      if (key) inFlight.add(key);
+      await new Promise((ok) => setTimeout(ok, 5)); // Stripe is working on it
+      if (key) inFlight.delete(key);
+      sessions.push(new URLSearchParams(String(init.body ?? '')));
+      r = session();
+    } else if (path.startsWith('/checkout/sessions/') && (init.method ?? 'GET') === 'GET') r = sessionGet(path.slice('/checkout/sessions/'.length));
     else r = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing' } } };
     if (key) byKey.set(key, r);
     return Response.json(r.body, { status: r.status });
   }) as unknown as typeof fetch;
   const env = (k: string) => ({ STRIPE_SECRET_KEY: 'sk_test_123' } as Record<string, string>)[k];
-  return { db, calls, deps: { db, fetch: f, now: () => T0, env } };
+  return { db, calls, sessions, deps: { db, fetch: f, now: () => T0, env } };
 }
 
 export async function seedOrder(db: ReturnType<typeof createFakeDb>, over: Partial<OrderRow> = {}): Promise<OrderRow> {

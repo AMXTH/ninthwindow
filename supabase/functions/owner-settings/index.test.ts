@@ -11,14 +11,15 @@ Deno.test('owner-settings: GET and POST reject non-owners', async () => {
     const s = setupOwner({ user, env: TWILIO });
     assertEquals((await makeHandler(s.deps)(ownerReq(undefined, 'GET'))).status, status);
     assertEquals((await post(s, { briefHours: 48, smsEnabled: true })).status, status);
-    assertEquals([s.db.ownerSettings.briefHours, s.db.ownerSettings.smsEnabled], [72, false]);
+    assertEquals([s.db.ownerSettings.briefHours, s.db.ownerSettings.smsEnabled], [24, false]);
   }
 });
 
 Deno.test('owner-settings: GET returns the settings', async () => {
   const s = setupOwner();
   const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
-  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 6, handoverExtra: '' });
+  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 3, handoverExtra: '' });
+  assertEquals(s.db.ownerSettings.briefAutoHours, 3, 'the brief auto-send waits 3 hours by default');
 });
 
 Deno.test('owner-settings: POST changes only the fields given and answers with all of them', async () => {
@@ -67,7 +68,7 @@ Deno.test('owner-settings: texts switch on only when every TWILIO_* secret exist
   const s = setupOwner();
   const res = await post(s, { smsEnabled: true, briefHours: 30 });
   assertEquals([res.status, await res.json()], [409, { error: 'sms_not_configured' }]);
-  assertEquals([s.db.ownerSettings.smsEnabled, s.db.ownerSettings.briefHours], [false, 72], 'nothing was written');
+  assertEquals([s.db.ownerSettings.smsEnabled, s.db.ownerSettings.briefHours], [false, 24], 'nothing was written');
   for (const missing of Object.keys(TWILIO)) {
     const rest: Record<string, string> = { ...TWILIO };
     delete rest[missing];
@@ -114,4 +115,29 @@ Deno.test('owner-settings: handoverExtra is trimmed text up to 2,000 characters;
   for (const v of ['x'.repeat(2001), 5, null]) assertEquals((await post(s, { handoverExtra: v })).status, 400);
   assertEquals((await post(s, { handoverExtra: '   ' })).status, 200);
   assertEquals(s.db.settings.handover_extra, '');
+});
+
+Deno.test('owner-settings: briefAutoHours is a whole number from 1 to 23', async () => {
+  const s = setupOwner();
+  for (const n of [1, 3, 23]) assertEquals((await post(s, { briefAutoHours: n })).status, 200, String(n));
+  assertEquals((await (await post(s, { briefAutoHours: 5 })).json()).briefAutoHours, 5);
+  for (const n of [0, 24, 2.5, '3', null]) assertEquals((await post(s, { briefAutoHours: n })).status, 400, String(n));
+  assertEquals(s.db.ownerSettings.briefAutoHours, 5);
+});
+
+Deno.test('owner-settings: path2 is the whole object (rate, margin, slots 1-5, weekly hours 1-60, paused); out of range is 400', async () => {
+  const s = setupOwner();
+  const ok = { rateCents: 5000, marginPct: 20, slots: 3, weeklyHours: 20, paused: true };
+  const res = await post(s, { path2: ok });
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).path2, ok);
+  assertEquals(s.db.ownerSettings.path2, ok);
+  for (const bad of [
+    { ...ok, slots: 0 }, { ...ok, slots: 6 }, { ...ok, slots: 2.5 }, { ...ok, weeklyHours: 0 }, { ...ok, weeklyHours: 61 },
+    { ...ok, rateCents: 999 }, { ...ok, rateCents: 50001 }, { ...ok, rateCents: 4000.5 }, { ...ok, marginPct: -1 }, { ...ok, marginPct: 101 },
+    { ...ok, paused: 'yes' }, { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15 }, { ...ok, extra: 1 }, null, [], 'x',
+  ]) {
+    assertEquals((await post(s, { path2: bad })).status, 400, JSON.stringify(bad));
+  }
+  assertEquals(s.db.ownerSettings.path2, ok, 'nothing written on a refusal');
 });

@@ -26,6 +26,17 @@ function keyDates(v: unknown): KeyDate[] | null {
   return out;
 }
 
+const int = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+const PATH2_KEYS = ['rateCents', 'marginPct', 'slots', 'weeklyHours', 'paused'];
+
+/** The whole Path 2 object, in the ranges of the settings checks (0030); null when any part is missing, extra or out of range. */
+function path2(v: unknown): OwnerSettings['path2'] | null {
+  if (!isObj(v) || Object.keys(v).length !== PATH2_KEYS.length || !PATH2_KEYS.every((k) => Object.hasOwn(v, k))) return null;
+  const { rateCents, marginPct, slots, weeklyHours, paused } = v;
+  if (!int(rateCents, 1000, 50000) || !int(marginPct, 0, 100) || !int(slots, 1, 5) || !int(weeklyHours, 1, 60) || typeof paused !== 'boolean') return null;
+  return { rateCents, marginPct, slots, weeklyHours, paused };
+}
+
 function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
   if (!isObj(v)) return null;
   const out: Partial<Record<AlertKind, string>> = {};
@@ -37,15 +48,19 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
 }
 
 /**
- * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, idleMinutes, handoverAutoHours, handoverExtra }.
+ * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, briefAutoHours, idleMinutes, handoverAutoHours,
+ * handoverExtra, path2 }.
  * POST a partial of those (owner only) changes the fields given and answers with all of them:
  *   keyDates     at most 10 of { key, label (1-60), expires (a real YYYY-MM-DD date), doc (at most 120) }
  *   alertSounds  { <alert kind>: <Pushover built-in sound> }, replacing the whole map
  *   briefHours   a whole number, 24 to 168
+ *   briefAutoHours  a whole number, 1 to 23: hours after a draft is ready before its brief goes out by itself
  *   idleMinutes  1, 5, 10, 15 or 30: minutes before the Floor signs the owner out when idle
  *   handoverAutoHours  a whole number, 1 to 47: hours after Handover ready before the handover sends by itself
  *   handoverExtra      the handover email's optional block, trimmed, at most 2,000 characters ('' removes it)
  *   smsEnabled   boolean; switching it on needs the TWILIO_* secrets (else 409 sms_not_configured)
+ *   path2        the whole Path 2 object: rateCents 1000 to 50000 (cents an hour), marginPct 0 to 100, slots (jobs in
+ *                progress at once) 1 to 5, weeklyHours 1 to 60, paused (no quote with new briefs); all whole numbers
  * 400 bad_request (an unknown field counts) writes nothing.
  */
 export function makeHandler(deps: Deps) {
@@ -56,7 +71,7 @@ export function makeHandler(deps: Deps) {
 
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req);
-    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra'].includes(k))) return bad();
+    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'briefAutoHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra', 'path2'].includes(k))) return bad();
     const patch: Partial<OwnerSettings> = {};
     if (b.smsEnabled !== undefined) {
       if (typeof b.smsEnabled !== 'boolean') return bad();
@@ -76,6 +91,11 @@ export function makeHandler(deps: Deps) {
       if (typeof b.briefHours !== 'number' || !Number.isInteger(b.briefHours) || b.briefHours < 24 || b.briefHours > 168) return bad();
       patch.briefHours = b.briefHours;
     }
+    if (b.briefAutoHours !== undefined) {
+      const h = b.briefAutoHours;
+      if (typeof h !== 'number' || !Number.isInteger(h) || h < 1 || h > 23) return bad();
+      patch.briefAutoHours = h;
+    }
     if (b.idleMinutes !== undefined) {
       if (typeof b.idleMinutes !== 'number' || !IDLE_CHOICES.includes(b.idleMinutes)) return bad();
       patch.idleMinutes = b.idleMinutes;
@@ -90,6 +110,11 @@ export function makeHandler(deps: Deps) {
       const extra = b.handoverExtra.trim();
       if ([...extra].length > MAX_EXTRA) return bad();
       patch.handoverExtra = extra;
+    }
+    if (b.path2 !== undefined) {
+      const p = path2(b.path2);
+      if (!p) return bad();
+      patch.path2 = p;
     }
     if (patch.smsEnabled === true && !['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM'].every((k) => deps.env(k))) {
       return json({ error: 'sms_not_configured' }, 409, origin);

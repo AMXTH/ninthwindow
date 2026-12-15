@@ -7,6 +7,7 @@ export const PLAN_ORDER: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_da
 export { PLAN_NAME };
 /** What each plan gives, in one line (the owner's revision model, docs/spec/business-plan.html). */
 export const PLAN_LINE: Record<PlanId, string> = {
+  basic: 'One round of fixes if something is broken.',
   starter: '3 rounds of changes within 72 hours.',
   two_weeks: 'Up to 14 rounds of changes over 2 weeks.',
   thirty_days: 'Changes any day for 30 days, up to 3 rounds a day.',

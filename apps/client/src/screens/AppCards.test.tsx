@@ -171,6 +171,41 @@ describe('AppCards, delivered', () => {
   });
 });
 
+describe('AppCards, delivered basic order: one check, one fix', () => {
+  const BASIC = { plan: 'basic', roundsLeft: 1, roundsMax: 1, rounds: [] } as Partial<OrderView>;
+  it('shows Works for me and Something\'s broken, no rounds line and no finish line', () => {
+    show(BASIC);
+    expect(btn('Works for me')).toBeTruthy();
+    expect(btn("Something's broken")).toBeTruthy();
+    expect(btn("I'm happy: finish my app")).toBeUndefined();
+    expect(host.textContent).not.toContain('rounds left');
+  });
+  it('Something\'s broken gives the hint; Works for me opens the finish sheet', async () => {
+    show(BASIC);
+    await click(btn("Something's broken"));
+    expect(document.body.textContent).toContain("Tell us what doesn't work or doesn't match your brief. For new ideas, use your notes and your own AI.");
+    await click(btn('Got it'));
+  });
+  it('Works for me finishes the app through the same sheet', async () => {
+    const fin = vi.spyOn(api, 'finishApp').mockResolvedValue(undefined as never);
+    show(BASIC);
+    await click(btn('Works for me'));
+    await click(btn('Yes, finish my app'));
+    expect(fin).toHaveBeenCalledWith('tok');
+  });
+  it('after the one round the Something\'s broken button is gone', () => {
+    show({ ...BASIC, roundsLeft: 0, rounds: [{ number: 1, status: 'delivered', dueAt: '2026-12-09T21:00:00.000Z' }] } as Partial<OrderView>);
+    expect(btn("Something's broken")).toBeUndefined();
+    expect(btn('Works for me')).toBeTruthy();
+  });
+  it('older plans keep their rounds line and finish key', () => {
+    show(ALL_BACK);
+    expect(host.textContent).toContain('rounds left');
+    expect(btn("I'm happy: finish my app")).toBeTruthy();
+    expect(btn("Something's broken")).toBeUndefined();
+  });
+});
+
 describe('AppCards, complete', () => {
   it('Download your app is the signed link, and the hosting end is named', () => {
     show({ stage: 'complete', downloadUrl: 'https://storage.test/zip?token=1', hostedUntil: '2027-01-09T15:00:00.000Z', closing: true });

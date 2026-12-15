@@ -1,5 +1,9 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { captureLogs, ownerReq, seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
+import { captureLogs, OWNER_ID, ownerReq, post, seedOrder, setupOrder, setupOwner, TOKEN } from '../_shared/orderTestKit.ts';
+import { orderLink } from '../_shared/orders.ts';
+import { orderToken } from '../_shared/orderToken.ts';
+import { quoteLines } from '../_shared/quote.ts';
+import { makeHandler as view } from '../order-view/index.ts';
 import { makeHandler } from './index.ts';
 import { makeHandler as studioReport } from '../studio-report/index.ts';
 
@@ -41,6 +45,7 @@ Deno.test('owner-order: reveal returns the contact and writes contact_revealed, 
 
 Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a timeline in plain words (unknown kinds hidden)', async () => {
   const s = setupOwner();
+  s.db.ownerSettings.briefHours = 72; // the dates below were written for a 72-hour promise
   const o = await seedOrder(s.db, {
     brief_version: 2, brief_changes: 1, brief_path: 'x/v2.pdf', answers: { ref_links: [{ url: 'https://example.com/a', note: 'like this' }, { url: 'ftp://bad' }] },
   });
@@ -92,6 +97,7 @@ Deno.test('owner-order: photo URLs are signed (5 minutes) for paths under orders
 
 Deno.test('owner-order: the list is newest first, filterable by stage, with the next deadline, at most 200', async () => {
   const s = setupOwner();
+  s.db.ownerSettings.briefHours = 72; // the dates below were written for a 72-hour promise
   await seedOrder(s.db, { number: 1, stage: 'submitted', created_at: '2026-12-01T10:00:00Z' });
   await seedOrder(s.db, { number: 2, stage: 'brief', created_at: '2026-12-03T10:00:00Z' });
   await seedOrder(s.db, { number: 3, stage: 'approved', payment_state: 'captured', created_at: '2026-12-02T10:00:00Z' });
@@ -124,7 +130,7 @@ Deno.test('owner-order: the answer carries the latest build, the plan, the app s
     build_due_at: '2026-12-09T10:00:00.000Z' });
   let body = await (await call(s, { orderId: o.id })).json();
   assertEquals([body.build, body.buildPlan, body.appSlug, body.buildDueAt, body.approvedAt, body.autoBuildHours],
-    [null, 'Make it blue', 'nw-abcdefghij', '2026-12-09T10:00:00.000Z', '2026-12-07T10:00:00.000Z', 6]);
+    [null, 'Make it blue', 'nw-abcdefghij', '2026-12-09T10:00:00.000Z', '2026-12-07T10:00:00.000Z', 3]);
   await s.db.startBuild(o.id, 'build', 'owner', null);
   await s.db.finishBuild(1, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
   await s.db.startBuild(o.id, 'build', 'auto', null);
@@ -582,7 +588,8 @@ Deno.test('delete_test: busy while a build is open (nothing removed); a storage 
 
 // ---------- Plan 3a-3 Task 6: drafts, Redraft, examples, the preview's money ----------
 
-const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5' };
+const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5',
+  estimateHours: 12, suggestions: [] };
 /** A finished draft of the order: queued, claimed, then ready (or failed with an error code). */
 async function draft(s: ReturnType<typeof setupOwner>, orderId: string, note: string | null, ok = true) {
   const { draftId } = await s.db.queueBriefDraft(orderId, note);
@@ -623,10 +630,11 @@ Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sket
   assertEquals(body.drafts.map((d: { n: number }) => d.n), [5, 4, 3, 2, 1]);
   assertEquals(body.drafts[0], {
     id: 5, n: 5, status: 'failed', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: 'bolder', createdAt: T0ISO,
+    estimateHours: null, suggestions: null,
   });
   assertEquals(body.drafts[4], {
     id: first, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', brief: READY.brief, buildPlan: READY.buildPlan,
-    ownerNote: null, createdAt: T0ISO,
+    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [],
   });
   assertEquals([body.addPreview, body.sketchUrl, body.previewRefund], [true, 'https://sketch.nw-abcdefghij.pages.dev', null]);
   assertEquals(body.sketches, [{ id: 2, status: 'starting', createdAt: T0ISO }, { id: 1, status: 'ok', createdAt: T0ISO }], 'newest first');
@@ -766,4 +774,182 @@ Deno.test('cancel_refund without feeToo never refunds the $20; a preview order n
   assertEquals([res.status, (await res.json()).refundedCents], [200, 8400]);
   assertEquals(m.refunds.map((r) => [r.intent, r.amount]), [['pi_hold_1', '8400']]);
   assertEquals(o.preview_refund, 'owed');
+});
+
+// ---------- Plan 4a Task 8: Path 2 actions (start, ready, cancel) and the job on the order ----------
+
+const P2 = {
+  claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400, laborCents: 24000,
+  subtotalCents: 25500, marginCents: 3825, totalCents: 26900, halfCents: 13500, pastLine: false, kind: 'full' as const, items: ['Sign-in'],
+};
+const P2_SECRET = 'order-token-secret-0123456789abcdef';
+
+/** The fake Stripe of setupOrder, behind the owner check, with Resend recorded. */
+function setupPath2(opts: Parameters<typeof setupOrder>[0] = {}) {
+  const s = setupOrder(opts);
+  const emails: { to: string; subject: string; text: string }[] = [];
+  const f = ((url: string, init: RequestInit = {}) => {
+    if (url.endsWith('/auth/v1/user')) return Promise.resolve(Response.json({ id: OWNER_ID }));
+    if (url === 'https://api.resend.com/emails') {
+      const b = JSON.parse(String(init.body));
+      emails.push({ to: b.to, subject: b.subject, text: b.text });
+      return Promise.resolve(Response.json({ id: 'em_1' }));
+    }
+    return s.deps.fetch(url, init);
+  }) as unknown as typeof fetch;
+  const e: Record<string, string> = {
+    SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_ANON_KEY: 'anon', OWNER_USER_ID: OWNER_ID, STRIPE_SECRET_KEY: 'sk_test_123',
+    ORDER_TOKEN_SECRET: P2_SECRET, RESEND_API_KEY: 'rk', EMAIL_FROM: 'NinthWindow <hello@ninthwindow.app>',
+  };
+  return { ...s, emails, deps: { db: s.db, fetch: f, now: s.deps.now, env: (k: string) => e[k] } };
+}
+type P2Setup = ReturnType<typeof setupPath2>;
+/** An order at full_build whose job is in `state`. */
+async function p2Order(s: P2Setup, state: string, over: Parameters<typeof seedOrder>[1] = {}) {
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released', number: 1000 + s.db.orders.length + 1, ...over });
+  await s.db.offerPath2(o.id, 1, P2, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = state;
+  return o;
+}
+const p2Call = async (s: P2Setup, body: unknown) => {
+  const res = await makeHandler(s.deps)(ownerReq(body));
+  return [res.status, await res.json()] as const;
+};
+const jobOf = (s: P2Setup, orderId: string) => s.db.path2Jobs.find((j) => j.order_id === orderId)!;
+
+Deno.test('owner-order path2_start: a queued job with a free slot -> awaiting_first, the first-half session, "Your full build is starting"', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'queued');
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_start' });
+  assertEquals([status, body.state, body.emailed], [200, 'awaiting_first', true]);
+  assertEquals(jobOf(s, o.id).state, 'awaiting_first');
+  assertEquals(s.sessions.length, 1);
+  const f = s.sessions[0]!;
+  assertEquals(f.get('line_items[0][price_data][unit_amount]'), '13500');
+  assertEquals([f.get('metadata[kind]'), f.get('metadata[half]'), f.get('metadata[orderId]')], ['path2_half', 'first', o.id]);
+  const link = orderLink(await orderToken(P2_SECRET, 'cs_1'));
+  assertEquals(f.get('success_url'), link);
+  assertEquals(s.calls.find((c) => c.path === '/checkout/sessions')!.key, `path2-first-${jobOf(s, o.id).id}-new`);
+  assertEquals(jobOf(s, o.id).first_session, 'cs_p2_0');
+  assertEquals(s.emails.length, 1);
+  assertEquals([s.emails[0]!.to, s.emails[0]!.subject], ['ann@example.com', 'Your full build is starting']);
+  assert(s.emails[0]!.text.includes('https://checkout.stripe.com/c/pay/cs_p2_0'));
+  assert(s.emails[0]!.text.includes('$135.00'));
+  assertEquals(s.db.orderEvents.filter((e) => e.order_id === o.id && e.kind === 'path2_started').length, 1);
+  // a repeat tap: no second session, no second email
+  const [again, b2] = await p2Call(s, { orderId: o.id, action: 'path2_start' });
+  assertEquals([again, b2.state], [200, 'awaiting_first']);
+  assertEquals([s.sessions.length, s.emails.length], [1, 1]);
+});
+
+Deno.test('owner-order path2_start: every slot taken -> 409 full, the job stays queued, no session, no email', async () => {
+  const s = setupPath2();
+  await p2Order(s, 'in_progress');
+  await p2Order(s, 'awaiting_second');
+  const o = await p2Order(s, 'queued');
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_start' });
+  assertEquals([status, body], [409, { error: 'full' }]);
+  assertEquals(jobOf(s, o.id).state, 'queued');
+  assertEquals([s.sessions.length, s.emails.length], [0, 0]);
+  // one more slot in Settings: it starts
+  s.db.ownerSettings.path2.slots = 3;
+  assertEquals((await p2Call(s, { orderId: o.id, action: 'path2_start' }))[0], 200);
+  // a job not queued
+  const busy = await p2Order(s, 'in_progress');
+  assertEquals(await p2Call(s, { orderId: busy.id, action: 'path2_start' }), [409, { error: 'wrong_state' }]);
+});
+
+Deno.test('Review Focus 4: a queued job started weeks later: the first-half email at Start; order-view shows payUrl only once awaiting_first', async () => {
+  const s = setupPath2();
+  const first = await p2Order(s, 'in_progress');
+  const second = await p2Order(s, 'in_progress');
+  // the client chooses the full version while both slots are taken: queued, nothing charged
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'brief', payment_state: 'released', number: 1100 });
+  await s.db.offerPath2(o.id, 1, P2, '2026-12-19');
+  assertEquals(await s.db.chooseFull(o.id), 'queued');
+  // seedOrder gives every order the same token: only o keeps it
+  for (const x of [first, second]) x.token_hash = 'other';
+  const viewNow = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  assertEquals([(await viewNow()).state, (await viewNow()).payUrl], ['queued', null]);
+  assertEquals([s.sessions.length, s.emails.length], [0, 0]);
+  // weeks later a job finishes
+  jobOf(s, first.id).state = 'complete';
+  const [status] = await p2Call(s, { orderId: o.id, action: 'path2_start' });
+  assertEquals(status, 200);
+  assertEquals(s.emails.map((e) => e.subject), ['Your full build is starting']);
+  const shown = await viewNow();
+  assertEquals([shown.state, shown.payUrl], ['awaiting_first', 'https://checkout.stripe.com/c/pay/cs_p2_0']);
+});
+
+Deno.test('owner-order path2_ready: in_progress -> awaiting_second, the second-half session (total - half), the ready email', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'in_progress');
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_ready' });
+  assertEquals([status, body.state, body.emailed], [200, 'awaiting_second', true]);
+  assertEquals(jobOf(s, o.id).state, 'awaiting_second');
+  const f = s.sessions[0]!;
+  assertEquals(f.get('line_items[0][price_data][unit_amount]'), '13400');
+  assertEquals(f.get('metadata[half]'), 'second');
+  assertEquals(s.calls.find((c) => c.path === '/checkout/sessions')!.key, `path2-second-${jobOf(s, o.id).id}-new`);
+  assertEquals(jobOf(s, o.id).second_session, 'cs_p2_0');
+  assertEquals(s.emails.map((e) => e.subject), ["Your app is ready: pay the second half when you're happy"]);
+  assert(s.emails[0]!.text.includes('$134.00'));
+  const q = await p2Order(s, 'queued');
+  assertEquals(await p2Call(s, { orderId: q.id, action: 'path2_ready' }), [409, { error: 'wrong_state' }]);
+});
+
+Deno.test('owner-order path2_cancel: before in_progress -> cancelled (stage declined at full_build; an open first session expired)', async () => {
+  const s = setupPath2();
+  const q = await p2Order(s, 'queued');
+  assertEquals((await p2Call(s, { orderId: q.id, action: 'path2_cancel' }))[0], 200);
+  assertEquals([jobOf(s, q.id).state, q.stage], ['cancelled', 'declined']);
+  const a = await p2Order(s, 'awaiting_first');
+  jobOf(s, a.id).first_session = 'cs_open';
+  const [status, body] = await p2Call(s, { orderId: a.id, action: 'path2_cancel' });
+  assertEquals([status, body.state], [200, 'cancelled']);
+  assertEquals([jobOf(s, a.id).state, a.stage], ['cancelled', 'declined']);
+  assert(s.calls.some((c) => c.method === 'POST' && c.path === '/checkout/sessions/cs_open/expire'));
+  // an offer not yet chosen: withdrawn, the order stays at brief
+  const offered = await p2Order(s, 'offered', { stage: 'brief', payment_state: 'held' });
+  assertEquals((await p2Call(s, { orderId: offered.id, action: 'path2_cancel' }))[0], 200);
+  assertEquals([jobOf(s, offered.id).state, offered.stage], ['cancelled', 'brief']);
+  // once the first half is paid it is too late
+  const p = await p2Order(s, 'in_progress');
+  assertEquals(await p2Call(s, { orderId: p.id, action: 'path2_cancel' }), [409, { error: 'wrong_state' }]);
+  assertEquals(jobOf(s, p.id).state, 'in_progress');
+  // no job at all
+  const none = await seedOrder(s.db, { number: 1999 });
+  assertEquals(await p2Call(s, { orderId: none.id, action: 'path2_cancel' }), [409, { error: 'no_job' }]);
+});
+
+Deno.test('owner-order path2_cancel: a session made after the cancel began (order-full replaced it) is the one expired', async () => {
+  const s = setupPath2();
+  const a = await p2Order(s, 'awaiting_first');
+  jobOf(s, a.id).first_session = 'cs_old';
+  const racing = Object.create(s.deps.db);
+  racing.path2Cancel = (id: string) => {
+    jobOf(s, id).first_session = 'cs_new';
+    return s.deps.db.path2Cancel(id);
+  };
+  const deps = { ...s.deps, db: racing };
+  const res = await makeHandler(deps)(ownerReq({ orderId: a.id, action: 'path2_cancel' }));
+  assertEquals(res.status, 200);
+  const expired = s.calls.filter((c) => c.path.endsWith('/expire')).map((c) => c.path);
+  assertEquals(expired, ['/checkout/sessions/cs_new/expire']);
+});
+
+Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings; the list takes stage full_build', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'queued');
+  const [status, body] = await p2Call(s, { orderId: o.id });
+  assertEquals(status, 200);
+  assertEquals(body.path2, {
+    state: 'queued', kind: 'full', items: ['Sign-in'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500,
+    lines: quoteLines(P2), eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
+  });
+  assertEquals(body.path2Settings, { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy: 0 });
+  const none = await seedOrder(s.db, { number: 1998 });
+  assertEquals((await p2Call(s, { orderId: none.id }))[1].path2, null);
+  const [ls, list] = await p2Call(s, { list: true, stage: 'full_build' });
+  assertEquals([ls, list.orders.map((r: { id: string }) => r.id)], [200, [o.id]]);
 });

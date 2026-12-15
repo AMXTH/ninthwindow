@@ -6,9 +6,7 @@ export const TOKEN = 'e2e-resume-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 /** What the `prices` function answers with the default settings (founding tier). */
 export const FOUNDING_PRICES = {
-  tier: 'founding', feeCents: 1500, previewCents: 2000,
-  plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
-    thirty_days: { totalCents: 14900, holdCents: 13400 } },
+  tier: 'founding', feeCents: 1500, plans: { basic: { totalCents: 3900, holdCents: 2400 } },
 };
 
 /**

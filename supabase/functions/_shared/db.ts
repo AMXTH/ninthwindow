@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.120.0';
 import { DEFAULT_PRICES } from './pricing.ts';
+import type { Path2Quote } from './offer.ts';
 
 export interface DraftRow {
   id: string;
@@ -154,6 +155,7 @@ export interface MissedPromise { orderId: string; number: number; plan: string |
 export const handoverZipPath = (slug: string, buildId: number) => `${slug}/handover-b${buildId}.zip`;
 /** The plan rules (0023 finish_build): plan length and round limits from the first delivery. Unknown plans get Starter's. */
 export const PLAN_RULES: Record<string, { hours: number; roundsMax: number | null; roundsPerDay: number | null }> = {
+  basic: { hours: 7 * 24, roundsMax: 1, roundsPerDay: null },
   starter: { hours: 72, roundsMax: 3, roundsPerDay: null },
   two_weeks: { hours: 14 * 24, roundsMax: 14, roundsPerDay: null },
   thirty_days: { hours: 30 * 24, roundsMax: null, roundsPerDay: 3 },
@@ -172,7 +174,11 @@ export type ExampleBrief = { markdown: string; build_plan: string; first_name: s
 /** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
 export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
 /** draftId: the draft the brief came from (0029; recorded only when it is a draft of the same order). */
-export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null }
+export interface SendBrief {
+  orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null;
+  /** Plan 4a (0031): the brief auto-send, recorded as auto: true on the brief_sent / brief_updated event. */
+  auto?: boolean;
+}
 
 /** The Clickable preview's $20 (0029): owed when the brief went out without a sketch, refunded once done by hand. */
 export type PreviewRefund = 'owed' | 'refunded';
@@ -182,9 +188,14 @@ export interface BriefDraftRow {
   id: number; order_id: string; n: number; status: DraftStatus; brief_md: string | null; build_plan: string | null;
   fit: 'fits' | 'trimmed' | null; fit_note: string | null; title: string | null; owner_note: string | null; model: string | null;
   error_code: string | null; attempts: number; created_at: string; started_at: string | null; finished_at: string | null;
+  /** Plan 4a (0032): the hours estimate for the quoted job and the suggestions (null on drafts made before). */
+  estimate_hours: number | null; suggestions: string[] | null;
 }
 /** A checked draft from Claude, ready to store. */
-export interface DraftResult { brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string }
+export interface DraftResult {
+  brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string;
+  estimateHours: number; suggestions: string[];
+}
 /** SQL queue_brief_draft (0029). draftId: the new draft (queued), or the open one / draft 1 (busy); null otherwise. */
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
 /** SQL finish_brief_draft (0029): alert when the order still waits for a brief sent since the draft was queued. */
@@ -192,6 +203,9 @@ export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
 /** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). alert is true
  * only for such a draft whose order still waits for a brief with none sent since the draft was created (finish_brief_draft's rule). */
 export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean; alert: boolean }
+/** SQL brief_auto_due (0031): an order still waiting for its first brief whose newest draft is ready, from 2 hours before
+ * its auto-send (dueAt = the draft's finishedAt + settings.brief_auto_hours). ISO times. */
+export interface BriefAutoDue { orderId: string; number: number; plan: string | null; draftId: number; finishedAt: string; dueAt: string }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -550,9 +564,64 @@ export interface Db {
   exampleBriefs(limit: number): Promise<ExampleBrief[]>;
   /** SQL set_preview_refund (0029): owed (add-on, no sketch sent, not set yet) or refunded (from owed). */
   setPreviewRefund(orderId: string, state: PreviewRefund): Promise<boolean>;
+  /** SQL offer_path2 (0032): the quote sent with a brief. Inserts the order's job in 'offered', or replaces an 'offered'
+   * or 'cancelled' one; a job past 'offered' (the client already chose) is never touched: false then. */
+  offerPath2(orderId: string, briefId: number, quote: Path2Quote, eta: string): Promise<boolean>;
+  /** SQL cancel_path2_offer (0032): an 'offered' job becomes 'cancelled'. True when it moved. */
+  cancelPath2Offer(orderId: string): Promise<boolean>;
+  /** The order's Path 2 job, or null. */
+  path2Job(orderId: string): Promise<Path2Job | null>;
+  /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
+  path2HoursAhead(): Promise<number>;
+  /** SQL choose_full (0030, 0033, 0036; row locks): the client picks the full version. Answers the job's new state
+   * ('awaiting_first' or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer' ('no_offer' too for an
+   * order whose plan is not 'basic'), or 'busy' while the $39 approval's capture (or a release) is in flight at stage
+   * brief. Leaves payment_state alone. */
+  chooseFull(orderId: string): Promise<string>;
+  /** Saves a half's Checkout session on the order's job, only while the column still holds `prev` (null: none yet), so
+   * two calls never save two sessions. True when saved. */
+  setPath2Session(orderId: string, half: 'first' | 'second', sessionId: string, prev: string | null): Promise<boolean>;
+  /** SQL path2_start (0034; row locks): the owner's Start on a queued job -> 'started' (awaiting_first), 'full' when every
+   * slot is taken, 'already' (awaiting_first), 'wrong_state' or 'no_job'. */
+  path2Start(orderId: string): Promise<Path2StartOutcome>;
+  /** SQL path2_ready (0034): in_progress -> awaiting_second: 'ready', 'already', 'wrong_state' or 'no_job'. */
+  path2Ready(orderId: string): Promise<'ready' | 'already' | 'wrong_state' | 'no_job'>;
+  /** SQL path2_cancel (0034): offered, queued or awaiting_first -> cancelled (stage full_build -> declined): 'cancelled',
+   * 'already', 'wrong_state' or 'no_job'. */
+  path2Cancel(orderId: string): Promise<'cancelled' | 'already' | 'wrong_state' | 'no_job'>;
+  /** SQL path2_paid (0034): a half's Checkout session was paid. See the migration for each outcome. */
+  path2Paid(orderId: string, half: 'first' | 'second', amountCents: number, sessionId: string): Promise<Path2PaidOutcome>;
+  /** How many Path 2 jobs are in progress (awaiting_first, in_progress, awaiting_second): the slots in use. */
+  path2Busy(): Promise<number>;
+  /** SQL brief_auto_due (0031, 0035: only drafts finished since settings.brief_auto_since), soonest first. */
+  briefAutoDue(): Promise<BriefAutoDue[]>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
+
+/** A Path 2 job (path2_jobs, 0030): the quote frozen at Send brief, the queue state and the two half payments' sessions. */
+export type Path2Job = {
+  id: number; orderId: string; state: string; quote: Path2Quote; eta: string | null; firstSession: string | null; secondSession: string | null;
+  firstPaidAt: string | null; secondPaidAt: string | null;
+};
+export type Path2StartOutcome = 'started' | 'full' | 'already' | 'wrong_state' | 'no_job';
+export type Path2PaidOutcome = 'paid' | 'already' | 'wrong_state' | 'mismatch' | 'no_job' | 'bad_half';
+/** The job states that take one of the owner's Path 2 slots. */
+export const PATH2_BUSY = ['awaiting_first', 'in_progress', 'awaiting_second'] as const;
+/** The job states that count as ahead of a new quote in the queue. */
+export const PATH2_AHEAD = ['queued', 'awaiting_first', 'in_progress'] as const;
+type Path2JobRow = {
+  id: number; order_id: string; brief_id: number | null; state: string; quote: Path2Quote; eta: string | null;
+  first_session: string | null; second_session: string | null; first_paid_at?: string | null; second_paid_at?: string | null;
+};
+const toPath2Job = (r: Path2JobRow): Path2Job => ({
+  id: r.id, orderId: r.order_id, state: r.state, quote: r.quote, eta: r.eta, firstSession: r.first_session, secondSession: r.second_session,
+  firstPaidAt: r.first_paid_at ?? null, secondPaidAt: r.second_paid_at ?? null,
+});
+const hoursOf = (q: unknown) => {
+  const h = (q as { hours?: unknown } | null)?.hours;
+  return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : 0;
+};
 
 export interface LapsedChance { id: string; number: number; plan: string | null; holdIntent: string | null }
 
@@ -570,7 +639,7 @@ export interface AlertableEvent {
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
   | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
-  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'test';
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'path2_paid' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -589,12 +658,16 @@ export interface OwnerSettings {
   keyDates: KeyDate[];
   alertSounds: Partial<Record<AlertKind, string>>;
   briefHours: number;
+  /** Hours after a draft is ready before its brief goes out by itself: 1 to 23 (0031, default 3). */
+  briefAutoHours: number;
   /** Minutes without activity before the Floor signs the owner out: 1, 5, 10, 15 or 30 (0022). */
   idleMinutes: number;
   /** Hours after Handover ready before the hourly job sends the handover by itself: 1 to 47 (0023, default 6). */
   handoverAutoHours: number;
   /** The owner's optional block for the handover email, at most 2,000 characters ('' is none) (0023). */
   handoverExtra: string;
+  /** Path 2 (the full version) owner settings (0030): rate in cents per hour, margin %, jobs in progress at once, owner hours a week, pause switch. */
+  path2: { rateCents: number; marginPct: number; slots: number; weeklyHours: number; paused: boolean };
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
@@ -603,7 +676,7 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
   + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test,'
   + 'add_preview,sketch_url,preview_refund';
-const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at';
+const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions';
 
 const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
@@ -819,7 +892,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
         p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
-        p_draft: b.draftId ?? null,
+        p_draft: b.draftId ?? null, p_auto: b.auto === true,
       })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return rows[0];
@@ -974,14 +1047,16 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,idle_minutes,handover_auto_hours,handover_extra')
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_slots,path2_weekly_hours,path2_paused')
         .eq('id', 1).single()) as {
-          sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; idle_minutes: number;
+          sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; brief_auto_hours: number; idle_minutes: number;
           handover_auto_hours: number; handover_extra: string | null;
+          path2_rate_cents: number; path2_margin_pct: number; path2_slots: number; path2_weekly_hours: number; path2_paused: boolean;
         };
       return {
-        smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, idleMinutes: r.idle_minutes,
+        smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, briefAutoHours: r.brief_auto_hours, idleMinutes: r.idle_minutes,
         handoverAutoHours: r.handover_auto_hours, handoverExtra: r.handover_extra ?? '',
+        path2: { rateCents: r.path2_rate_cents, marginPct: r.path2_margin_pct, slots: r.path2_slots, weeklyHours: r.path2_weekly_hours, paused: r.path2_paused },
       };
     },
     async updateOwnerSettings(p) {
@@ -990,9 +1065,14 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.keyDates !== undefined) row.key_dates = p.keyDates;
       if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
       if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
+      if (p.briefAutoHours !== undefined) row.brief_auto_hours = p.briefAutoHours;
       if (p.idleMinutes !== undefined) row.idle_minutes = p.idleMinutes;
       if (p.handoverAutoHours !== undefined) row.handover_auto_hours = p.handoverAutoHours;
       if (p.handoverExtra !== undefined) row.handover_extra = p.handoverExtra;
+      if (p.path2 !== undefined) {
+        row.path2_rate_cents = p.path2.rateCents; row.path2_margin_pct = p.path2.marginPct; row.path2_slots = p.path2.slots;
+        row.path2_weekly_hours = p.path2.weeklyHours; row.path2_paused = p.path2.paused;
+      }
       if (Object.keys(row).length === 0) return;
       must(await sb.from('settings').update(row).eq('id', 1));
     },
@@ -1230,6 +1310,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('finish_brief_draft', {
         p_id: id, p_ok: ok, p_brief: ok ? r.brief : null, p_plan: ok ? r.buildPlan : null, p_fit: ok ? r.fit : null,
         p_fit_note: ok ? r.fitNote : null, p_title: ok ? r.title : null, p_model: r.model, p_error: ok ? null : r.error,
+        p_estimate_hours: ok ? r.estimateHours : null, p_suggestions: ok ? r.suggestions : null,
       })) as DraftFinishOutcome;
     },
     async staleBriefDrafts() {
@@ -1252,6 +1333,58 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async setPreviewRefund(orderId, state) {
       return must(await sb.rpc('set_preview_refund', { p_order: orderId, p_state: state })) === true;
     },
+    async offerPath2(orderId, briefId, quote, eta) {
+      return must(await sb.rpc('offer_path2', { p_order: orderId, p_brief: briefId, p_quote: quote, p_eta: eta })) === true;
+    },
+    async cancelPath2Offer(orderId) {
+      return must(await sb.rpc('cancel_path2_offer', { p_order: orderId })) === true;
+    },
+    async path2Job(orderId) {
+      const r = must(await sb.from('path2_jobs').select('id,order_id,brief_id,state,quote,eta,first_session,second_session,first_paid_at,second_paid_at')
+        .eq('order_id', orderId).maybeSingle()) as Path2JobRow | null;
+      return r ? toPath2Job(r) : null;
+    },
+    async path2HoursAhead() {
+      const rows = (must(await sb.from('path2_jobs').select('quote').in('state', [...PATH2_AHEAD])) as { quote: unknown }[] | null) ?? [];
+      return rows.reduce((n, r) => n + hoursOf(r.quote), 0);
+    },
+    async chooseFull(orderId) {
+      const r = must(await sb.rpc('choose_full', { p_order: orderId }));
+      if (typeof r !== 'string') throw new Error('db_error');
+      return r;
+    },
+    async setPath2Session(orderId, half, sessionId, prev) {
+      const col = half === 'first' ? 'first_session' : 'second_session';
+      const q = sb.from('path2_jobs').update({ [col]: sessionId, updated_at: new Date().toISOString() }).eq('order_id', orderId);
+      const rows = must(await (prev === null ? q.is(col, null) : q.eq(col, prev)).select('id')) as unknown[] | null;
+      return (rows?.length ?? 0) > 0;
+    },
+    async path2Start(orderId) {
+      return must(await sb.rpc('path2_start', { p_order: orderId })) as Path2StartOutcome;
+    },
+    async path2Ready(orderId) {
+      return must(await sb.rpc('path2_ready', { p_order: orderId })) as 'ready' | 'already' | 'wrong_state' | 'no_job';
+    },
+    async path2Cancel(orderId) {
+      return must(await sb.rpc('path2_cancel', { p_order: orderId })) as 'cancelled' | 'already' | 'wrong_state' | 'no_job';
+    },
+    async path2Paid(orderId, half, amountCents, sessionId) {
+      return must(await sb.rpc('path2_paid', { p_order: orderId, p_half: half, p_amount: amountCents, p_session: sessionId })) as Path2PaidOutcome;
+    },
+    async path2Busy() {
+      const { count, error } = await sb.from('path2_jobs').select('id', { count: 'exact', head: true }).in('state', [...PATH2_BUSY]);
+      if (error) throw new Error('db_error');
+      return count ?? 0;
+    },
+    async briefAutoDue() {
+      const rows = (must(await sb.rpc('brief_auto_due')) as {
+        order_id: string; number: number; plan: string | null; draft_id: number; finished_at: string; due_at: string;
+      }[] | null) ?? [];
+      return rows.map((r) => ({
+        orderId: r.order_id, number: r.number, plan: r.plan, draftId: r.draft_id,
+        finishedAt: new Date(r.finished_at).toISOString(), dueAt: new Date(r.due_at).toISOString(),
+      }));
+    },
   };
 }
 
@@ -1271,7 +1404,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   orders: OrderRow[];
   orderEvents: FakeOrderEvent[];
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
-  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number; handover_extra: string };
+  settings: {
+    prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number;
+    handover_extra: string; brief_auto_since: string;
+  };
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
   /** The owner's settings, but for handoverAutoHours and handoverExtra (in `settings`). */
@@ -1279,6 +1415,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   /** Brief rows; draft_id and example may be left out (null and false). */
   briefs: FakeBrief[];
   briefDrafts: BriefDraftRow[];
+  /** path2_jobs rows (0030). */
+  path2Jobs: Path2JobRow[];
   /** The `briefs` bucket: path -> bytes (an upload to an existing path fails: no upsert). */
   briefObjects: Map<string, Uint8Array>;
   /** Creation times (ISO) for tests: a path missing here counts as created now. */
@@ -1302,8 +1440,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const orderEvents: FakeOrderEvent[] = [];
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = {
-    prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 6 as number | null,
-    handover_auto_hours: 6, handover_extra: '',
+    prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 3 as number | null,
+    handover_auto_hours: 3, handover_extra: '',
+    /** 0035: the brief auto-send lists only drafts finished at or after this (the deploy). The fake starts at the epoch. */
+    brief_auto_since: '1970-01-01T00:00:00.000Z',
   };
   const builds: BuildRow[] = [];
   const rounds: RoundRow[] = [];
@@ -1322,12 +1462,15 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       { key: 'anthropic_key', label: 'Anthropic API key', expires: '2027-12-07', doc: 'setup.md §7 and §8b' },
     ],
     alertSounds: {},
-    briefHours: 72,
+    briefHours: 24,
+    briefAutoHours: 3,
     idleMinutes: 5,
+    path2: { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15, paused: false },
   };
   let alertSeq = 0;
   const briefs: FakeBrief[] = [];
   const briefDrafts: BriefDraftRow[] = [];
+  const path2Jobs: Path2JobRow[] = [];
   // SQL draft_alert_due (0029): the order still waits for a brief and none was sent since the draft was created
   const draftAlertDue = (d: BriefDraftRow) => ['submitted', 'brief'].includes(orders.find((x) => x.id === d.order_id)?.stage ?? '')
     && !briefs.some((b) => b.order_id === d.order_id && b.created_at >= d.created_at);
@@ -1505,7 +1648,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts, path2Jobs,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1769,10 +1912,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const fromStage = o.stage;
       Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
       if (version === 0) {
-        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null, draft });
+        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null, draft, auto: b.auto === true });
         return Promise.resolve({ outcome: 'sent' as const, ...next });
       }
-      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null, draft });
+      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null, draft, auto: b.auto === true });
       return Promise.resolve({ outcome: 'updated' as const, ...next });
     },
     listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
@@ -2448,7 +2591,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const row: BriefDraftRow = {
         id: briefDrafts.reduce((m, d) => Math.max(m, d.id), 0) + 1, order_id: orderId, n, status: 'queued', brief_md: null,
         build_plan: null, fit: null, fit_note: null, title: null, owner_note: note, model: null, error_code: null, attempts: 0,
-        created_at: now().toISOString(), started_at: null, finished_at: null,
+        created_at: now().toISOString(), started_at: null, finished_at: null, estimate_hours: null, suggestions: null,
       };
       briefDrafts.push(row);
       ev(orderId, 'draft_queued', { draft: row.id, n, redraft: note !== null });
@@ -2478,6 +2621,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else {
         Object.assign(d, {
           status: 'ready', brief_md: r.brief, build_plan: r.buildPlan, fit: r.fit, fit_note: r.fitNote, title: r.title, error_code: null,
+          estimate_hours: r.estimateHours, suggestions: [...r.suggestions],
         });
         ev(d.order_id, 'draft_ready', { draft: id, n: d.n, fit: r.fit, model: r.model });
       }
@@ -2532,6 +2676,139 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       o.preview_refund = state;
       ev(orderId, 'preview_refund', { state });
       return Promise.resolve(true);
+    },
+    offerPath2(orderId, briefId, quote, eta) {
+      let j = path2Jobs.find((x) => x.order_id === orderId);
+      if (j && j.state !== 'offered' && j.state !== 'cancelled') return Promise.resolve(false);
+      if (!j) {
+        j = { id: path2Jobs.reduce((m, x) => Math.max(m, x.id), 0) + 1, order_id: orderId, brief_id: null, state: 'offered', quote,
+          eta, first_session: null, second_session: null, first_paid_at: null, second_paid_at: null };
+        path2Jobs.push(j);
+      }
+      Object.assign(j, { brief_id: briefId, quote: structuredClone(quote), state: 'offered', eta });
+      ev(orderId, 'path2_offered', { job: j.id, total: quote.totalCents, eta });
+      return Promise.resolve(true);
+    },
+    cancelPath2Offer(orderId) {
+      const j = path2Jobs.find((x) => x.order_id === orderId && x.state === 'offered');
+      if (!j) return Promise.resolve(false);
+      j.state = 'cancelled';
+      ev(orderId, 'path2_cancelled', { job: j.id });
+      return Promise.resolve(true);
+    },
+    path2Job(orderId) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      return Promise.resolve(j ? structuredClone(toPath2Job(j)) : null);
+    },
+    path2HoursAhead() {
+      return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
+        .reduce((n, j) => n + hoursOf(j.quote), 0));
+    },
+    // Mirrors SQL choose_full (0030, 'busy' from 0033, plan 'basic' only from 0036; pgTAP tests the real one).
+    chooseFull(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!o) return Promise.resolve('no_offer');
+      if (o.stage === 'full_build') return Promise.resolve(j ? j.state : 'wrong_stage');
+      if (o.stage !== 'brief') return Promise.resolve('wrong_stage');
+      if (o.plan !== 'basic') return Promise.resolve('no_offer');
+      if (['capturing', 'captured', 'releasing'].includes(o.payment_state ?? '')) return Promise.resolve('busy');
+      if (!j || j.state !== 'offered') return Promise.resolve('no_offer');
+      const busy = path2Jobs.filter((x) => ['awaiting_first', 'in_progress', 'awaiting_second'].includes(x.state)).length;
+      j.state = busy >= ownerSettings.path2.slots ? 'queued' : 'awaiting_first';
+      o.stage = 'full_build';
+      ev(orderId, 'full_chosen', { job: j.id, state: j.state });
+      return Promise.resolve(j.state);
+    },
+    setPath2Session(orderId, half, sessionId, prev) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      const col = half === 'first' ? 'first_session' : 'second_session';
+      if (!j || j[col] !== prev) return Promise.resolve(false);
+      j[col] = sessionId;
+      return Promise.resolve(true);
+    },
+    // Mirrors SQL path2_start (0034; pgTAP tests the real one).
+    path2Start(orderId) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      if (j.state === 'awaiting_first') return Promise.resolve('already' as const);
+      if (j.state !== 'queued') return Promise.resolve('wrong_state' as const);
+      const busy = path2Jobs.filter((x) => (PATH2_BUSY as readonly string[]).includes(x.state)).length;
+      if (busy >= ownerSettings.path2.slots) return Promise.resolve('full' as const);
+      j.state = 'awaiting_first';
+      ev(orderId, 'path2_started', { job: j.id });
+      return Promise.resolve('started' as const);
+    },
+    // Mirrors SQL path2_ready (0034).
+    path2Ready(orderId) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      if (j.state === 'awaiting_second') return Promise.resolve('already' as const);
+      if (j.state !== 'in_progress') return Promise.resolve('wrong_state' as const);
+      j.state = 'awaiting_second';
+      ev(orderId, 'path2_ready', { job: j.id });
+      return Promise.resolve('ready' as const);
+    },
+    // Mirrors SQL path2_cancel (0034).
+    path2Cancel(orderId) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      if (j.state === 'cancelled') return Promise.resolve('already' as const);
+      if (!['offered', 'queued', 'awaiting_first'].includes(j.state)) return Promise.resolve('wrong_state' as const);
+      const from = j.state;
+      j.state = 'cancelled';
+      const o = orders.find((x) => x.id === orderId);
+      if (o && o.stage === 'full_build') o.stage = 'declined';
+      ev(orderId, 'path2_cancelled', { job: j.id, by: 'owner', from });
+      return Promise.resolve('cancelled' as const);
+    },
+    // Mirrors SQL path2_paid (0034).
+    path2Paid(orderId, half, amountCents, sessionId) {
+      if (half !== 'first' && half !== 'second') return Promise.resolve('bad_half' as const);
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      const paidAt = half === 'first' ? j.first_paid_at : j.second_paid_at;
+      const session = half === 'first' ? j.first_session : j.second_session;
+      if (paidAt && session === sessionId) return Promise.resolve('already' as const);
+      const due = half === 'first' ? j.quote.halfCents : j.quote.totalCents - j.quote.halfCents;
+      if (j.state !== (half === 'first' ? 'awaiting_first' : 'awaiting_second')) {
+        ev(orderId, 'path2_paid_unexpected', { job: j.id, half, state: j.state, amount: amountCents, session: sessionId });
+        return Promise.resolve('wrong_state' as const);
+      }
+      if (amountCents !== due) {
+        ev(orderId, 'path2_amount_mismatch', { job: j.id, half, amount: amountCents, due, session: sessionId });
+        return Promise.resolve('mismatch' as const);
+      }
+      const at = now().toISOString();
+      if (half === 'first') {
+        Object.assign(j, { first_paid_at: at, first_session: sessionId, state: 'in_progress' });
+        ev(orderId, 'path2_first_paid', { job: j.id, amount: amountCents });
+      } else {
+        Object.assign(j, { second_paid_at: at, second_session: sessionId, state: 'complete' });
+        const o = orders.find((x) => x.id === orderId);
+        if (o) o.stage = 'complete';
+        ev(orderId, 'path2_second_paid', { job: j.id, amount: amountCents });
+      }
+      return Promise.resolve('paid' as const);
+    },
+    path2Busy() {
+      return Promise.resolve(path2Jobs.filter((x) => (PATH2_BUSY as readonly string[]).includes(x.state)).length);
+    },
+    // Mirrors SQL brief_auto_due (0031, the brief_auto_since cutoff from 0035; pgTAP tests the real one).
+    briefAutoDue() {
+      const out: BriefAutoDue[] = [];
+      for (const o of orders) {
+        if (o.stage !== 'submitted' || !['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) continue;
+        if (o.add_preview && !o.sketch_url && !o.preview_refund) continue; // the owner chooses "Send without the preview?"
+        const d = briefDrafts.filter((x) => x.order_id === o.id).sort((a, b) => b.n - a.n)[0];
+        if (!d || d.status !== 'ready' || !d.finished_at) continue;
+        if (new Date(d.finished_at).getTime() < new Date(settings.brief_auto_since).getTime()) continue; // 0035: ready before the deploy
+        if (briefs.some((b) => b.order_id === o.id && b.created_at >= d.created_at)) continue;
+        const due = new Date(d.finished_at).getTime() + ownerSettings.briefAutoHours * HOUR;
+        if (due - 2 * HOUR > now().getTime()) continue;
+        out.push({ orderId: o.id, number: o.number, plan: o.plan, draftId: d.id, finishedAt: new Date(d.finished_at).toISOString(), dueAt: new Date(due).toISOString() });
+      }
+      return Promise.resolve(out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.number - b.number));
     },
   };
 }

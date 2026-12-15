@@ -1,0 +1,218 @@
+import { useId, useState, type ReactNode } from 'react';
+import type { OrderView, Path2View } from '../api.ts';
+import { Card } from '../ui/Card.tsx';
+import { HoldButton } from '../ui/HoldButton.tsx';
+import { Key } from '../ui/Key.tsx';
+import { Pill } from '../ui/Pill.tsx';
+import { dollars } from './Plan.tsx';
+
+/** A stored Eastern date (YYYY-MM-DD) as 'Fri Dec 19', read as that same day wherever the device is. */
+export function etaDay(eta: string): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+    .formatToParts(new Date(`${eta}T12:00:00Z`)).map((x) => [x.type, x.value]));
+  return `${p.weekday} ${p.month} ${p.day}`;
+}
+
+/** Whole dollars, as the buttons say them ($269). */
+const whole = (cents: number) => `$${Math.round(cents / 100)}`;
+const WORDS = ['no', 'one', 'two', 'three', 'four', 'five'];
+const TITLE = { full: 'The full version', recommended: 'The recommended version' } as const;
+
+/** **bold** in a quote item (the owner's suggestions use it), the rest as plain text. */
+function Rich({ text }: { text: string }) {
+  const parts = text.split(/\*\*(.+?)\*\*/g);
+  return <>{parts.map((p, i) => (i % 2 ? <b key={i}>{p}</b> : p))}</>;
+}
+
+/** A quote line "Label: $x.xx" as its label and amount (split at the last ": "). */
+function splitLine(line: string): [string, string] {
+  const at = line.lastIndexOf(': ');
+  return at < 0 ? [line, ''] : [line.slice(0, at), line.slice(at + 2)];
+}
+
+/** The price breakdown behind "See where the money goes", the total and the do-it-yourself comparison. */
+function MoneyFold({ p, open }: { p: Path2View; open: boolean }) {
+  const rows = p.lines.filter((l) => !l.startsWith('Total:'));
+  return (
+    <details className="nw-paths__fold" open={open || undefined}>
+      <summary className="nw-paths__summary">See where the money goes</summary>
+      <dl className="nw-paths__lines">
+        {rows.map((l) => {
+          const [label, amount] = splitLine(l);
+          return <div key={l}><dt>{label}</dt><dd>{amount}</dd></div>;
+        })}
+        <div className="nw-paths__total"><dt>Total</dt><dd>{whole(p.totalCents)}</dd></div>
+      </dl>
+      <p className="nw-paths__diy">{p.diy}</p>
+    </details>
+  );
+}
+
+type Props = {
+  view: OrderView;
+  /** The $39 version can be approved now (the hold is in place). */
+  canApprove: boolean;
+  /** The quoted version can be chosen now. */
+  canChoose: boolean;
+  canDecline: boolean;
+  busy: boolean;
+  onApprove: () => void;
+  onChoose: () => void;
+  onDecline: () => void;
+  /** Shown under the cards (an error after a tap). */
+  children?: ReactNode;
+};
+
+/**
+ * The brief stage of a $39 order (Plan 4a, mockup three-options-mockup-v2 screens 1 and 2): "Pick how you'd like it
+ * built". A full-version quote (a trimmed idea): the full card on top, then the $39 card. A recommended quote (the idea
+ * fits): the $39 card first, then the recommended card with "Our pick". No quote: the $39 card alone. Then "No thanks,
+ * I'll keep my brief" (the decline sheet). Both builds are hold to confirm.
+ */
+export function BriefPaths({ view, canApprove, canChoose, canDecline, busy, onApprove, onChoose, onDecline, children }: Props) {
+  const [hint, setHint] = useState<'basic' | 'path2' | null>(null);
+  const headId = useId();
+  const p = view.path2 && view.path2.state === 'offered' ? view.path2 : null;
+  const hold = dollars(view.holdCents);
+  const held = view.paymentState === 'held';
+  const shortPress = (which: 'basic' | 'path2') => {
+    setHint(which);
+    window.setTimeout(() => setHint((h) => (h === which ? null : h)), 2000);
+  };
+
+  const basic = (
+    <Card className="nw-paths__card" data-testid="path-basic">
+      <span className="nw-chip nw-chip--grey">Ready in days</span>
+      <h3 className="nw-paths__title">The $39 version</h3>
+      <p className="nw-paths__lede">
+        {p?.kind === 'recommended' ? 'Everything in your brief, working on your phone.' : 'The main job, working on your phone. You keep improving it with your own AI.'}
+      </p>
+      <ul className="nw-paths__items">
+        <li>Phone only, one person</li>
+        <li>Notes you can speak, ready to send to your AI</li>
+        <li>We fix it once if something's broken</li>
+      </ul>
+      <p className="nw-paths__price"><b>{hold}</b><span>{held ? 'more, already held on your card' : 'more, held on your card'}</span></p>
+      {canApprove && (
+        <>
+          <HoldButton label="Build the $39 version" tone="light" className="nw-pill--wide nw-hold--wrap" disabled={busy}
+            onHold={onApprove} onShortPress={() => shortPress('basic')} />
+          {hint === 'basic' && <p className="nw-sm nw-paths__fine" aria-live="polite">Press and hold to build the $39 version.</p>}
+        </>
+      )}
+    </Card>
+  );
+
+  const quoted = p && (
+    <Card className={`nw-paths__card${p.kind === 'recommended' ? ' nw-paths__card--pick' : ''}`} tone={p.kind === 'recommended' ? 'mint' : 'white'}
+      data-testid="path-quoted">
+      {p.kind === 'recommended' && <span className="nw-paths__badge">Our pick</span>}
+      <span className="nw-chip">{p.kind === 'recommended' ? 'Your app, plus our ideas' : 'Everything you asked for'}</span>
+      <h3 className="nw-paths__title">{TITLE[p.kind]}</h3>
+      <p className="nw-paths__lede">
+        {p.kind === 'recommended'
+          ? `Your brief, plus ${WORDS[p.items.length] ?? p.items.length} ${p.items.length === 1 ? 'thing' : 'things'} we think would make it great:`
+          : 'Your whole idea, finished by us.'}
+      </p>
+      {p.items.length > 0 && (
+        <ul className="nw-paths__items">{p.items.map((i) => <li key={i}><Rich text={i} /></li>)}</ul>
+      )}
+      <p className="nw-paths__price"><b>{whole(p.totalCents)}</b><span>after your {hold} credit</span></p>
+      <p className="nw-sm nw-paths__when">
+        Half to start, half when you're happy{p.eta && <> · Estimated finish <b className="nw-paths__eta">{etaDay(p.eta)}</b></>}
+      </p>
+      <MoneyFold p={p} open={p.kind === 'full'} />
+      {canChoose && (
+        <>
+          <HoldButton label={`Build the ${p.kind} version (${whole(p.totalCents)})`} className="nw-pill--wide nw-hold--wrap" disabled={busy}
+            onHold={onChoose} onShortPress={() => shortPress('path2')} />
+          <p className="nw-sm nw-paths__fine" aria-live="polite">
+            {hint === 'path2' ? `Press and hold to build the ${p.kind} version.`
+              : `Hold to confirm.${held ? ` Your ${hold} hold is released.` : ''}${p.kind === 'full' ? ' Nothing is charged until your build starts.' : ''}`}
+          </p>
+        </>
+      )}
+    </Card>
+  );
+
+  return (
+    <section className="nw-paths" aria-labelledby={p ? headId : undefined}>
+      {p && <h2 id={headId} className="nw-paths__head">Pick how you'd like it built</h2>}
+      {p?.kind === 'full' ? <>{quoted}{basic}</> : <>{basic}{quoted}</>}
+      {children}
+      {canDecline && (
+        <div className="nw-paths__no">
+          <Key className="nw-paths__link" act="click" onPress={onDecline}>No thanks, I'll keep my brief</Key>
+          <p className="nw-sm">{held ? `Your ${hold} hold is released. ` : ''}The brief is yours either way.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Stage full_build (mockup screen 3): the client chose the quoted version. Queued: their spot is saved, with the
+ * estimated finish and nothing to pay yet. Awaiting the first half: Pay the first half, a link to the Checkout page
+ * (or, when the page has none yet, a button that asks order-full for one). Later states: what was paid and, awaiting the
+ * second half, Pay the second half (a link to its page, or the same button when the emailed page expired).
+ */
+export function FullBuild({ view, onPayFirst, paying, error }: {
+  view: OrderView; onPayFirst: () => void; paying: boolean; error: string | null;
+}) {
+  const p = view.path2;
+  if (!p) {
+    return (
+      <Card className="nw-order__note">
+        <p className="nw-body">You chose the full version. We'll email you as it moves along.</p>
+      </Card>
+    );
+  }
+  const second = p.totalCents - p.halfCents;
+  const firstPaid = p.state === 'in_progress' || p.state === 'awaiting_second' || p.state === 'complete';
+  const paidSoFar = view.feeCents + (firstPaid ? p.halfCents : 0) + (p.state === 'complete' ? second : 0);
+  const waiting = p.state === 'queued' || p.state === 'awaiting_first';
+  const title: Record<string, string> = {
+    queued: 'Your spot is saved', awaiting_first: 'Ready to start', in_progress: "We're building it",
+    awaiting_second: 'Your app is ready', complete: 'All paid',
+  };
+  const body: Record<string, string> = {
+    queued: `You're in the queue. We'll email you the day your build starts, with the link to pay the first half (${dollars(p.halfCents)}).`,
+    awaiting_first: `Your build can start now. Pay the first half (${dollars(p.halfCents)}) and we begin.`,
+    in_progress: "First half paid. We'll email you when your app is ready to try.",
+    awaiting_second: "Try it, and pay the second half when you're happy.",
+    complete: 'Thanks! Both halves are paid.',
+  };
+  const payLabel = p.state === 'awaiting_second' ? `Pay the second half (${dollars(second)})` : `Pay the first half (${dollars(p.halfCents)})`;
+  return (
+    <>
+      <Card className="nw-full" data-testid="full-build">
+        <span className="nw-chip">{TITLE[p.kind]} · {whole(p.totalCents)}</span>
+        <h2 className="nw-paths__title">{title[p.state] ?? 'Your full build'}</h2>
+        <p className="nw-paths__lede">{body[p.state] ?? ''}</p>
+        {p.eta && p.state !== 'complete' && (
+          <div>
+            <p className="nw-full__date">{etaDay(p.eta)}</p>
+            <p className="nw-sm">Estimated finish</p>
+          </div>
+        )}
+        <div className="nw-full__money">
+          <div><span className="nw-sm">Paid so far</span><b>{dollars(paidSoFar)}</b></div>
+          <div><span className="nw-sm">Due at start</span><b>{dollars(p.halfCents)}</b></div>
+          <div><span className="nw-sm">Due at the end</span><b>{dollars(second)}</b></div>
+        </div>
+        {p.payUrl && (p.state === 'awaiting_first' || p.state === 'awaiting_second') ? (
+          <a className="nw-key nw-key--dark nw-pill nw-pill--wide nw-full__pay" href={p.payUrl}>{payLabel}</a>
+        ) : (p.state === 'awaiting_first' || p.state === 'awaiting_second') && (
+          <Pill tone="dark" wide className="nw-full__pay" disabled={paying} onPress={onPayFirst}>{paying ? 'Opening…' : payLabel}</Pill>
+        )}
+        {error && <p className="nw-error" role="alert">{error}</p>}
+      </Card>
+      {waiting && (
+        <Card className="nw-full">
+          <h2 className="nw-paths__title">Changed your mind?</h2>
+          <p className="nw-paths__lede">Nothing's charged until your build starts. Reply to any email from us to cancel.</p>
+        </Card>
+      )}
+    </>
+  );
+}

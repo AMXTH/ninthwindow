@@ -225,3 +225,10 @@ Deno.test('client_happy: news for the phone, never listed under Needs you', () =
   assert(PUSH_ONLY.has('client_happy'));
   assertEquals(alertTitle('client_happy', { number: 7, plan: 'starter' }), 'Client is happy: #7 · starter');
 });
+
+Deno.test('brief auto-send alert kinds: reminders and the auto-send only ring the phone', () => {
+  assertEquals(ALERT_STYLE.brief_auto_soon, { sound: 'echo', priority: 0 });
+  assertEquals(ALERT_STYLE.brief_auto_sent, { sound: 'cosmic', priority: 0 });
+  assert(PUSH_ONLY.has('brief_auto_soon') && PUSH_ONLY.has('brief_auto_sent'));
+  assertEquals(alertTitle('brief_auto_sent', { number: 7, plan: null }), 'Brief sent by itself · #7');
+});

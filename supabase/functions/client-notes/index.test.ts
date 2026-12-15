@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { createFakeDb, type OrderRow } from '../_shared/db.ts';
+import { createFakeDb, type OrderRow, PLAN_RULES } from '../_shared/db.ts';
 import { seedOrder } from '../_shared/orderTestKit.ts';
 import { CHECK_SYSTEM, TIDY_SYSTEM } from '../_shared/notesAi.ts';
 import { hashPairCode } from '../_shared/pairCode.ts';
@@ -301,6 +301,15 @@ Deno.test('client-notes send: 26 lines is 422 { count: 26 } without a Claude cal
   assertEquals(await call(h, { action: 'send', key: KEY, items: lines(1) }).then((x) => [x.status, x.body]), [409, { error: 'none_left' }]);
   o.closing_at = T0;
   assertEquals(await call(h, { action: 'send', key: KEY, items: lines(1) }).then((x) => [x.status, x.body]), [409, { error: 'closed' }]);
+});
+
+Deno.test('client-notes send: a basic order gets one round, then the existing none_left', async () => {
+  const { db, o, h, claude } = await setup();
+  Object.assign(o, { plan: 'basic', rounds_max: PLAN_RULES.basic.roundsMax, rounds_per_day: PLAN_RULES.basic.roundsPerDay });
+  claude.check = echoCheck;
+  assertEquals((await call(h, { action: 'send', key: KEY, items: lines(1, 'It crashes') })).status, 200);
+  assertEquals(await call(h, { action: 'send', key: KEY, items: lines(1, 'Another') }).then((x) => [x.status, x.body]), [409, { error: 'none_left' }]);
+  assertEquals(db.rounds.length, 1);
 });
 
 Deno.test('client-notes send: a photo outside this order\'s folder, a blank line or long raw words are refused', async () => {

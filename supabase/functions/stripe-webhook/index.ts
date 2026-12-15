@@ -5,7 +5,7 @@ import { dbFromEnv, type Db, type Deps, type OrderRow } from '../_shared/db.ts';
 import { emailCards } from '../_shared/emailCards.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { captureBefore, createStripe, type PaymentIntent, type Stripe, StripeError, verifyStripeSignature } from '../_shared/stripe.ts';
-import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
+import { alertForOrder, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { deadline, isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
 import { kickInBackground } from '../_shared/briefDraft.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
@@ -152,7 +152,7 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
   try {
     const vars = {
       link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0), ...(o.add_preview ? { preview: '1' } : {}),
-      until: deadline(o.second_chance_until),
+      until: deadline(o.second_chance_until), ...(o.plan ? { plan: o.plan } : {}),
     };
     const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
     await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch, cards);
@@ -205,7 +205,57 @@ async function startDraft(deps: Deps, orderId: string): Promise<void> {
   }
 }
 
+/**
+ * Plan 4a Path 2: a half of the full build was paid (a Checkout session from _shared/path2Pay.ts, metadata.kind
+ * path2_half). path2_paid (SQL, row lock) records it only when the job waits on that half and the amount is the half on
+ * the row: first -> in_progress, second -> complete and stage complete, each with a path2_paid alert ("First half paid:
+ * #n", "Second half paid: #n"). A wrong amount (path2_amount_mismatch) or a payment the job does not wait on
+ * (path2_paid_unexpected, e.g. a cancelled job) changes nothing and rings refund_needed for the owner to look at. A
+ * retried event is 'already': nothing. A session that is not paid, or names no order, is a checkout_rejected event. A
+ * paid session for an order with no job (path2_paid no_job or bad_half) is a checkout_rejected event and rings
+ * refund_needed too (on the order when it exists; deduped per session).
+ * Alerts never fail the event.
+ */
+async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
+  const m = (s.metadata ?? {}) as Record<string, unknown>;
+  const reject = (reason: string) => {
+    console.warn('checkout_rejected', reason);
+    return deps.db.addOrderEvent(null, 'checkout_rejected', { session: str(s.id), reason, stripe_event: eventId });
+  };
+  if (s.mode !== 'payment' || s.payment_status !== 'paid' || s.currency !== 'usd') return reject('path2_not_paid');
+  if (typeof m.orderId !== 'string' || !UUID_RE.test(m.orderId)) return reject('path2_order');
+  const half = m.half;
+  if (half !== 'first' && half !== 'second') return reject('path2_half');
+  if (typeof s.id !== 'string' || typeof s.amount_total !== 'number' || !Number.isSafeInteger(s.amount_total)) return reject('path2_amount');
+  const orderId = m.orderId;
+  const out = await deps.db.path2Paid(orderId, half, s.amount_total, s.id);
+  if (out === 'already') return;
+  if (out === 'no_job' || out === 'bad_half') await reject(`path2_${out}`);
+  try {
+    const o = await deps.db.getOrder(orderId);
+    const order = o ? { number: o.number, plan: o.plan } : null;
+    if (out === 'no_job' || out === 'bad_half') {
+      // the client paid (payment_status 'paid' was checked above) for a job that is not there: the owner refunds it
+      await raiseAlert(deps, {
+        orderId: o ? orderId : null, kind: 'refund_needed', dedupeKey: `path2_check:${s.id}`, order,
+        extra: 'full build payment with no job',
+      });
+    } else if (out === 'paid') {
+      const title = `${half === 'first' ? 'First' : 'Second'} half paid: #${o?.number ?? '?'}`;
+      await raiseAlert(deps, { orderId, kind: 'path2_paid', dedupeKey: `path2_paid:${half}:${orderId}`, order, title });
+    } else {
+      await raiseAlert(deps, {
+        orderId, kind: 'refund_needed', dedupeKey: `path2_check:${s.id}`, order,
+        extra: out === 'mismatch' ? 'full build payment: wrong amount' : 'full build payment not expected',
+      });
+    }
+  } catch {
+    console.warn('alert_failed', out === 'paid' ? 'path2_paid' : 'refund_needed');
+  }
+}
+
 async function onCheckoutCompleted(deps: Deps, eventId: string, s: Obj, livemode: unknown): Promise<void> {
+  if (((s.metadata ?? {}) as Record<string, unknown>).kind === 'path2_half') return onPath2Half(deps, eventId, s);
   const secret = deps.env('ORDER_TOKEN_SECRET');
   if (!secret || secret.length < 32) throw new Error('no_token_secret'); // fail closed before anything is written
   const paid = readSession(s);
@@ -268,6 +318,12 @@ async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
     // order-decline claimed declined/releasing before cancelling: this is our own release (or Stripe's expiry of a hold
     // whose cancel failed). Finish it; any other state is left alone.
     await deps.db.setPaymentState(o.id, ['releasing'], 'released', 'hold_released', { intent: id, via: 'webhook' });
+    return;
+  }
+  if (o.stage === 'full_build') {
+    // the client chose the full version (order-full), which lets the hold go: a cancelled hold is released, never expired
+    await deps.db.setPaymentState(o.id, ['releasing', 'fee_paid', 'hold_pending', 'held', 'hold_failed'], 'released', 'hold_released',
+      { intent: id, via: 'webhook' });
     return;
   }
   // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing' is:

@@ -4,6 +4,7 @@ import { createFakeDb, type OrderRow } from '../_shared/db.ts';
 import { captureLogs, seedOrder, T0 } from '../_shared/orderTestKit.ts';
 import { orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
+import { priceQuote } from '../_shared/quote.ts';
 import { makeHandler } from './index.ts';
 
 const OWNER = 'aaaaaaaa-2222-3333-4444-555555555555';
@@ -333,11 +334,14 @@ Deno.test('owner-brief: unknown order 404; not paid and wrong stage are 409 with
 
 // ---------- Plan 3a-3 Task 6: send with the draft and the build plan; the preview ----------
 
-const DRAFT = { brief: '# Plant pal', buildPlan: '## Screens', fit: 'fits' as const, fitNote: '', title: 'Plant pal', model: 'claude-opus-5-5' };
-async function readyDraft(db: ReturnType<typeof createFakeDb>, orderId: string) {
+const DRAFT = {
+  brief: '# Plant pal', buildPlan: '## Screens', fit: 'fits' as 'fits' | 'trimmed', fitNote: '', title: 'Plant pal', model: 'claude-opus-5-5',
+  estimateHours: 8, suggestions: ['**Streaks**: a flame for each day you water', '**Photos**: see each plant grow'],
+};
+async function readyDraft(db: ReturnType<typeof createFakeDb>, orderId: string, over: Partial<typeof DRAFT> = {}) {
   const { draftId } = await db.queueBriefDraft(orderId, null);
   await db.claimBriefDraft(draftId!);
-  await db.finishBriefDraft(draftId!, DRAFT);
+  await db.finishBriefDraft(draftId!, { ...DRAFT, ...over });
   return draftId!;
 }
 
@@ -430,4 +434,139 @@ Deno.test('owner-brief: bad draftId, buildPlan or withoutPreview are 400', async
     assertEquals(r.status, 400, JSON.stringify(extra).slice(0, 60));
   }
   assertEquals(s.db.briefs.length, 0);
+});
+
+// Plan 4a Task 6: Send brief freezes the Path 2 quote
+const QUOTE = { hours: 6, claudeCents: 1500, hostingCents: 0 };
+const send = (s: ReturnType<typeof setup>, o: OrderRow, extra: Record<string, unknown> = {}, v = 0) =>
+  s.handler(req({ orderId: o.id, expectedVersion: v, markdown: '# Plant pal', ...extra }));
+
+Deno.test('owner-brief: with a quote: the worked example frozen on the job row (26900), the full version card in the email', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const draftId = await readyDraft(s.db, o.id, { fit: 'trimmed', brief: '# P\n\n## Later, if you want it\n\n- Sharing', suggestions: [] });
+  const res = await send(s, o, { draftId, quote: { ...QUOTE, items: ['Sign-in on every phone', 'Lists shared with your group'] } });
+  assertEquals(res.status, 200);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals(job.state, 'offered');
+  assertEquals([job.quote.totalCents, job.quote.halfCents, job.quote.rateCents, job.quote.marginPct, job.quote.creditCents, job.quote.hours],
+    [26900, 13500, 4000, 15, 2400, 6]);
+  assertEquals([job.quote.kind, job.quote.items], ['full', ['Sign-in on every phone', 'Lists shared with your group']]);
+  // 6 hours at 15 a week, nothing ahead: 3 days after Sun 6 Dec (ET)
+  assertEquals(job.eta, '2026-12-09');
+  assertEquals(s.db.path2Jobs[0]!.brief_id, s.db.briefs[0]!.id);
+  const [mail] = emails(s.calls);
+  for (const part of [mail.text, mail.html]) {
+    for (const want of ['The full version', 'Sign-in on every phone', 'Total: $269.00', 'Estimated finish: Wed 9 Dec 2026']) {
+      assert(String(part).includes(want), want);
+    }
+  }
+});
+
+Deno.test('owner-brief: an idea that fits gives the recommended version with the draft suggestions by default', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const draftId = await readyDraft(s.db, o.id);
+  assertEquals((await send(s, o, { draftId, quote: { ...QUOTE, hours: 8 } })).status, 200);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals([job.quote.kind, job.quote.items], ['recommended', DRAFT.suggestions]);
+  assert(emails(s.calls)[0].text.includes('The recommended version'));
+  // the owner may set the kind and items
+  const t = setup();
+  const p = await seed(t.db, { plan: 'basic' });
+  const d2 = await readyDraft(t.db, p.id);
+  await send(t, p, { draftId: d2, quote: { ...QUOTE, kind: 'full', items: ['Everything you asked for'] } });
+  const j2 = (await t.db.path2Job(p.id))!;
+  assertEquals([j2.quote.kind, j2.quote.items], ['full', ['Everything you asked for']]);
+  // no draft: the full version, no items
+  const u = setup();
+  const q = await seed(u.db, { plan: 'basic' });
+  await send(u, q, { quote: QUOTE });
+  assertEquals([(await u.db.path2Job(q.id))!.quote.kind, (await u.db.path2Job(q.id))!.quote.items], ['full', []]);
+});
+
+Deno.test('owner-brief: the queue ahead pushes the finish date out', async () => {
+  const s = setup();
+  const ahead = await seed(s.db, { plan: 'basic', number: 1002 });
+  const q24 = priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 24, rateCents: 4000, marginPct: 15, creditCents: 2400 });
+  await s.db.offerPath2(ahead.id, 1, { ...q24, kind: 'full', items: [] }, '2026-12-20');
+  s.db.path2Jobs[0]!.state = 'in_progress';
+  const o = await seed(s.db, { plan: 'basic' });
+  await send(s, o, { quote: QUOTE });
+  // (24 + 6) / 15 weeks = 14 days after 6 Dec
+  assertEquals((await s.db.path2Job(o.id))!.eta, '2026-12-20');
+});
+
+Deno.test('owner-brief: an update replaces an offered quote at the new rate; a job past offered keeps its quote (Review Focus 3)', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  await send(s, o, { quote: QUOTE });
+  s.db.ownerSettings.path2.rateCents = 5000;
+  assertEquals((await send(s, o, { quote: QUOTE }, 1)).status, 200);
+  assertEquals((await s.db.path2Job(o.id))!.quote.totalCents, 33800, 'offered: replaced at $50/h');
+  // the client chose already (the row is queued): a later send leaves it alone
+  s.db.path2Jobs[0]!.state = 'queued';
+  s.db.ownerSettings.path2.rateCents = 9000;
+  assertEquals((await send(s, o, { quote: QUOTE }, 2)).status, 200);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals([job.state, job.quote.totalCents, job.quote.rateCents], ['queued', 33800, 5000]);
+  assert(emails(s.calls)[2].text.includes('Total: $338.00'), 'the email shows the frozen quote');
+  // and a send without a quote never cancels it
+  assertEquals((await send(s, o, {}, 3)).status, 200);
+  assertEquals((await s.db.path2Job(o.id))!.state, 'queued');
+});
+
+Deno.test('owner-brief: past our line at 30 hours is 400 past_line; a total under $2 is 400 bad_quote; nothing sent', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const r = await send(s, o, { quote: { ...QUOTE, hours: 30 } });
+  assertEquals(r.status, 400);
+  assertEquals(await r.json(), { error: 'past_line' });
+  const z = await send(s, o, { quote: { hours: 0.1, claudeCents: 0, hostingCents: 0 } });
+  assertEquals(z.status, 400);
+  assertEquals(await z.json(), { error: 'bad_quote' });
+  assertEquals([s.db.briefs.length, s.db.briefObjects.size, s.db.path2Jobs.length, emails(s.calls).length], [0, 0, 0, 0]);
+});
+
+Deno.test('owner-brief: bad quote bodies are 400 bad_request', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  for (const quote of [5, { ...QUOTE, hours: 0 }, { ...QUOTE, hours: 61 }, { ...QUOTE, hours: '6' }, { ...QUOTE, claudeCents: -1 },
+    { ...QUOTE, claudeCents: 1.5 }, { ...QUOTE, hostingCents: undefined }, { ...QUOTE, kind: 'gold' }, { ...QUOTE, items: 'x' },
+    { ...QUOTE, items: ['x'.repeat(121)] }, { ...QUOTE, items: Array(11).fill('x') }, { ...QUOTE, items: [5] }]) {
+    const r = await send(s, o, { quote });
+    assertEquals(r.status, 400, JSON.stringify(quote).slice(0, 80));
+    assertEquals(await r.json(), { error: 'bad_request' });
+  }
+  assertEquals(s.db.briefs.length, 0);
+});
+
+Deno.test('owner-brief: paused, or no quote: no card in the email and an offered row is cancelled', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  await send(s, o, { quote: QUOTE });
+  s.db.ownerSettings.path2.paused = true;
+  assertEquals((await send(s, o, { quote: QUOTE }, 1)).status, 200);
+  assertEquals((await s.db.path2Job(o.id))!.state, 'cancelled');
+  const mail = emails(s.calls)[1];
+  for (const part of [mail.text, mail.html]) assert(!/full version|Total:|Estimated finish/.test(String(part)), 'no card');
+  // unpaused, with a quote again: offered again; then an update without one cancels it
+  s.db.ownerSettings.path2.paused = false;
+  await send(s, o, { quote: QUOTE }, 2);
+  assertEquals((await s.db.path2Job(o.id))!.state, 'offered');
+  await send(s, o, {}, 3);
+  assertEquals((await s.db.path2Job(o.id))!.state, 'cancelled');
+  assert(!emails(s.calls)[3].text.includes('Total:'));
+});
+
+Deno.test('owner-brief: quote items never carry a newline: internal whitespace collapses to single spaces (then the 120 limit)', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const res = await send(s, o, { quote: { ...QUOTE, items: ['Sign-in\non every\r\n  phone', '\tLists  shared ', '   '] } });
+  assertEquals(res.status, 200);
+  assertEquals((await s.db.path2Job(o.id))!.quote.items, ['Sign-in on every phone', 'Lists shared']);
+  // 121 characters only because of a run of spaces is within the limit once collapsed
+  const t = setup();
+  const p = await seed(t.db, { plan: 'basic' });
+  assertEquals((await send(t, p, { quote: { ...QUOTE, items: [`${'x'.repeat(60)}   ${'y'.repeat(58)}`] } })).status, 200);
 });

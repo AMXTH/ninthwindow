@@ -13,6 +13,7 @@ import { BuildPanel } from './BuildPanel.tsx';
 import { Fold } from './Fold.tsx';
 import { HandoverPanel } from './HandoverPanel.tsx';
 import { MoneyPanel } from './MoneyPanel.tsx';
+import { Path2Panel, path2Shown, path2Summary } from './Path2Panel.tsx';
 import { PreviewPanel } from './PreviewPanel.tsx';
 import { RoundsPanel } from './RoundsPanel.tsx';
 import { dollars, dueWords, failWords, Loading, roundBadge, shortDate, stamp, StagePill, useOwner } from './parts.tsx';
@@ -253,7 +254,7 @@ const CLOSE_WORDS: Record<string, string> = {
 /**
  * One order: the belt and header (always shown), then fold-out sections (plan 3a-3 §7): What they asked for (cards,
  * photos, links, Copy for Claude, Save photos), The brief (with Close for the client at stage brief), Clickable preview
- * (with the add-on), Build, Rounds or Handover, Money, Briefs sent and Timeline; then Contact client. The sections that
+ * (with the add-on), Full build (Plan 4a, when the order has a Path 2 job), Build, Rounds or Handover, Money, Briefs sent and Timeline; then Contact client. The sections that
  * need the owner are lit amber and open on arrival (`attention`, `nextOpen`). The client's email and phone are fetched
  * only when Contact client is tapped.
  */
@@ -439,6 +440,11 @@ export function Order({ id }: { id: string }) {
       {v.addPreview && briefStage && (
         <Fold {...fold('preview')} title="Clickable preview" summary={previewSummary(v)}>
           <PreviewPanel key={`preview-${o.id}`} order={v} plan={boxPlan ?? v.buildPlan ?? ''} onChanged={load.reload} />
+        </Fold>
+      )}
+      {path2Shown(v) && (
+        <Fold {...fold('path2')} title="Full build" summary={path2Summary(v.path2)}>
+          <Path2Panel key={`path2-${o.id}`} order={v} onChanged={load.reload} />
         </Fold>
       )}
       {BUILD_STAGES.includes(o.stage) && (

@@ -3,6 +3,8 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
+import { diyLine, quoteLines } from '../_shared/quote.ts';
+import { createStripe } from '../_shared/stripe.ts';
 
 /** The stored summary's cards, field by field (never answersHash or anything else stored beside them). */
 function cards(summary: unknown) {
@@ -75,9 +77,37 @@ async function previewPaid(deps: Deps, orderId: string): Promise<number | null> 
 }
 
 /**
+ * The brief's quoted option (Plan 4a): the quote frozen on the order's path2_jobs row, as the page shows it. Null when
+ * there is no job or it was cancelled. payUrl: the half now due, while its Checkout session is open (awaiting_first:
+ * the first; awaiting_second: the second); null otherwise or when Stripe cannot be read (only the button hides).
+ */
+async function path2View(deps: Deps, orderId: string) {
+  const job = await deps.db.path2Job(orderId).catch(() => {
+    console.warn('path2_job_failed');
+    return null;
+  });
+  if (!job || job.state === 'cancelled') return null;
+  const q = job.quote;
+  const session = job.state === 'awaiting_first' ? job.firstSession : job.state === 'awaiting_second' ? job.secondSession : null;
+  const payUrl = session
+    ? await createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch).retrieveCheckoutSession(session)
+      .then((s) => (s.status === 'open' && typeof s.url === 'string' && s.url.startsWith('https://') ? s.url : null))
+      .catch(() => {
+        console.warn('path2_session_failed');
+        return null;
+      })
+    : null;
+  return {
+    kind: q.kind === 'recommended' ? 'recommended' : 'full', state: job.state, totalCents: q.totalCents, halfCents: q.halfCents,
+    items: Array.isArray(q.items) ? q.items.filter((i) => typeof i === 'string') : [], lines: quoteLines(q), diy: diyLine(q.hours),
+    eta: job.eta, payUrl,
+  };
+}
+
+/**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
- * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 24 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  * The order path (Plan 3a-2), past Approved: appUrl (delivered or complete); roundsLeft, roundsMax and perDay (delivered,
  * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
  * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and
@@ -86,6 +116,7 @@ async function previewPaid(deps: Deps, orderId: string): Promise<number | null> 
  * and never once the order is declined, closed or being cancelled (refunding or refunded); else null.
  * previewCents: the Clickable preview's charged amount when the order bought it (else null), and previewRefund: owed or
  * refunded when that $20 is being or has been refunded (else null).
+ * path2 (Plan 4a): the brief's quoted full or recommended version and its payment state (path2View), or null.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-view', async (req, origin) => {
@@ -152,6 +183,7 @@ export function makeHandler(deps: Deps) {
       previewRefund: o.add_preview ? o.preview_refund ?? null : null,
       sketchUrl: o.sketch_url && o.stage !== 'declined' && o.payment_state !== 'refunding' && o.payment_state !== 'refunded'
           && await sketchSent(deps, o.id) ? o.sketch_url : null,
+      path2: await path2View(deps, o.id),
     });
     if (o.brief_path) {
       // the current version's text; a PDF-only brief (or an order from before versions) has none

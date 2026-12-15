@@ -1,10 +1,10 @@
 import type { OwnerOrder } from '../api.ts';
 
 /** The order screen's fold-out sections (plan 3a-3 §7). */
-export type Section = 'asked' | 'brief' | 'preview' | 'build' | 'rounds' | 'handover' | 'money' | 'sent' | 'timeline';
+export type Section = 'asked' | 'brief' | 'preview' | 'path2' | 'build' | 'rounds' | 'handover' | 'money' | 'sent' | 'timeline';
 
 /** The sections top to bottom as the order screen draws them. */
-const SCREEN_ORDER: Section[] = ['asked', 'brief', 'preview', 'build', 'handover', 'rounds', 'money', 'sent', 'timeline'];
+const SCREEN_ORDER: Section[] = ['asked', 'brief', 'preview', 'path2', 'build', 'handover', 'rounds', 'money', 'sent', 'timeline'];
 const firstLit = (lit: Set<Section>) => SCREEN_ORDER.find((s) => lit.has(s));
 
 const HOUR = 3_600_000;
@@ -21,7 +21,8 @@ const lastSent = (v: OwnerOrder) => (v.briefs.length ? Math.max(...v.briefs.map(
  * - build: a build to check (testing);
  * - rounds: a round queued or to check (testing), or a flagged line on an open round not yet ruled on;
  * - handover: ready and not sent;
- * - money: the $20 preview owed back, or a refund that did not finish (refunding).
+ * - money: the $20 preview owed back, or a refund that did not finish (refunding);
+ * - path2 (Plan 4a): a queued full build while a slot is free (the owner can start it).
  */
 export function attention(v: OwnerOrder, now = Date.now()): Set<Section> {
   const lit = new Set<Section>();
@@ -42,6 +43,8 @@ export function attention(v: OwnerOrder, now = Date.now()): Set<Section> {
   if (open.some((r) => r.status === 'queued' || r.status === 'testing' || r.notes.some((n) => n.flagged && n.ruling === null))) lit.add('rounds');
   if (v.handover && !v.handover.sentAt) lit.add('handover');
   if (v.previewRefund === 'owed' || o.paymentState === 'refunding') lit.add('money');
+  const s = v.path2Settings;
+  if (v.path2?.state === 'queued' && s && s.busy < s.slots) lit.add('path2');
   return lit;
 }
 
@@ -57,6 +60,7 @@ export function initialOpen(v: OwnerOrder, now = Date.now()): Set<Section> {
   switch (v.order.stage) {
     case 'submitted': case 'brief': return new Set(['brief']);
     case 'approved': case 'building': case 'testing': return new Set(['build']);
+    case 'full_build': return new Set(['path2']);
     case 'delivered': return new Set(v.handover ? ['handover'] : []);
     default: return new Set();
   }

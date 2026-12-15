@@ -12,6 +12,8 @@ type Props = {
   /** Turning this on cancels a hold in progress. */
   disabled?: boolean;
   className?: string;
+  /** dark (default): the main action; light: a second choice beside a dark one. */
+  tone?: 'dark' | 'light';
 };
 
 const R = 10;
@@ -26,7 +28,7 @@ const SLOP = 4;
  * touch (a scroll starting), becoming disabled or losing focus resets it. Works with a finger, a mouse, and with
  * Space or Enter held down.
  */
-export function HoldButton({ label, ms = 900, onHold, onShortPress, disabled, className = '' }: Props) {
+export function HoldButton({ label, ms = 900, onHold, onShortPress, disabled, className = '', tone = 'dark' }: Props) {
   const [phase, setPhase] = useState<'idle' | 'holding' | 'done'>('idle');
   const active = useRef(false);
   const timer = useRef<number | undefined>(undefined);
@@ -105,7 +107,7 @@ export function HoldButton({ label, ms = 900, onHold, onShortPress, disabled, cl
   return (
     <button
       type="button"
-      className={`nw-key nw-key--dark nw-pill nw-hold ${className}`}
+      className={`nw-key ${tone === 'dark' ? 'nw-key--dark' : 'nw-hold--light'} nw-pill nw-hold ${className}`}
       style={{ '--hold-ms': `${ms}ms` } as CSSProperties}
       aria-label={label}
       aria-describedby={hintId}

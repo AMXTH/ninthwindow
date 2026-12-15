@@ -3,7 +3,8 @@ import { createDb, createFakeDb, type BriefDraftRow, type DraftResult } from './
 import { seedOrder } from './orderTestKit.ts';
 
 // 0029: brief drafts, example briefs, the preview add-on and sketch builds (the fake mirrors the SQL; pgTAP is the source of truth)
-const DRAFT: DraftResult = { brief: '# Plant app', buildPlan: '## Screens', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5' };
+const DRAFT: DraftResult = { brief: '# Plant app', buildPlan: '## Screens', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5',
+  estimateHours: 12, suggestions: [] };
 
 async function setup(over = {}) {
   let t = new Date('2026-12-12T10:00:00Z');
@@ -49,6 +50,7 @@ Deno.test('finishBriefDraft stores the draft; quiet after a brief was sent or a 
   const d = (await db.getBriefDraft(id))!;
   assertEquals([d.status, d.brief_md, d.build_plan, d.fit, d.fit_note, d.title, d.model, d.attempts],
     ['ready', '# Plant app', '## Screens', 'trimmed', 'Trimmed: sharing', 'Plant pal', 'claude-opus-5-5', 1]);
+  assertEquals([d.estimate_hours, d.suggestions], [12, []]);
   assertEquals(db.orderEvents.find((e) => e.kind === 'draft_ready')!.detail, { draft: id, n: 1, fit: 'trimmed', model: 'claude-opus-5-5' });
 
   const s2 = await setup({ stage: 'brief', payment_state: 'held', app_slug: 'nw-dddddddddd' });
@@ -183,6 +185,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   const row: BriefDraftRow = {
     id: 7, order_id: 'o1', n: 2, status: 'ready', brief_md: '# B', build_plan: '## P', fit: 'fits', fit_note: 'Fits', title: 'T',
     owner_note: 'simpler', model: 'claude-opus-5-5', error_code: null, attempts: 1, created_at: 'c', started_at: 's', finished_at: 'f',
+    estimate_hours: 8, suggestions: ['**A**: b', '**C**: d'],
   };
   const replies: Record<string, unknown> = {
     queue_brief_draft: [{ outcome: 'busy', draft_id: 7 }],
@@ -221,8 +224,10 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   assertEquals(bodies('queue_brief_draft'), [{ p_order: 'o1', p_note: null }]);
   assertEquals(bodies('claim_brief_draft'), [{ p_id: 7 }]);
   assertEquals(bodies('finish_brief_draft'), [
-    { p_id: 7, p_ok: true, p_brief: '# Plant app', p_plan: '## Screens', p_fit: 'trimmed', p_fit_note: 'Trimmed: sharing', p_title: 'Plant pal', p_model: 'claude-opus-5-5', p_error: null },
-    { p_id: 7, p_ok: false, p_brief: null, p_plan: null, p_fit: null, p_fit_note: null, p_title: null, p_model: 'claude-sonnet-5-5', p_error: 'claude_refusal' },
+    { p_id: 7, p_ok: true, p_brief: '# Plant app', p_plan: '## Screens', p_fit: 'trimmed', p_fit_note: 'Trimmed: sharing', p_title: 'Plant pal', p_model: 'claude-opus-5-5', p_error: null,
+      p_estimate_hours: 12, p_suggestions: [] },
+    { p_id: 7, p_ok: false, p_brief: null, p_plan: null, p_fit: null, p_fit_note: null, p_title: null, p_model: 'claude-sonnet-5-5', p_error: 'claude_refusal',
+      p_estimate_hours: null, p_suggestions: null },
   ]);
   assertEquals(bodies('stale_brief_drafts'), [{}]);
   assertEquals(bodies('set_brief_example'), [{ p_brief: 3, p_on: true }]);
@@ -232,6 +237,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
   const reads = calls.filter((c) => c.path === '/rest/v1/brief_drafts').map((c) => decodeURIComponent(c.search));
   assert(reads[0].includes('order_id=eq.o1') && reads[0].includes('order=n.desc') && reads[0].includes('limit=5'), reads[0]);
   assert(reads[1].includes('id=eq.7'), reads[1]);
+  assert(reads[1].includes('estimate_hours') && reads[1].includes('suggestions'), reads[1]);
 });
 
 Deno.test('claimBriefDraft and staleBriefDrafts fail a draft nobody needs (declined, or a brief sent): not_needed, no alert', async () => {

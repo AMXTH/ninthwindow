@@ -589,6 +589,15 @@ Deno.test('webhooks around order-approve / order-decline: capturing is never re-
   assertEquals([o.stage, o.payment_state], ['declined', 'released']);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').length, 1, 'only the capturing one above');
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_released').map((e) => e.detail.via), ['webhook']);
+
+  // the client chose the full version (order-full) and its cancel failed: the cancel webhook finishes that release too
+  Object.assign(o, { stage: 'full_build', payment_state: 'releasing' });
+  await deliver(s.deps, event('evt_k5', 'payment_intent.canceled', canceled));
+  assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
+  // a full_build order whose hold is still held (the release had not started) ends released, never hold_expired
+  Object.assign(o, { stage: 'full_build', payment_state: 'held' });
+  await deliver(s.deps, event('evt_k6', 'payment_intent.canceled', canceled));
+  assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
 });
 
 Deno.test('payment_intent.succeeded settles a hold capture whose answer was lost: capturing or held at brief -> approved, once', async () => {
@@ -945,4 +954,115 @@ Deno.test('a kick is made after the uploads are moved', async () => {
   await seedDraft(s.db);
   await deliver(s.deps, event('evt_1', 'checkout.session.completed', session()));
   assert(s.db.orderEvents.findIndex((e) => e.kind === 'uploads_moved') < s.db.orderEvents.findIndex((e) => e.kind === 'draft_queued'));
+});
+
+// ---------- Plan 4a Task 8: the Path 2 halves (metadata.kind path2_half) ----------
+
+// the worked example: $269 total, $135 first half, $134 second half
+const P2_QUOTE = {
+  claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400, laborCents: 24000,
+  subtotalCents: 25500, marginCents: 3825, totalCents: 26900, halfCents: 13500, pastLine: false, kind: 'full' as const, items: ['Sign-in'],
+};
+async function path2Order(s: ReturnType<typeof setup>, state: string) {
+  const o = await briefOrder(s, { plan: 'basic', stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, P2_QUOTE, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = state;
+  return o;
+}
+const half = (orderId: string, which: 'first' | 'second', amount: number, id = `cs_${which}_1`) => ({
+  id, object: 'checkout.session', mode: 'payment', payment_status: 'paid', currency: 'usd', amount_total: amount,
+  customer: 'cus_1', payment_intent: `pi_${which}_1`, metadata: { kind: 'path2_half', half: which, orderId },
+});
+
+Deno.test('path2 first half paid: first_paid_at, in_progress, alert "First half paid: #n"; a replay changes nothing', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  const res = await deliver(s.deps, event('evt_p1', 'checkout.session.completed', half(o.id, 'first', 13500)));
+  assertEquals(res.status, 200);
+  const j = s.db.path2Jobs.find((x) => x.order_id === o.id)!;
+  assertEquals(j.state, 'in_progress');
+  assert(j.first_paid_at, 'first_paid_at set');
+  assertEquals(j.second_paid_at, null);
+  assertEquals(o.stage, 'full_build');
+  const alerts = s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid');
+  assertEquals(alerts.map((a) => a.title), [`First half paid: #${o.number}`]);
+  assertEquals(s.db.orders.length, 1, 'no order created from a half payment');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'checkout_rejected').length, 0);
+  // the same session again (a retried event): nothing more
+  assertEquals((await deliver(s.deps, event('evt_p1b', 'checkout.session.completed', half(o.id, 'first', 13500)))).status, 200);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'path2_first_paid').length, 1);
+});
+
+Deno.test('path2 second half paid: second_paid_at, complete, stage complete, alert "Second half paid: #n"', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_second');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.first_paid_at = '2026-12-01T10:00:00.000Z';
+  assertEquals((await deliver(s.deps, event('evt_p2', 'checkout.session.completed', half(o.id, 'second', 13400)))).status, 200);
+  const j = s.db.path2Jobs.find((x) => x.order_id === o.id)!;
+  assertEquals(j.state, 'complete');
+  assert(j.second_paid_at);
+  assertEquals(o.stage, 'complete');
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').map((a) => a.title), [`Second half paid: #${o.number}`]);
+});
+
+Deno.test('path2 half with the wrong amount: path2_amount_mismatch, no state change, the owner is told', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  assertEquals((await deliver(s.deps, event('evt_p3', 'checkout.session.completed', half(o.id, 'first', 13400)))).status, 200);
+  const j = s.db.path2Jobs.find((x) => x.order_id === o.id)!;
+  assertEquals([j.state, j.first_paid_at], ['awaiting_first', null]);
+  const ev = s.db.orderEvents.filter((e) => e.kind === 'path2_amount_mismatch');
+  assertEquals(ev.length, 1);
+  assertEquals(ev[0]!.detail.amount, 13400);
+  assertEquals(ev[0]!.detail.due, 13500);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').length, 0);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
+});
+
+Deno.test('path2 half paid for a cancelled job: no state change, path2_paid_unexpected, refund_needed', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'cancelled');
+  assertEquals((await deliver(s.deps, event('evt_p4', 'checkout.session.completed', half(o.id, 'first', 13500)))).status, 200);
+  assertEquals(s.db.path2Jobs.find((x) => x.order_id === o.id)!.state, 'cancelled');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'path2_paid_unexpected').length, 1);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
+});
+
+Deno.test('path2 half paid on an order with no job: checkout_rejected and refund_needed for the owner', async () => {
+  const s = setup();
+  const o = await briefOrder(s, { plan: 'basic', stage: 'brief', payment_state: 'held' });
+  assertEquals((await deliver(s.deps, event('evt_p7', 'checkout.session.completed', half(o.id, 'first', 13500, 'cs_nojob')))).status, 200);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'checkout_rejected').map((e) => e.detail.reason), ['path2_no_job']);
+  const alerts = s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed');
+  assertEquals(alerts.map((a) => [a.order_id, a.dedupe_key]), [[o.id, 'path2_check:cs_nojob']]);
+  assert(alerts[0]!.title.includes(`#${o.number}`), alerts[0]!.title);
+  // a retried event rings once
+  await deliver(s.deps, event('evt_p7b', 'checkout.session.completed', half(o.id, 'first', 13500, 'cs_nojob')));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
+});
+
+Deno.test('path2 half paid naming an order that does not exist: refund_needed with no order', async () => {
+  const s = setup();
+  const missing = crypto.randomUUID();
+  await deliver(s.deps, event('evt_p8', 'checkout.session.completed', half(missing, 'second', 13400, 'cs_noorder')));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').map((a) => [a.order_id, a.dedupe_key]),
+    [[null, 'path2_check:cs_noorder']]);
+});
+
+Deno.test('path2 half not paid: checkout_rejected only, no refund_needed', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  await deliver(s.deps, event('evt_p9', 'checkout.session.completed', { ...half(o.id, 'first', 13500), payment_status: 'unpaid' }));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 0);
+});
+
+Deno.test('path2 half: a malformed session (not paid, no order id) is rejected for the owner, nothing changes', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  await deliver(s.deps, event('evt_p5', 'checkout.session.completed', { ...half(o.id, 'first', 13500), payment_status: 'unpaid' }));
+  await deliver(s.deps, event('evt_p6', 'checkout.session.completed', { ...half('nope', 'first', 13500) }));
+  assertEquals(s.db.path2Jobs.find((x) => x.order_id === o.id)!.state, 'awaiting_first');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'checkout_rejected').map((e) => e.detail.reason), ['path2_not_paid', 'path2_order']);
+  assertEquals(s.db.orders.length, 1);
 });

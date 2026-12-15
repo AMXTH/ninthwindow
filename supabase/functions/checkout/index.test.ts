@@ -25,12 +25,12 @@ const post = (body: unknown, ip = '1.1.1.1') =>
   new Request('https://x/fn', { method: 'POST', headers: { 'cf-connecting-ip': ip, origin: 'https://ninthwindow.app' }, body: JSON.stringify(body) });
 /** What `prices` showed for each plan with the default settings (founding) and once 20 orders are paid (standard). */
 const SEEN = {
-  founding: { starter: 4900, two_weeks: 9900, thirty_days: 14900, fee: 1500 },
-  standard: { starter: 7900, two_weeks: 14900, thirty_days: 19900, fee: 1900 },
+  founding: { basic: 3900, fee: 1500 },
+  standard: { basic: 3900, fee: 1500 },
 };
-const seen = (tier: 'founding' | 'standard', plan: 'starter' | 'two_weeks' | 'thirty_days') =>
+const seen = (tier: 'founding' | 'standard', plan: 'basic') =>
   ({ tier, feeCents: SEEN[tier].fee, totalCents: SEEN[tier][plan] });
-const base = { turnstile: 't', resumeToken: 'tok', plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', quote: seen('founding', 'two_weeks') };
+const base = { turnstile: 't', resumeToken: 'tok', plan: 'basic', email: 'ann@example.com', firstName: 'Ann', quote: seen('founding', 'basic') };
 
 async function seed(db: ReturnType<typeof createFakeDb>, over: Record<string, unknown> = {}) {
   await db.insertDraft({
@@ -60,11 +60,11 @@ Deno.test('creates a Stripe Checkout Session for the founding fee and returns it
     'line_items[0][price_data][product_data][name]': 'NinthWindow brief fee — credited to your plan',
     'payment_intent_data[setup_future_usage]': 'off_session',
     'metadata[draftId]': id,
-    'metadata[plan]': 'two_weeks',
+    'metadata[plan]': 'basic',
     'metadata[tier]': 'founding',
     'metadata[fee]': '1500',
-    'metadata[total]': '9900',
-    'metadata[hold]': '8400',
+    'metadata[total]': '3900',
+    'metadata[hold]': '2400',
     'metadata[firstName]': 'Ann',
     success_url: 'https://ninthwindow.app/#paid-{CHECKOUT_SESSION_ID}',
     cancel_url: 'https://ninthwindow.app/#plan',
@@ -77,22 +77,22 @@ Deno.test('uses the settings prices and the standard tier once 20 orders are pai
   const s = setup();
   await seed(s.db);
   s.db.settings.paid_orders_count = 20;
-  assertEquals((await checkout(s.deps)(post({ ...base, plan: 'thirty_days', quote: seen('standard', 'thirty_days') }))).status, 200);
+  assertEquals((await checkout(s.deps)(post({ ...base, quote: seen('standard', 'basic') }))).status, 200);
   const b = s.stripe[0].body;
-  assertEquals([b.get('metadata[tier]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['standard', '1900', '19900', '18000']);
-  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1900');
+  assertEquals([b.get('metadata[tier]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['standard', '1500', '3900', '2400']);
+  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1500');
   // owner-edited prices in settings win over the defaults
   const t = setup();
   await seed(t.db);
   (t.db.settings.prices as { founding: { fee: number } }).founding.fee = 1000;
-  assertEquals((await checkout(t.deps)(post({ ...base, plan: 'starter', quote: { tier: 'founding', feeCents: 1000, totalCents: 4900 } }))).status, 200);
-  assertEquals([t.stripe[0].body.get('metadata[fee]'), t.stripe[0].body.get('metadata[hold]')], ['1000', '3900']);
+  assertEquals((await checkout(t.deps)(post({ ...base, quote: { tier: 'founding', feeCents: 1000, totalCents: 3900 } }))).status, 200);
+  assertEquals([t.stripe[0].body.get('metadata[fee]'), t.stripe[0].body.get('metadata[hold]')], ['1000', '2900']);
 });
 
 Deno.test('validation: plan, email, firstName (trimmed, capped at 60) before Turnstile', async () => {
   const s = setup(false);
   await seed(s.db);
-  for (const [i, bad] of [{ plan: 'gold' }, { plan: undefined }, { email: 'nope' }, { email: '' }, { firstName: '' }, { firstName: '   ' },
+  for (const [i, bad] of [{ plan: 'gold' }, { plan: 'starter' }, { plan: undefined }, { email: 'nope' }, { email: '' }, { firstName: '' }, { firstName: '   ' },
     { firstName: 7 }, { resumeToken: '' }, { quote: undefined }, { quote: { tier: 'founding', feeCents: '1500', totalCents: 9900 } },
     { quote: { tier: 'founding', feeCents: 1500 } }, { quote: 'cheap' }].entries()) {
     // one IP each: more cases than the 10/min limit
@@ -163,11 +163,11 @@ Deno.test('409 price_changed, and no Stripe session, when the client saw other p
   // the owner edited a price or the fee; or the client sent another plan's total
   const t = setup();
   await seed(t.db);
-  (t.db.settings.prices as { founding: { plans: { two_weeks: number } } }).founding.plans.two_weeks = 12900;
+  (t.db.settings.prices as { founding: { plans: { basic: number } } }).founding.plans.basic = 4900;
   assertEquals((await checkout(t.deps)(post(base))).status, 409);
   const u = setup();
   await seed(u.db);
-  for (const quote of [{ ...base.quote, feeCents: 1900 }, seen('founding', 'starter'), { ...base.quote, tier: 'standard' }]) {
+  for (const quote of [{ ...base.quote, feeCents: 1900 }, { ...base.quote, totalCents: 4900 }, { ...base.quote, tier: 'standard' }]) {
     assertEquals((await checkout(u.deps)(post({ ...base, quote }, `3.3.3.${quote.totalCents % 7}`))).status, 409, JSON.stringify(quote));
   }
   assertEquals(s.stripe.length + t.stripe.length + u.stripe.length, 0);
@@ -215,33 +215,28 @@ Deno.test('texts on, consent ticked, bad or missing number: 400 bad_phone and no
   }
 });
 
-Deno.test('Clickable preview: a second line item, metadata preview, and the hold stays total - fee', async () => {
+Deno.test('checkout sells only the $39 plan: starter, two_weeks and thirty_days are 400 bad_plan, no Stripe session', async () => {
   const s = setup();
   await seed(s.db);
-  const quote = { ...base.quote, previewCents: 2000 };
-  assertEquals((await checkout(s.deps)(post({ ...base, preview: true, quote }))).status, 200);
-  const b = s.stripe[0].body;
-  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1500');
-  assertEquals(b.get('line_items[1][quantity]'), '1');
-  assertEquals(b.get('line_items[1][price_data][currency]'), 'usd');
-  assertEquals(b.get('line_items[1][price_data][unit_amount]'), '2000');
-  assertEquals(b.get('line_items[1][price_data][product_data][name]'), 'Clickable preview: a tappable sketch of your main screens');
-  assertEquals([b.get('metadata[preview]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['2000', '1500', '9900', '8400']);
-  // without the box: one line item and preview '0'
-  const t = setup();
-  await seed(t.db);
-  assertEquals((await checkout(t.deps)(post(base))).status, 200);
-  assertEquals(t.stripe[0].body.get('line_items[1][quantity]'), null);
-  assertEquals(t.stripe[0].body.get('metadata[preview]'), '0');
-});
-
-Deno.test('Clickable preview: price_changed when the shown preview price differs or is missing; nothing is created', async () => {
-  const s = setup();
-  await seed(s.db);
-  for (const [i, previewCents] of ([1500, undefined] as (number | undefined)[]).entries()) {
-    const res = await checkout(s.deps)(post({ ...base, preview: true, quote: { ...base.quote, previewCents } }, `5.5.5.${i}`));
-    assertEquals(res.status, 409);
-    assertEquals(await res.json(), { error: 'price_changed' });
+  for (const [i, plan] of ['starter', 'two_weeks', 'thirty_days'].entries()) {
+    const res = await checkout(s.deps)(post({ ...base, plan }, `6.6.6.${i}`));
+    assertEquals(res.status, 400, plan);
+    assertEquals(await res.json(), { error: 'bad_plan' });
   }
   assertEquals(s.stripe.length, 0);
+});
+
+Deno.test('the Clickable preview is gone: preview: true is 400 no_preview, and a session has one line (the fee) and no preview metadata', async () => {
+  const s = setup();
+  await seed(s.db);
+  const res = await checkout(s.deps)(post({ ...base, preview: true }));
+  assertEquals(res.status, 400);
+  assertEquals(await res.json(), { error: 'no_preview' });
+  assertEquals(s.stripe.length, 0);
+  assertEquals((await checkout(s.deps)(post({ ...base, preview: false }, '7.7.7.7'))).status, 200);
+  const b = s.stripe[0].body;
+  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1500');
+  assertEquals(b.get('line_items[1][quantity]'), null);
+  assertEquals(b.get('metadata[preview]'), null);
+  assertEquals([b.get('metadata[plan]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['basic', '1500', '3900', '2400']);
 });

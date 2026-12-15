@@ -49,10 +49,10 @@ async function hold(page: Page, name = 'Hold to approve') {
   await page.mouse.up();
 }
 
-test('submitted: the brief is being written, due 72 hours after the order', async ({ page }) => {
+test('submitted: the brief is being written, due 24 hours after the order', async ({ page }) => {
   const mock = await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'held', briefUrl: undefined }));
   await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
-  await expect(page.getByText('Your brief is being written — at the latest by Wednesday, Dec 9')).toBeVisible();
+  await expect(page.getByText('Your brief is being written — at the latest by Monday, Dec 7')).toBeVisible();
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Submitted, step 1 of 5');
   await expect(approveKey(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
@@ -498,7 +498,7 @@ test('submitted: what happens next, what you asked for, plan and payment, and wh
   }));
   const steps = section(page, 'What happens next');
   await expect(steps.getByRole('listitem')).toHaveCount(3);
-  await expect(steps.getByRole('listitem').nth(0)).toContainText('at the latest by Wednesday, Dec 9');
+  await expect(steps.getByRole('listitem').nth(0)).toContainText('at the latest by Monday, Dec 7');
   await expect(steps.getByRole('listitem').nth(1)).toContainText("Approve, and we charge the $84 we're holding");
 
   const asked = section(page, 'What you asked for');
@@ -574,4 +574,99 @@ test('the Clickable preview is itemized: paid today, plan and payment, and its r
 test('building after capture: paid in all counts a kept preview', async ({ page }) => {
   await openOrder(page, () => ({ ...VIEW, stage: 'building', paymentState: 'captured', previewCents: 2000, previewRefund: null }));
   await expect(page.getByText('Paid in all: $119.')).toBeVisible();
+});
+
+// ---------- Plan 4a: build the full version, the $39 version, or no thanks ----------
+
+const SHOTS = '../../.superpowers/sdd/2026-12-15-plan-4a-two-paths/task-7-shots';
+const P2 = {
+  kind: 'full', state: 'offered', totalCents: 26900, halfCents: 13500,
+  items: ['Sign-in, synced across phone, tablet and computer', 'Shared with your family', 'Up to 10 screens', "2 weeks of changes after it's done"],
+  lines: ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25', 'Your $24 start, credited: −$24.00',
+    "Total: $269.00 (half to start, half when you're happy)"],
+  diy: 'Doing it yourself: an AI plan at about $20 a month, plus an estimated 18–30 hours of your own time.',
+  eta: '2026-12-19', payUrl: null,
+};
+const BASIC = {
+  ...VIEW, number: 1042, plan: 'basic', holdCents: 2400, holdExpiresAt: '2026-12-21T10:00:00.000Z',
+  brief: { markdown: 'A shared plant-care tracker for the whole family.', pdfUrl: BRIEF_URL }, path2: P2,
+};
+const RECOMMENDED = {
+  ...BASIC, number: 1043, firstName: 'Sam',
+  brief: { markdown: 'A one-tap water tracker with a daily goal.', pdfUrl: BRIEF_URL },
+  path2: { ...P2, kind: 'recommended', totalCents: 7700, halfCents: 3900, eta: '2026-12-18', items: [
+    '**Streaks and a weekly chart**, so progress is easy to see', "**Smart nudges** that back off once you're on track",
+    '**A share card** to send a friend your week'] },
+};
+/** The build and No thanks keys' accessible names, top to bottom. */
+const pathKeys = (page: Page) => page.locator('main').getByRole('button', { name: /^(Build the|No thanks)/ })
+  .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? e.textContent));
+
+/** No sideways scroll at 360 px. */
+async function noSideways(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+}
+
+test('brief with a full-version quote: full, $39, No thanks; holding the full version calls order-full once, then Pay the first half', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await beforeHoldEnds(page);
+  let view: View = BASIC;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-full', () => {
+    view = { ...BASIC, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_1' } };
+    return { json: { state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_1' } };
+  });
+  await expect(h1(page)).toHaveText('Your brief is ready');
+  await expect.poll(() => pathKeys(page)).toEqual(['Build the full version ($269)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
+  await expect(page.getByText("Pick how you'd like it built")).toBeVisible();
+  await expect(page.getByText('Hold to confirm. Your $24 hold is released. Nothing is charged until your build starts.')).toBeVisible();
+  await expect(page.getByText(/Get a quote/i)).toHaveCount(0);
+  await noSideways(page);
+  await page.screenshot({ path: `${SHOTS}/brief-full-quote.png`, fullPage: true });
+
+  await page.getByRole('button', { name: 'Build the full version ($269)' }).click(); // a tap is not a hold
+  expect(mock.named('order-full')).toHaveLength(0);
+  await hold(page, 'Build the full version ($269)');
+  await expect(h1(page)).toHaveText('Your build is ready to start');
+  const pay = page.getByRole('link', { name: 'Pay the first half ($135)' });
+  await expect(pay).toHaveAttribute('href', 'https://checkout.stripe.com/c/pay/cs_1');
+  expect(mock.named('order-full')).toHaveLength(1);
+  expect(mock.named('order-full')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
+  expect(mock.named('order-approve')).toHaveLength(0);
+  await noSideways(page);
+});
+
+test('brief with a recommended quote: $39 first, the recommended card with Our pick, then No thanks', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await beforeHoldEnds(page);
+  await openOrder(page, () => RECOMMENDED);
+  await expect.poll(() => pathKeys(page)).toEqual(['Build the $39 version', 'Build the recommended version ($77)', "No thanks, I'll keep my brief"]);
+  await expect(page.getByText('Our pick')).toBeVisible();
+  await expect(page.getByText('Your brief, plus three things we think would make it great:')).toBeVisible();
+  await noSideways(page);
+  await page.screenshot({ path: `${SHOTS}/brief-recommended-quote.png`, fullPage: true });
+});
+
+test('brief without a quote: the $39 version and No thanks only; No thanks opens the decline sheet', async ({ page }) => {
+  await beforeHoldEnds(page);
+  const mock = await openOrder(page, () => ({ ...BASIC, path2: null }));
+  mock.on('order-approve', () => ({ json: { stage: 'approved', paymentState: 'captured' } }));
+  await expect.poll(() => pathKeys(page)).toEqual(['Build the $39 version', "No thanks, I'll keep my brief"]);
+  await page.getByRole('button', { name: "No thanks, I'll keep my brief" }).click();
+  await expect(page.getByRole('dialog', { name: 'Decline this brief?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keep it' }).click();
+  await hold(page, 'Build the $39 version');
+  await expect.poll(() => mock.named('order-approve').length).toBe(1);
+});
+
+test('full_build queued: in line, the estimated finish, nothing to pay yet', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openOrder(page, () => ({ ...BASIC, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'queued', eta: '2027-01-02' } }));
+  await expect(h1(page)).toHaveText("You're in line");
+  await expect(page.getByText(/^You're in the queue\./)).toBeVisible();
+  await expect(page.getByText('Sat Jan 2')).toBeVisible();
+  await expect(page.getByText('Changed your mind?')).toBeVisible();
+  await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
+  await noSideways(page);
+  await page.screenshot({ path: `${SHOTS}/full-build-queued.png`, fullPage: true });
 });

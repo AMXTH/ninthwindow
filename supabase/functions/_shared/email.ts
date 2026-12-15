@@ -1,7 +1,11 @@
 export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
   | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed'
   // Plan 3a-2: the order path
-  | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded';
+  | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded'
+  // Plan 4a: the full (Path 2) build's two halves
+  | 'path2_started' | 'path2_ready';
+import type { OfferCard } from './offer.ts';
+
 /** A file sent with the email (Resend takes the content as base64). */
 export type EmailAttachment = { filename: string; content: Uint8Array };
 
@@ -26,6 +30,8 @@ interface Copy {
   /** Heading over the cards, when the email is given any. */
   cardsHeading?: string;
   cta?: { label: string; urlVar: string };
+  /** A boxed card after the button: a title, its items as a list, then its lines (the brief's Path 2 quote). */
+  box?: OfferCard;
   /** Lines after the button. */
   after?: string[];
   /** Plain links after those lines (a var that is empty leaves its link out). */
@@ -34,13 +40,24 @@ interface Copy {
   internal?: boolean;
 }
 
-// Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
+// Vars used: plan (order_received, app_delivered: 'basic' gets the Plan 4a copy), link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
 // brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
 // until (the second chance's last day, spec §13: Confirm your card becomes the button), sketch (the Clickable preview's
-// address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out); hold_lapsed: until.
+// address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out), offer_title,
+// offer_items and offer_lines (the Path 2 card, Plan 4a: items and lines one per line; see offerVars); hold_lapsed: until.
+
+/** The brief email's vars for a Path 2 card (none for null: the brief goes out without one). */
+export function offerVars(card: OfferCard | null | undefined): Record<string, string> {
+  return card ? { offer_title: card.title, offer_items: card.items.join('\n'), offer_lines: card.lines.join('\n') } : {};
+}
+/** **bold** in already-escaped text (the draft's suggestions are "a bold name and a short reason"). */
+const boldMd = (html: string) => html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+const lines = (v: string | undefined) => (v ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
 
 /** Plan 3 design §5: how rounds work, in the delivery email and each "We've got your round". */
 export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
+/** Plan 4a: what a $39 (basic) client is asked to do once the app is delivered. */
+export const CHECK_LINE = "Check it works. If something's broken, tell us once and we'll fix it.";
 /** Plan 3a-2 spec §2: the talk-through surprise, in the delivery email and on the order page. */
 export const TALK_LINE = 'New: you can just talk your changes through. Tap the mic in your app.';
 
@@ -59,6 +76,7 @@ function briefCopy(subject: string, intro: string, v: Record<string, string>): C
       ...(v.hold_expired && v.until ? [`Do this by ${v.until}.`] : []),
     ],
     cta: { label: v.hold_expired && v.until ? 'Confirm your card' : 'Read and approve your brief', urlVar: 'link' },
+    ...(v.offer_title ? { box: { title: v.offer_title, items: lines(v.offer_items), lines: lines(v.offer_lines) } } : {}),
     links: [{ label: 'Tap through your preview', urlVar: 'sketch' }],
   };
 }
@@ -96,7 +114,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
       ...(v.until ? [`Your plan runs until ${v.until}.`] : []),
     ],
     cta: { label: 'Install your app', urlVar: 'link' },
-    after: [ROUNDS_LINE, TALK_LINE],
+    after: [v.plan === 'basic' ? CHECK_LINE : ROUNDS_LINE, TALK_LINE],
     links: [{ label: 'How it works', urlVar: 'how' }],
   }),
   round_received: (v) => ({
@@ -149,6 +167,35 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     cta: { label: 'View your order', urlVar: 'link' },
     after: ["We're sorry we couldn't build this one. Questions? Just reply to this email."],
   }),
+  // Plan 4a Path 2 (owner-order path2_start, path2_ready). Vars: link (the order page), pay (the half's Checkout page; ''
+  // when it could not be made just now: the button goes to the order page, whose Pay button makes one), amount (that
+  // half), number.
+  path2_started: (v) => ({
+    subject: 'Your full build is starting',
+    lines: [
+      `Good news: your full build for order #${v.number ?? ''} is starting.`,
+      `Pay the first half (${v.amount ?? ''}) and we begin. The second half is due when you're happy with your app.`,
+    ],
+    cta: { label: 'Pay the first half', urlVar: v.pay ? 'pay' : 'link' },
+    after: [
+      ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),
+      'Questions? Just reply to this email.',
+    ],
+    links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
+  }),
+  path2_ready: (v) => ({
+    subject: "Your app is ready: pay the second half when you're happy",
+    lines: [
+      `Your app for order #${v.number ?? ''} is ready. We'll send you the link to try it.`,
+      `Try it, and pay the second half (${v.amount ?? ''}) when you're happy with it.`,
+    ],
+    cta: { label: 'Pay the second half', urlVar: v.pay ? 'pay' : 'link' },
+    after: [
+      ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),
+      'Something not right? Just reply to this email.',
+    ],
+    links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
+  }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
     lines: ['Your answers are safe. Pick up where you left off any time in the next 7 days.'],
@@ -164,10 +211,14 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     subject: `We have your order${v.number ? ` #${v.number}` : ''}`,
     lines: [
       `Thank you${v.name ? `, ${v.name}` : ''}.`,
-      'Your brief will be ready in up to 72 hours, often sooner.',
+      'Your brief will be ready in up to 24 hours, often sooner.',
       ...(v.preview ? ["You added the Clickable preview ($20): a simple tap-through sketch of your main screens, sent with your brief. Sample content, not the finished look. If we don't send it, the $20 is refunded."] : []),
     ],
-    steps: [
+    steps: v.plan === 'basic' ? [
+      'We write your brief: a plan of your app.',
+      `You read it on your order page. Pick "Build the $39 version" (we charge the ${v.amount || '$24'} we're holding), the bigger version if we quote one, or "No thanks, I'll keep my brief" (the hold is released).`,
+      "We build it, you check it works, and if something's broken, tell us once and we'll fix it. Then you get your app and its code.",
+    ] : [
       'We write your brief: a plan of your app.',
       "You read it on your order page. Approve, and we charge the amount we're holding; decline, and the hold is released and you keep the brief.",
       "We build it, you test it with your plan's rounds of changes, and you get your app and its code.",
@@ -226,6 +277,7 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     ...c.lines,
     ...(c.steps ? ['What happens next', ...c.steps.map((s, i) => `${i + 1}. ${s}`)] : []),
     ...(c.cta && url ? [`${c.cta.label}: ${url}`] : []),
+    ...(c.box ? [c.box.title, ...(c.box.items.length ? [c.box.items.map((i) => `- ${i}`).join('\n')] : []), c.box.lines.join('\n')] : []),
     ...(shown.length ? [c.cardsHeading!, ...shown.map((k) => `${k.title}\n${k.text}`), ...(more ? [CARDS_MORE] : [])] : []),
     ...after,
     ...links.map((l) => `${l.label}: ${l.url}`),
@@ -244,6 +296,14 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     + (c.cta && url
       ? `<p style="margin:16px 0"><a href="${esc(url)}" style="display:inline-block;background:#3ccf9a;color:#141518;`
         + `text-decoration:none;font-weight:600;padding:12px 20px;border-radius:12px">${esc(c.cta.label)}</a></p>`
+      : '')
+    + (c.box
+      ? `<div style="background:#f4f5f7;border-radius:12px;padding:12px 14px;margin:0 0 12px">`
+        + `<h2 style="${H2};margin-top:0">${esc(c.box.title)}</h2>`
+        + (c.box.items.length
+          ? `<ul style="margin:0 0 8px;padding-left:20px;line-height:1.5">${c.box.items.map((i) => `<li>${boldMd(esc(i))}</li>`).join('')}</ul>` : '')
+        + c.box.lines.map((l) => `<p style="margin:0 0 4px;line-height:1.5${l.startsWith('Total:') ? ';font-weight:600' : ''}">${esc(l)}</p>`).join('')
+        + '</div>'
       : '')
     + (shown.length
       ? `<h2 style="${H2}">${esc(c.cardsHeading!)}</h2>`

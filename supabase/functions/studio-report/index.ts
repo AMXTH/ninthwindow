@@ -62,7 +62,7 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
     const o = await deps.db.getOrder(orderId); // after finish_build: app_url, plan_ends_at, hosted_until
     if (!o) return;
     if (result === 'delivered') {
-      await tellClient(deps, o, 'app_delivered', { until: deadline(o.plan_ends_at) }, 'email_app_delivered');
+      await tellClient(deps, o, 'app_delivered', { until: deadline(o.plan_ends_at), plan: o.plan ?? '' }, 'email_app_delivered');
     } else if (result === 'round_delivered') {
       const ids = new Set(build.round_ids.map(Number));
       const numbers = (await deps.db.listRounds(o.id)).filter((r) => ids.has(r.id)).map((r) => r.number).sort((a, b) => a - b);

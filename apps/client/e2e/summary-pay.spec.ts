@@ -1,8 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { FOUNDING_PRICES as FOUNDING, mockBackend, seedFlow, TOKEN } from './mock.ts';
 
-const STANDARD_PRICES = { tier: 'standard', feeCents: 1900, plans: { starter: { totalCents: 7900, holdCents: 6000 },
-  two_weeks: { totalCents: 14900, holdCents: 13000 }, thirty_days: { totalCents: 19900, holdCents: 18000 } } };
+const STANDARD_PRICES = { tier: 'standard', feeCents: 1500, plans: { basic: { totalCents: 3900, holdCents: 2400 } } };
 
 const h1 = (page: Page) => page.locator('main h1');
 const ANSWERS = { purpose: 'A plant tracker that reminds me to water', users: 'Just me', remembers: 'Plant names' };
@@ -240,20 +239,15 @@ async function atPlan(page: Page) {
   return mock;
 }
 
-test('Plan: the dial shows live prices; Continue sends checkout with the plan, email and first name and goes to Stripe', async ({ page }) => {
+test('Plan: shows the $39 start; Continue sends checkout with plan basic, email and first name and goes to Stripe', async ({ page }) => {
   const mock = await atPlan(page);
   mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
   await expect(h1(page)).toHaveText('Pick your plan');
   await expect(page.getByText('Founding price')).toBeVisible();
-  const dial = page.getByRole('slider', { name: 'Plan' });
-  await dial.focus();
-  await page.keyboard.press('Home');
-  await expect(dial).toHaveAttribute('aria-valuetext', 'Starter');
-  await expect(page.getByTestId('plan-total')).toHaveText('$49');
-  await page.keyboard.press('ArrowRight');
-  await expect(dial).toHaveAttribute('aria-valuenow', '1');
-  await expect(page.getByTestId('plan-total')).toHaveText('$99');
-  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $84 · Brief in up to 72 hours')).toBeVisible();
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: /Clickable preview/ })).toHaveCount(0);
+  await expect(page.getByTestId('plan-total')).toHaveText('$39');
+  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $24 · Brief in up to 24 hours')).toBeVisible();
 
   await page.getByLabel('First name').fill('Ann');
   await page.getByLabel('Email').fill('ann@example.com');
@@ -261,31 +255,8 @@ test('Plan: the dial shows live prices; Continue sends checkout with the plan, e
   await expect(page).toHaveURL(STRIPE_URL);
   const c = mock.named('checkout');
   expect(c).toHaveLength(1);
-  expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token',
-    preview: false, quote: { tier: 'founding', feeCents: 1500, totalCents: 9900 } });
-});
-
-test('Plan: ticking Clickable preview changes the Today line, and checkout carries preview and the quote\'s previewCents', async ({ page }) => {
-  const mock = await atPlan(page);
-  mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
-  const box = page.getByRole('checkbox', { name: /Clickable preview \+\$20/ });
-  await expect(box).not.toBeChecked();
-  await expect(page.getByText('A simple tap-through sketch of your main screens')).toBeHidden();
-  await page.getByRole('button', { name: "What's that?" }).click();
-  await expect(page.getByText('A simple tap-through sketch of your main screens')).toBeVisible();
-  await expect(page.locator('.nw-preview__sub b')).toHaveText('Not part of the plan price');
-  await expect(box).not.toBeChecked();
-  expect((await box.boundingBox())!.width).toBeGreaterThanOrEqual(44);
-  await box.check();
-  await expect(page.getByText('Today: $15 brief fee (credited) + $20 preview = $35')).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole('checkbox', { name: /Clickable preview/ })).toBeChecked(); // remembered on this phone
-  await page.getByLabel('First name').fill('Ann');
-  await page.getByLabel('Email').fill('ann@example.com');
-  await page.getByRole('button', { name: /Continue to secure payment/ }).click();
-  await expect(page).toHaveURL(STRIPE_URL);
-  expect(mock.named('checkout')[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'two_weeks', email: 'ann@example.com', firstName: 'Ann',
-    turnstile: 'e2e-turnstile-token', preview: true, quote: { tier: 'founding', feeCents: 1500, totalCents: 9900, previewCents: 2000 } });
+  expect(c[0]!.body).toEqual({ resumeToken: TOKEN, plan: 'basic', email: 'ann@example.com', firstName: 'Ann', turnstile: 'e2e-turnstile-token',
+    quote: { tier: 'founding', feeCents: 1500, totalCents: 3900 } });
 });
 
 const WITH_TEXTS = { ...FOUNDING, smsEnabled: true };
@@ -353,81 +324,32 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await expect(page.getByRole('button', { name: /Continue to secure payment/ })).toBeDisabled();
   fail = false;
   await page.getByRole('button', { name: 'Try again' }).click();
-  const dial = page.getByRole('slider', { name: 'Plan' });
-  await dial.focus();
-  await page.keyboard.press('End');
-  await expect(page.getByTestId('plan-total')).toHaveText('$199');
-  await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $180 · Brief in up to 72 hours')).toBeVisible();
+  await expect(page.getByTestId('plan-total')).toHaveText('$39');
+  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $24 · Brief in up to 24 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
-});
-
-test.describe('desktop mouse', () => {
-  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });
-  test('Plan: the dial turns with the mouse both ways, drag after drag (no native drag or text selection takes over)', async ({ page }) => {
-    await atPlan(page);
-    const knob = page.getByRole('slider', { name: 'Plan' });
-    const b = (await knob.boundingBox())!;
-    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
-    const drag = async (fromDx: number, toDx: number) => {
-      await page.mouse.move(cx + fromDx, cy - 30);
-      await page.mouse.down();
-      await page.mouse.move(cx + toDx, cy - 30, { steps: 10 });
-      await page.mouse.up();
-    };
-    for (let round = 0; round < 3; round++) {
-      await drag(0, -60);
-      await expect(knob).toHaveAttribute('aria-valuetext', 'Starter');
-      await drag(-40, 60);
-      await expect(knob).toHaveAttribute('aria-valuetext', '30 days');
-    }
-    expect(await page.evaluate(() => String(getSelection()))).toBe('');
-  });
-});
-
-test('Plan: each plan explains itself in one line, also while prices load', async ({ page }) => {
-  let release!: () => void;
-  const held = new Promise<void>((r) => { release = r; });
-  const mock = await mockBackend(page);
-  mock.on('prices', async () => { await held; return { json: STANDARD_PRICES }; });
-  await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false } });
-  await page.goto('/#plan');
-  await expect(page.getByText("Getting today's prices…")).toBeVisible();
-  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toBeVisible(); // the default plan
-  release();
-  await expect(page.getByTestId('plan-total')).toHaveText('$149');
-  const dial = page.getByRole('slider', { name: 'Plan' });
-  await dial.focus();
-  await page.keyboard.press('Home');
-  await expect(page.getByText('3 rounds of changes within 72 hours.')).toBeVisible();
-  await expect(page.getByText('Up to 14 rounds of changes over 2 weeks.')).toHaveCount(0);
-  await page.keyboard.press('End');
-  await expect(page.getByText('Changes any day for 30 days, up to 3 rounds a day.')).toBeVisible();
-  // the owner asked for the plan line in a slightly bolder weight
-  expect(Number(await page.getByText('Changes any day for 30 days, up to 3 rounds a day.').evaluate((e) => getComputedStyle(e).fontWeight))).toBeGreaterThanOrEqual(600);
-  await expect(page.getByText('A round is one list of fixes and tweaks you send from your app. Changes refine the app in your brief, not a new idea.')).toHaveCount(1);
 });
 
 test('Plan: prices changed since the client looked (409 price_changed): new amounts shown, Continue needed again', async ({ page }) => {
   const mock = await atPlan(page);
   let changed = false;
   mock.on('checkout', (b) => {
-    const q = b.quote as { tier: string; totalCents: number };
+    const q = b.quote as { tier: string; feeCents: number };
     if (!changed) { changed = true; return { status: 409, json: { error: 'price_changed' } }; }
-    return q.tier === 'standard' && q.totalCents === 14900 ? { json: { url: STRIPE_URL } } : { status: 409, json: { error: 'price_changed' } };
+    return q.tier === 'standard' && q.feeCents === 1500 ? { json: { url: STRIPE_URL } } : { status: 409, json: { error: 'price_changed' } };
   });
   await page.getByLabel('First name').fill('Ann');
   await page.getByLabel('Email').fill('ann@example.com');
   mock.on('prices', () => ({ json: STANDARD_PRICES })); // the 20th order went through meanwhile
   await page.getByRole('button', { name: /Continue to secure payment/ }).click();
   await expect(page.getByRole('alert')).toHaveText('Prices just changed — please check the new amounts.');
-  await expect(page.getByTestId('plan-total')).toHaveText('$149');
-  await expect(page.getByText('Held, not charged: $130')).toBeVisible();
+  await expect(page.getByTestId('plan-total')).toHaveText('$39');
+  await expect(page.getByText('Held, not charged: $24')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
   await expect(page).toHaveURL(/#plan$/);
   expect(mock.named('checkout')).toHaveLength(1);
   await page.getByRole('button', { name: /Continue to secure payment/ }).click();
   await expect(page).toHaveURL(STRIPE_URL);
-  expect(mock.named('checkout')[1]!.body.quote).toEqual({ tier: 'standard', feeCents: 1900, totalCents: 14900 });
+  expect(mock.named('checkout')[1]!.body.quote).toEqual({ tier: 'standard', feeCents: 1500, totalCents: 3900 });
 });
 
 test('Plan: a draft about to expire (410 draft_expiring) says so on Continue', async ({ page }) => {

@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import type { BriefDraftRow, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
-import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, removeName } from './briefDraft.ts';
+import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, laterItems, removeName } from './briefDraft.ts';
 
 const ORDER = {
   id: '11111111-2222-3333-4444-555555555555', number: 1006, token_hash: 'tokhash-secret', client_email: 'sam.jones@example.com',
@@ -20,18 +20,22 @@ const ORDER = {
 } as OrderRow;
 
 const ok = (over: Record<string, unknown> = {}) => ({
-  brief: '# Your plant app\n\nIt reminds you to water.', buildPlan: '## Screens\n\n1. Home', fit: 'fits', fitNote: '', title: 'Plant pal', ...over,
+  brief: '# Your plant app\n\nIt reminds you to water.', buildPlan: '## Screens\n\n1. Home', fit: 'fits', fitNote: '', title: 'Plant pal',
+  estimateHours: 8, suggestions: ['**Streaks**: a little flame for every day you water', '**Plant photos**: see each plant grow'], ...over,
 });
 
 Deno.test('models are the two constants', () => {
   assertEquals([BRIEF_MODEL, BRIEF_RETRY_MODEL], ['claude-opus-5-5', 'claude-sonnet-5-5']);
 });
 
-Deno.test('DRAFT_SCHEMA: five required fields, nothing else', () => {
+Deno.test('DRAFT_SCHEMA: seven required fields, nothing else', () => {
   const s = DRAFT_SCHEMA as { type: string; properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
   assertEquals(s.type, 'object');
-  assertEquals(Object.keys(s.properties).sort(), ['brief', 'buildPlan', 'fit', 'fitNote', 'title']);
-  assertEquals([...s.required].sort(), ['brief', 'buildPlan', 'fit', 'fitNote', 'title']);
+  const keys = ['brief', 'buildPlan', 'estimateHours', 'fit', 'fitNote', 'suggestions', 'title'];
+  assertEquals(Object.keys(s.properties).sort(), keys);
+  assertEquals([...s.required].sort(), keys);
+  assertEquals((s.properties.estimateHours as { type: string }).type, 'integer');
+  assertEquals(s.properties.suggestions, { type: 'array', items: { type: 'string' }, description: (s.properties.suggestions as { description: string }).description });
   assertEquals(s.additionalProperties, false);
   assertEquals((s.properties.fit as { enum: string[] }).enum, ['fits', 'trimmed']);
 });
@@ -127,8 +131,8 @@ Deno.test('cleanDraft removes the first name and an email from every field', () 
 });
 
 Deno.test('cleanDraft: trimmed needs the Later heading', () => {
-  assertEquals(cleanDraft(ok({ fit: 'trimmed', fitNote: 'Trimmed: sharing needs a server' }), 'Sam'), null);
-  const r = cleanDraft(ok({ fit: 'trimmed', fitNote: 'Trimmed', brief: '# App\n\nText.\n\n## Later, if you want it\n\n- Sharing' }), 'Sam');
+  assertEquals(cleanDraft(ok({ fit: 'trimmed', fitNote: 'Trimmed: sharing needs a server', suggestions: [] }), 'Sam'), null);
+  const r = cleanDraft(ok({ fit: 'trimmed', fitNote: 'Trimmed', brief: '# App\n\nText.\n\n## Later, if you want it\n\n- Sharing', suggestions: [] }), 'Sam');
   assertEquals(r?.fit, 'trimmed');
 });
 
@@ -153,4 +157,70 @@ Deno.test('removeName: a lower-case name goes too, unless the name is also a com
   assertEquals(removeName('it will ring', 'Will'), 'it will ring');
   assertEquals(removeName('we hope so', 'Hope'), 'we hope so');
   assertEquals(removeName('samantha sampled it', 'sam'), 'samantha sampled it');
+});
+
+Deno.test('the prompt carries the estimate and suggestions lines verbatim', () => {
+  const r = buildDraftRequest(ORDER, [], [], null);
+  assert(r.system.includes("estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. 1 to 60."));
+  assert(r.system.includes("suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed."));
+});
+
+const LATER = '# App\n\nText.\n\n## Later, if you want it\n\n- Sharing';
+
+Deno.test('cleanDraft: estimateHours 1 to 60, a whole number; suggestions 2 or 3 when fits, none when trimmed', () => {
+  const r = cleanDraft(ok(), 'Sam')!;
+  assertEquals(r.estimateHours, 8);
+  assertEquals(r.suggestions, ['**Streaks**: a little flame for every day you water', '**Plant photos**: see each plant grow']);
+  const t = cleanDraft(ok({ fit: 'trimmed', brief: LATER, estimateHours: 14, suggestions: [] }), 'Sam')!;
+  assertEquals([t.fit, t.estimateHours, t.suggestions], ['trimmed', 14, []]);
+  assertEquals(cleanDraft(ok({ estimateHours: 1 }), 'Sam')?.estimateHours, 1);
+  assertEquals(cleanDraft(ok({ estimateHours: 60 }), 'Sam')?.estimateHours, 60);
+  assertEquals(cleanDraft(ok({ fit: 'trimmed', brief: LATER, estimateHours: 0, suggestions: [] }), 'Sam'), null, '0 with trimmed');
+  assertEquals(cleanDraft(ok({ estimateHours: 61 }), 'Sam'), null, '61');
+  assertEquals(cleanDraft(ok({ estimateHours: 4.5 }), 'Sam'), null, 'not whole');
+  assertEquals(cleanDraft(ok({ estimateHours: '8' }), 'Sam'), null, 'a string');
+  const { estimateHours: _e, ...noEstimate } = ok();
+  assertEquals(cleanDraft(noEstimate, 'Sam'), null, 'a missing key');
+  const { suggestions: _s, ...noSuggestions } = ok();
+  assertEquals(cleanDraft(noSuggestions, 'Sam'), null, 'suggestions missing');
+  assertEquals(cleanDraft(ok({ suggestions: ['**One**: only one'] }), 'Sam'), null, 'one suggestion');
+  assertEquals(cleanDraft(ok({ suggestions: ['a', 'b', 'c', 'd'] }), 'Sam'), null, 'four suggestions');
+  assertEquals(cleanDraft(ok({ suggestions: ['a', 'x'.repeat(121)] }), 'Sam'), null, 'over 120 characters');
+  assertEquals(cleanDraft(ok({ suggestions: ['a', '  '] }), 'Sam'), null, 'a blank one');
+  assertEquals(cleanDraft(ok({ suggestions: ['a', 5] }), 'Sam'), null, 'not text');
+  assertEquals(cleanDraft(ok({ fit: 'trimmed', brief: LATER, suggestions: ['a', 'b'] }), 'Sam'), null, 'suggestions with trimmed');
+});
+
+Deno.test('cleanDraft: suggestions lose the first name and contact details', () => {
+  const r = cleanDraft(ok({ suggestions: ["**Sam's streaks**: mail sam@example.com", '**Photos**: see it grow'] }), 'Sam')!;
+  assertEquals(r.suggestions, ['**Your streaks**: mail [removed]', '**Photos**: see it grow']);
+});
+
+Deno.test('buildDraftRequest: a Redraft carries the previous estimate and suggestions', () => {
+  const prev = {
+    id: 1, order_id: ORDER.id, n: 1, status: 'ready', brief_md: '# B', build_plan: '## P', fit: 'fits', fit_note: '', title: 'T',
+    owner_note: null, model: 'm', error_code: null, attempts: 1, created_at: '', started_at: null, finished_at: null,
+    estimate_hours: 9, suggestions: ['**Streaks**: for Sam'],
+  } as BriefDraftRow;
+  const t = (buildDraftRequest(ORDER, [], [], { previous: prev, note: 'cheaper' }).content.at(-1) as { text: string }).text;
+  assert(t.includes('"estimateHours": 9'), t);
+  assert(t.includes('**Streaks**: for you'), t);
+});
+
+Deno.test('cleanDraft: a suggestion never carries a newline (internal whitespace collapsed to single spaces)', () => {
+  const r = cleanDraft(ok({ suggestions: ['**Streaks**:\n  a flame\tfor every day', '**Photos**:\r\nsee it grow'] }), 'Sam')!;
+  assertEquals(r.suggestions, ['**Streaks**: a flame for every day', '**Photos**: see it grow']);
+});
+
+Deno.test('laterItems: the bullets under "Later, if you want it", one line each, at most 10 of at most 120 characters', () => {
+  const md = '# App\n\n- Not this one\n\n## Later, if you want it\n\nThese wait:\n\n- **Sharing** with friends\n* Sync\n  across phones\n'
+    + '1. A web version\n+ ' + 'x'.repeat(130) + '\n-   \n\n## Another heading\n\n- Not this either';
+  const items = laterItems(md);
+  assertEquals(items.slice(0, 3), ['**Sharing** with friends', 'Sync across phones', 'A web version']);
+  assertEquals(items[3].length, 120);
+  assert(items[3].endsWith('…'));
+  assertEquals(items.length, 4);
+  assertEquals(laterItems('# No later section\n\n- One'), []);
+  const many = '## Later, if you want it\n' + Array.from({ length: 12 }, (_, i) => `- Item ${i + 1}`).join('\n');
+  assertEquals(laterItems(many).length, 10);
 });

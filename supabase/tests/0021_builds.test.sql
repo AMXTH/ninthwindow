@@ -18,7 +18,8 @@ insert into builds(order_id, kind, from_stage, started_by, status, finished_at) 
 -- columns and build_due_at (a generated column fills itself for any row, including rows that existed before the migration)
 select is((select build_due_at - approved_at from orders where id = '00000000-0000-0000-0000-00000000210a'), interval '48 hours', 'build_due_at = approved_at + 48 hours');
 select is((select build_due_at from orders where id = '00000000-0000-0000-0000-00000000210c'), null, 'build_due_at is null before approval');
-select is((select auto_build_hours from settings where id = 1), 6, 'auto_build_hours defaults to 6');
+select is((select auto_build_hours from settings where id = 1), 3, 'auto_build_hours is 3 (0031; it was 6)');
+update settings set auto_build_hours = 6 where id = 1; -- the timings below were written for 6 hours
 select throws_ok($$update settings set auto_build_hours = 48 where id = 1$$, '23514', null, 'auto_build_hours 48 refused');
 select throws_ok($$update settings set auto_build_hours = 0 where id = 1$$, '23514', null, 'auto_build_hours 0 refused');
 select ok((select relrowsecurity from pg_class where oid = 'public.builds'::regclass)

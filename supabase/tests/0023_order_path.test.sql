@@ -45,7 +45,8 @@ select is((select string_agg(column_name || ':' || data_type, ',' order by colum
   || 'handover_sent_at:timestamp with time zone,handover_zip_path:text,hosted_until:timestamp with time zone,'
   || 'paused_at:timestamp with time zone,plan_ends_at:timestamp with time zone,rounds_max:integer,rounds_per_day:integer',
   'orders has the order-path columns');
-select is((select (handover_auto_hours, handover_extra)::text from settings where id = 1), '(6,"")', 'handover_auto_hours 6, handover_extra empty');
+select is((select (handover_auto_hours, handover_extra)::text from settings where id = 1), '(3,"")', 'handover_auto_hours 3 (0031; it was 6), handover_extra empty');
+update settings set handover_auto_hours = 6 where id = 1; -- the timings below were written for 6 hours
 select throws_ok($$update settings set handover_auto_hours = 48 where id = 1$$, '23514', null, 'handover_auto_hours 48 refused');
 select throws_ok($$update settings set handover_auto_hours = 0 where id = 1$$, '23514', null, 'handover_auto_hours 0 refused');
 select throws_ok($$update settings set handover_extra = repeat('x', 2001) where id = 1$$, '23514', null, 'handover_extra over 2000 refused');
