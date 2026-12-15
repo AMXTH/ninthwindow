@@ -24,10 +24,16 @@ Read this first in a new session. It is the bridge between sessions. Everything 
   - What it is: Claude drafts each paid order's brief and build plan (Redraft with a note, Use as example); a $20 Clickable preview the robot makes as a sketch at `https://sketch.<slug>.pages.dev`; fold-out order sections that open what needs the owner.
   - **The egress finding:** harden-runner never blocked anything (it drops to audit on a private repo without a StepSecurity subscription), so Trial 2 did not prove the block. The owner chose on 2026-12-12 to lock it ourselves: Claude runs as its own user `claudebot` behind a firewall that allows only Anthropic's API addresses, with sudo and Docker off before client text arrives. Untested on a real runner until Trial 3.
   - **The house style** lives in `docs/house-style.md`; `supabase/functions/_shared/houseStyle.ts` is a copy for the functions (a test fails on drift) and goes to the robot with every build. The owner's three skills (tactile-gadget-ui, app-dev-harness, digital-root-symmetry) are copied **by hand** into the studio repo's `house/` folder: refresh that copy by hand whenever the owner changes a skill. The digital-root copy has the owner's name replaced with "the owner". This public repo holds only short summaries.
+- **Plan 4a (the $39 start and two paths) is built and waiting for the owner (2026-12-15).** PR AMXTH/ninthwindow#46, branch `claude/project-thread-m7ko8y`. The owner merges it, waits for Deploy Supabase and Deploy client (migrations 0030 to 0034, the new `order-full` function, no new secrets, no new Stripe events), then runs Trial 3 from step 4 (rewritten for Plan 4a) and **Trial 4** (`docs/setup-studio.md`, "Plan 4a" and "Trial 4"). Rulings: `docs/decisions.md`, "Plan 4a". Spec: `docs/superpowers/specs/2026-12-15-pricing-two-paths-design.md`.
+  - What it is: one $39 start ($15 fee + $24 hold); every brief carries a quoted option (full version for a trimmed idea, recommended version for one that fits); the client picks the quoted version, the $39 version or "No thanks"; Path 2 is paid half at the start and half when happy, with a queue and finish dates; briefs go out within 24 hours and send themselves 3 hours after the draft is ready.
+  - **Plan 4a replaces the old plans and the Clickable preview on the client site.** The older notes in this file about the $20 preview, the 72-hour brief and the three plans are history. Old orders keep working.
+  - **Next, in order:** (1) the owner resumes Trial 3 and runs Trial 4; fix what they find. (2) **Plan 4b in the studio repo** (`AMXTH/ninthwindow-studio`; add it to the session with add_repo): the starter app (notes harness, voice mind dump, Send to my AI, security basics, the Claude Code mod), pinning Sonnet for builds with the Opus rescue, and the handover harness ("Keep building with your own AI"). (3) The **game-theory stress test** of the pricing and queue rules (what a client, or a rival, could do to game the quote, the hold, the queue and the halves), then adjust.
+  - Known small items from Plan 4a: the order token sits in the half-payment session's URLs (accepted); a first first-half session that fails with a 500 shows no Pay button for up to 24 hours (Stripe caches it). Both are in decisions.md.
 - **Working agreement:** `CLAUDE.md`. Branches and pull requests only; remind the owner when a pull request is waiting.
 
 ## Start here next session
 
+-1. **Plan 4a waits for the owner's merge, deploy and Trial 4** (see Done, and remind the owner that PR #46 is waiting). Trial 3 is paused at step 4 and resumes after the deploy.
 0. **Plan 3a-3 waits for the owner's merges and Trial 3** (see Done). Remind the owner: studio PR first, then #42, then wait for Deploy Supabase before any build. After Trial 3, fix what it finds, then **next is Plan 3b** (the usage meter). **Deferred from 3a-3** (small; the final review may have fixed some):
    - drafts: `<` and `>` are stripped from drafts (hurts arrows and Markdown in build plans); the first name is replaced in any case, so names that are common words ("Will", "May") get changed; example briefs only lose the current client's first name;
    - the preview: declining while a sketch runs does not stop the sketch first; a later send that carries an ok sketch leaves an earlier "Refund the $20" row open (so don't refund a $20 that is now kept); the report does not insist a sketch's address is `https://sketch.<slug>.pages.dev`;
@@ -122,6 +128,12 @@ Nothing here is verified against the live services yet. Claude walks the owner t
 - [ ] Merge the studio PR, then AMXTH/ninthwindow#42; wait for Deploy Supabase to go green before any build.
 - [ ] No new secrets. Check the GitHub account's Actions storage; run one build at a time in the trial.
 - [ ] Trial 3 (eight checks), including the build log's sandbox lines.
+
+## Owner to do for Plan 4a (`docs/setup-studio.md`, "Plan 4a" and "Trial 4")
+
+- [ ] Merge AMXTH/ninthwindow#46 once its checks are green; wait for Deploy Supabase and Deploy client (the Floor goes with the client).
+- [ ] No new secrets and no new Stripe events. The brief-auto cron job uses the Vault entries the hourly job already has.
+- [ ] Resume Trial 3 at step 4, then run Trial 4 (fits order, bigger order, queue, pause switch, auto-send).
 
 ## Owner setup progress (`docs/setup.md`)
 

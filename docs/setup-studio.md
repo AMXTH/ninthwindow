@@ -409,12 +409,18 @@ details out of every brief, as always.
 - [ ] Within about an hour, the sketch address stops opening and the project is gone from Cloudflare (Workers &
       Pages). There is no **Clean-up failed** alert.
 
-**4. A preview order sent without a sketch (test order 4)**
+**4. The $39 start and the 24-hour brief (test order 4)**
 
-- [ ] Place a test order with the preview. Do **not** make a preview. Tap **Send brief**: it asks **Send without the
-      preview?** Confirm.
-- [ ] Needs you shows **Refund the $20 in Stripe: #n**. Refund the $20 in the Stripe dashboard (test mode), then tap
-      **Done** on that row. The row goes away.
+Plan 4a changed the order: there is no preview tick box any more, and the start price is $39 ($15 charged now, $24 held
+on the card). This step checks that.
+
+- [ ] Place a test order. The Plan screen shows one price, **$39**, and no **Clickable preview** box. Pay with the Stripe
+      test card.
+- [ ] In Stripe (test mode) the payment list shows $15 charged and a $24 hold ("uncaptured").
+- [ ] The order email says the brief comes **in up to 24 hours**, and its steps name "Build the $39 version" and
+      "No thanks, I'll keep my brief".
+- [ ] When the draft is in, tap **Send brief**. On the Floor there is no **Clickable preview** section and no
+      **Send without the preview?** question.
 
 **5. A draft that fails (test order 5)**
 
@@ -424,7 +430,7 @@ client site's summaries and round notes do not work either, so put it back as so
 - [ ] Have your Anthropic key ready to paste back (from your notes; or make a new one in the Anthropic Console).
       Supabase does not show it again.
 - [ ] Start a test order and answer the questions as usual (the summaries need the key). Stop at the Plan screen.
-- [ ] In Supabase → **Edge Functions** → **Secrets**, delete `ANTHROPIC_API_KEY`. Then pay for the test order.
+- [ ] In Supabase → **Edge Functions** → **Secrets**, delete `ANTHROPIC_API_KEY`. Then pay the $39 for the test order.
 - [ ] Within a minute or two, Needs you shows **Draft failed: write it in the Claude app**.
 - [ ] **Right away**, add `ANTHROPIC_API_KEY` back in Supabase (**Add new secret**) and paste the key.
 - [ ] Use the fallback: tap **Copy for Claude**, write the brief in the Claude app, paste it into the brief box and
@@ -459,6 +465,132 @@ job:
 
 When all eight pass, delete the test orders (**Delete test order**, which removes their previews too). **If anything
 fails:** tell Claude what you saw and the step number.
+
+---
+
+## Plan 4a: the $39 start and two paths
+
+Plan 4a replaces the three plans with one **$39 start** ($15 brief fee charged, $24 held on the card). Every brief now
+carries a quoted bigger option. The client picks one of three buttons on the order page:
+
+- **Path 1, "Build the $39 version":** the $24 is charged, we build, the client gets one check and one "Something's
+  broken" fix, then the handover.
+- **Path 2, "Build the full version ($X)"** (or **"Build the recommended version ($X)"** for an idea that fits, shown in
+  the middle with an **Our pick** badge): you build it; half is paid at the start, half when the client is happy.
+- **"No thanks, I'll keep my brief":** the hold is released.
+
+Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** after its draft is ready.
+
+### Deploy, in this order
+
+1. **Merge the pull request** (AMXTH/ninthwindow#46) once its checks are green. Nothing is needed in the studio
+   repo for Plan 4a.
+2. **Wait for Deploy Supabase** to finish (main repo → **Actions** → **Deploy Supabase**; a few minutes). It applies
+   the database changes and deploys every function by itself. **Deploy client** runs by itself too, and the Floor
+   deploys with it. Client, Floor and the `checkout` function go out in the same merge, which matters: an old client
+   sends the old plan name and gets an error from the new `checkout`.
+3. Only then place a test order.
+
+**Database changes, applied in this order** (the workflow does it): `0030_two_paths`, `0031_brief_auto`,
+`0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`.
+
+- `0031` adds a job that runs every 10 minutes (`ninthwindow-brief-auto`) and calls the hourly function with
+  `{"job":"brief-auto"}`. It uses the Vault entries `hourly_url` and `cron_secret` you already set for the hourly job,
+  so **nothing new to set up**. If the hourly job works, this one does.
+
+**New function:** `order-full` (the client's "Build the full version" tap and the first-half page).
+
+**Functions that changed themselves:** `checkout`, `hourly`, `order-full`, `order-view`, `owner-brief`, `owner-floor`,
+`owner-order`, `owner-settings`, `prices`, `stripe-webhook`, `studio-report`.
+
+**Functions redeployed because a shared file they use changed:** `brief-draft`, `client-notes`, `daily`,
+`draft-resume`, `draft-save`, `health`, `hold-confirm`, `order-app`, `order-approve`, `order-decline`, `order-link`,
+`owner-alerts`, `owner-build`, `owner-close`, `owner-login-link`, `owner-tidy`, `studio-order`, `summarize`, `track`,
+`upload-remove`, `upload-url`. The workflow deploys all of them anyway; this list is only so you know what moved. If
+you ever deploy by hand, deploy every function.
+
+### New secrets, settings and Stripe events
+
+- **Secrets: none.** **Stripe events: none new.** The first and second halves are ordinary Checkout payments (marked
+  `path2_half`), and they finish on `checkout.session.completed`, which the webhook already receives. The four events
+  in setup.md step 4 stay exactly as they are. Do not add more.
+- **Floor → Settings** gains the Path 2 numbers: rate ($40 an hour), margin (15%), **jobs at once** (default 2, from 1
+  to 5), **your weekly hours** (default 15, from 1 to 60), the **Pause full-version offers** switch (hides the bigger option from new
+  briefs), and **brief auto-send hours** (default 3, from 1 to 23). Auto-build and auto-handover now default to 3 hours.
+  Your saved auto-build and handover hours were reset to 3 by the database change.
+
+---
+
+## Trial 4: the $39 start and the two paths
+
+Stripe is in test mode. Use the Stripe test card, your own phone as owner and client, and your own email as the
+client's. Keep the Floor and the order page in separate tabs. Keep client contact details out of every brief. Run one
+build at a time (GitHub storage). Times in the Floor and emails are Eastern (ET).
+
+Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a).
+
+**1. An idea that fits (test order A)**
+
+- [ ] Place a test order for a small, simple idea. Pay $39. Wait for the draft and tap **Send brief** (or leave it:
+      see check 5).
+- [ ] The brief email has a **recommended version** with a price, a line-by-line breakdown and a finish date. Open the
+      order page: three options, with **The recommended version** in the **middle** under an **Our pick** badge, **The
+      $39 version** first, and **No thanks, I'll keep my brief**. The buttons read exactly **Build the recommended
+      version ($X)**, **Build the $39 version** and **No thanks, I'll keep my brief**.
+- [ ] Tap **Build the $39 version**. In Stripe the $24 is **captured** (paid, no longer a hold). The Floor shows the
+      build plan; tap **Build** and wait for **Build ready**.
+- [ ] As the client, open the preview and tap **Something's broken**. It points to the notes panel inside the app:
+      write one note there and send it. There is only **one** such fix; the page does not offer a second.
+- [ ] Run the fix, then **Works for me**. Check the handover: the email, **Download**, and the zip.
+
+**2. A bigger idea, trimmed (test order B)**
+
+- [ ] Place a test order with a big idea (several jobs, sign-in, many screens). Wait for the draft: it says **Trimmed**.
+- [ ] On the Floor, open the quote: Claude's work, hosting, your hours at $40 and the 15% margin, the $24 credit, the
+      total, and the finish date. The total is a whole number of dollars. Change a number if you like, then **Send
+      brief**.
+- [ ] The brief **email and the PDF** both show **The full version** with the quote. The order page shows **Build the
+      full version ($X)** on top, then the $39 version, then **No thanks**.
+- [ ] As the client, tap **Build the full version ($X)**. In Stripe the **$24 hold is released** (cancelled). The page
+      shows a **Pay the first half** button.
+- [ ] Pay it with the test card. Stripe shows a payment of half the price, rounded **up** to the dollar. The order
+      moves to the full build and the Floor shows the Path 2 panel.
+- [ ] Build it (you build this one yourself), then on the Floor tap **Ready: ask for the second half**. The client's page shows **Pay the second
+      half**. Pay it with the test card. The order goes to **Complete**, and the client's page shows the full build,
+      finished.
+- [ ] Change the rate in Settings after sending the brief for another test order: the client's price **does not
+      change** (it was frozen when you tapped Send brief).
+
+**3. The queue (test order C)**
+
+- [ ] In Settings, set **jobs at once** to **1**. With order B's job still running, place and send order C as in check 2.
+- [ ] As the client, tap **Build the full version**. The page says you are in the queue and shows a **real finish date**
+      (ET), not "soon". Nothing is charged. The $24 hold is released.
+- [ ] Finish order B (second half paid, complete). On order C's Path 2 panel, tap **Start the build**. The client gets the
+      **first-half email** and the page shows **Pay the first half** only now.
+- [ ] Put **jobs at once** back to **2**.
+
+**4. The pause switch (test order D)**
+
+- [ ] Switch **Pause full-version offers** on in Settings. Place a test order with a big idea and send its brief.
+- [ ] The brief and the order page show **no quote card** and only two buttons: **Build the $39 version** and **No
+      thanks, I'll keep my brief**. The email's steps say "the bigger version if we quote one", which is fine.
+- [ ] Switch the pause off again.
+
+**5. The auto-send (test order E)**
+
+- [ ] Place a test order and leave its draft alone. Do not tap **Send brief**.
+- [ ] You get a reminder with **2 hours left** and another with **30 minutes left** (the draft time plus 3 hours, in ET).
+- [ ] At 3 hours the brief **sends itself**. The order moves to **Brief** and the client gets the brief email. (To save
+      waiting, set **brief auto-send hours** to 1 first; put it back to 3 after.)
+
+**6. Problems with payment (look only, don't force them)**
+
+- [ ] If a Path 2 payment ever fails or is refunded oddly, Needs you shows **Refund needed** for that order.
+      Do the refund in the Stripe dashboard, then tap **Done**.
+
+When all checks pass, delete the test orders (**Delete test order**). **If anything fails:** tell Claude what you saw
+and the check number.
 
 ---
 
