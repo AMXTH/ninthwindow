@@ -1,11 +1,11 @@
 import type { Stage } from '../api.ts';
 
 /** Every order stage, in the order an order moves through them. */
-export const STAGES: readonly Stage[] = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
+export const STAGES: readonly Stage[] = ['submitted', 'brief', 'approved', 'full_build', 'building', 'testing', 'delivered', 'complete', 'declined'];
 
 /** A stage in plain words. */
 export const STAGE_WORDS: Record<string, string> = {
-  submitted: 'New', brief: 'Brief', approved: 'Approved', building: 'Building', testing: 'Testing', delivered: 'Delivered',
+  submitted: 'New', brief: 'Brief', approved: 'Approved', full_build: 'Full build', building: 'Building', testing: 'Testing', delivered: 'Delivered',
   complete: 'Complete', declined: 'Declined',
 };
 
@@ -14,6 +14,7 @@ export const STAGE_STYLE: Record<Stage, { dot: string; pill: string; ink: string
   submitted: { dot: '#e5534b', pill: '#fde4e1', ink: '#9b2a23' },
   brief: { dot: '#f2a516', pill: '#fff0cc', ink: '#7a5000' },
   approved: { dot: '#2fae6b', pill: '#dcf5e6', ink: '#17663d' },
+  full_build: { dot: '#d6488f', pill: '#fbe3ef', ink: '#8f1f58' },
   building: { dot: '#3b7ddd', pill: '#e0ebfb', ink: '#1f4f99' },
   testing: { dot: '#8a5cd6', pill: '#ece4fa', ink: '#5a3399' },
   delivered: { dot: '#1fa5a5', pill: '#d9f3f2', ink: '#0e6767' },

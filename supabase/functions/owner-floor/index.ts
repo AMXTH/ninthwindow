@@ -9,7 +9,7 @@ const DAY = 86_400_000;
 /** Keys are shown from this many days before they expire. */
 const KEY_WARN_DAYS = 5;
 
-const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
+const STAGES = ['submitted', 'brief', 'approved', 'full_build', 'building', 'testing', 'delivered', 'complete', 'declined'];
 
 /** Whole days from today (Eastern, the owner's day) to a YYYY-MM-DD date: negative once past. */
 const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(etToday(now) + 'T00:00:00Z')) / DAY);
@@ -18,7 +18,7 @@ const daysUntil = (date: string, now: Date) => Math.round((Date.parse(date + 'T0
  * GET (owner only) -> the floor's first screen:
  *   briefsOwed  paid orders at stage 'submitted' (the same ones the brief-due alert counts)
  *   nextDue     the one of them whose brief is due first (created_at + the owner's brief hours), or null
- *   line        how many orders sit at each of the eight stages (0 when none)
+ *   line        how many orders sit at each of the nine stages (0 when none)
  *   needsYou    open (undismissed) alerts, except the push-only kinds (PUSH_ONLY): highest priority first, then newest. number is null for an alert with no order
  *   queues      builds: approved orders (oldest promise first) waiting for or in their first build: orderId, number,
  *               firstName, dueAt (build_due_at), autoStartsAt (approval + auto-build hours; null when auto-start is off or a

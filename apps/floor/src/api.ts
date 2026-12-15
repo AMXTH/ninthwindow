@@ -65,7 +65,7 @@ export async function ownerFetch<T = unknown>(path: string, { timeoutMs, ...init
 
 // ---------- what the owner functions answer (supabase/functions/owner-*) ----------
 
-export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
+export type Stage = 'submitted' | 'brief' | 'approved' | 'full_build' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
 export type PaymentState =
   | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired' | 'refunding' | 'refunded';
 
@@ -114,6 +114,15 @@ export type BriefDraft = {
   /** Plan 4a: the hours estimate for the quoted job and the suggestions (null on drafts made before). */
   estimateHours?: number | null; suggestions?: string[] | null;
 };
+
+export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'complete' | 'cancelled';
+/** Plan 4a: the order's full (Path 2) build: the quote frozen at Send brief, its queue state and the two half payments. */
+export type OwnerPath2 = {
+  state: Path2State; kind: 'full' | 'recommended'; items: string[]; hours: number; claudeCents: number; hostingCents: number;
+  totalCents: number; halfCents: number; lines: string[]; eta: string | null; firstPaidAt: string | null; secondPaidAt: string | null;
+};
+/** What a new quote is priced with (owner settings), and the jobs in progress against the slots. */
+export type Path2Settings = { rateCents: number; marginPct: number; paused: boolean; slots: number; busy: number };
 
 /** owner-order { orderId } */
 export type OwnerOrder = {
@@ -174,6 +183,9 @@ export type OwnerOrder = {
   previewRefund?: 'owed' | 'refunded' | null;
   /** Only when asked with reveal: true. */
   contact?: { email: string | null; phone: string | null };
+  /** Plan 4a: the full build's job (null when none) and the Path 2 settings. Absent from an older server. */
+  path2?: OwnerPath2 | null;
+  path2Settings?: Path2Settings;
 };
 
 /** owner-brief */
@@ -193,6 +205,8 @@ export type OwnerSettings = {
   handoverAutoHours?: number; handoverExtra?: string;
   /** Plan 4a: hours after a draft is ready before its brief goes out by itself (1-23, default 3). */
   briefAutoHours?: number;
+  /** Plan 4a: the full version's rate (cents an hour), margin %, jobs at once (1-5), the owner's hours a week (1-60), pause. */
+  path2?: { rateCents: number; marginPct: number; slots: number; weeklyHours: number; paused: boolean };
 };
 /** owner-build { action: 'sketch' } (Make preview, plan 3a-3 §5) */
 export type SketchAnswer = { buildId: number };

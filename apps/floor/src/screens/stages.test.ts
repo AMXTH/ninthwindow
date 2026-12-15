@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { contrast, STAGE_STYLE, STAGE_WORDS, STAGES } from './stages.ts';
 
 test('every stage has a style and a word', () => {
-  expect(STAGES).toEqual(['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined']);
+  expect(STAGES).toEqual(['submitted', 'brief', 'approved', 'full_build', 'building', 'testing', 'delivered', 'complete', 'declined']);
   for (const s of STAGES) {
     expect(STAGE_STYLE[s].dot).toMatch(/^#[0-9a-f]{6}$/);
     expect(STAGE_WORDS[s]).toBeTruthy();
@@ -22,4 +22,11 @@ test('values match the spec', () => {
   expect(STAGE_STYLE.delivered).toEqual({ dot: '#1fa5a5', pill: '#d9f3f2', ink: '#0e6767' });
   expect(STAGE_STYLE.complete).toEqual({ dot: '#3a3d43', pill: '#e4e6ea', ink: '#2a2c30' });
   expect(STAGE_STYLE.declined).toEqual({ dot: '#b4b8bf', pill: '#f0f1f3', ink: '#62666d' });
+});
+
+test('full_build: "Full build", grouped after Approved, with its own colour', () => {
+  expect(STAGE_WORDS.full_build).toBe('Full build');
+  expect(STAGES.indexOf('full_build')).toBe(STAGES.indexOf('approved') + 1);
+  const others = STAGES.filter((s) => s !== 'full_build').map((s) => STAGE_STYLE[s].dot);
+  expect(others).not.toContain(STAGE_STYLE.full_build.dot);
 });

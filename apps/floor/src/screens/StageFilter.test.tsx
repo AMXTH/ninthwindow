@@ -33,18 +33,19 @@ describe('StageFilter', () => {
     expect(toggle().textContent).toContain('All');
   });
 
-  it('tap opens all nine choices', () => {
+  it('tap opens all ten choices (All and the nine stages, Full build among them)', () => {
     render(null, {}, vi.fn());
     press(toggle());
     expect(toggle().getAttribute('aria-expanded')).toBe('true');
-    expect(reachable()).toHaveLength(10);
-    expect(host.querySelectorAll('[aria-pressed]')).toHaveLength(9);
+    expect(reachable()).toHaveLength(11);
+    expect(host.querySelectorAll('[aria-pressed]')).toHaveLength(10);
+    expect(choiceFor('Full build')).toBeTruthy();
   });
 
   it('folded choices are out of the tab order', () => {
     render(null, {}, vi.fn());
     const choices = [...host.querySelectorAll('[aria-pressed]')] as HTMLButtonElement[];
-    expect(choices).toHaveLength(9);
+    expect(choices).toHaveLength(10);
     expect(choices.every((c) => c.tabIndex === -1)).toBe(true);
   });
 

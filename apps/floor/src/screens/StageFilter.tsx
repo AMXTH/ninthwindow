@@ -15,7 +15,7 @@ type Props = {
 const Dot = ({ stage }: { stage: Stage }) => <span className="fl-dot" style={{ background: STAGE_STYLE[stage].dot }} aria-hidden="true" />;
 
 /**
- * The fold-out stage filter: one dark button showing the current choice, which fans out All and the eight stages
+ * The fold-out stage filter: one dark button showing the current choice, which fans out All and the nine stages
  * (each with its dot, word and count) and folds back when one is picked or Escape is pressed.
  */
 export function StageFilter({ value, counts, onPick }: Props) {

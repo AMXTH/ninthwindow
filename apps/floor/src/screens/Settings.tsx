@@ -13,7 +13,8 @@ const isLink = (s: string) => /^https:\/\//i.test(s);
 
 /**
  * The owner's settings (owner-settings): a sound and a Test key per alert kind, the key dates shown on the Floor
- * before they expire, the brief promise in hours, the brief and handover auto-send waits, texts to clients, and Sign out.
+ * before they expire, the brief promise in hours, the brief and handover auto-send waits, the full version (Plan 4a: rate,
+ * margin, jobs at once, weekly hours and the pause switch), texts to clients, and Sign out.
  * Each part saves on its own.
  */
 export function Settings() {
@@ -49,6 +50,7 @@ export function Settings() {
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
           <BriefAutoHours hours={s.briefAutoHours ?? 3} save={save} />
+          {s.path2 && <FullVersion p={s.path2} save={save} />}
           <HandoverHours hours={s.handoverAutoHours ?? 3} save={save} />
           <HandoverExtra text={s.handoverExtra ?? ''} save={save} />
           <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
@@ -214,6 +216,62 @@ function BriefAutoHours({ hours, save }: { hours: number; save: Save }) {
         <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ briefAutoHours: n }))}>Save</Key>
       </div>
       {!valid && value !== '' && <p className="nw-error">A whole number from 1 to 23.</p>}
+      <Said note={note} />
+    </Card>
+  );
+}
+
+type Path2 = NonNullable<OwnerSettings['path2']>;
+const whole = (v: string, lo: number, hi: number) => { const n = Number(v); return v.trim() !== '' && Number.isInteger(n) && n >= lo && n <= hi; };
+
+/**
+ * The full version (Path 2): the hourly rate in whole dollars ($10 to $500), the margin (0 to 100%), jobs in progress at
+ * once (1 to 5), the owner's hours a week (1 to 60), saved together; and "Pause full-version offers", which saves at once.
+ * owner-settings takes the whole object each time.
+ */
+function FullVersion({ p, save }: { p: Path2; save: Save }) {
+  const init = () => ({ rate: String(p.rateCents / 100), margin: String(p.marginPct), slots: String(p.slots), weekly: String(p.weeklyHours) });
+  const [f, setF] = useState(init);
+  const [note, setNote] = useState<Note>(null);
+  const [busy, setBusy] = useState(false);
+  const ids = { rate: useId(), margin: useId(), slots: useId(), weekly: useId(), pause: useId() };
+  useEffect(() => setF(init()), [p.rateCents, p.marginPct, p.slots, p.weeklyHours]);
+  const ok = { rate: whole(f.rate, 10, 500), margin: whole(f.margin, 0, 100), slots: whole(f.slots, 1, 5), weekly: whole(f.weekly, 1, 60) };
+  const valid = ok.rate && ok.margin && ok.slots && ok.weekly;
+  const next: Path2 = { rateCents: Number(f.rate) * 100, marginPct: Number(f.margin), slots: Number(f.slots), weeklyHours: Number(f.weekly), paused: p.paused };
+  const changed = valid && (next.rateCents !== p.rateCents || next.marginPct !== p.marginPct || next.slots !== p.slots || next.weeklyHours !== p.weeklyHours);
+  const commit = async (patch: Path2) => {
+    setBusy(true);
+    setNote(null);
+    setNote(await save({ path2: patch }));
+    setBusy(false);
+  };
+  const input = (k: keyof typeof f, min: number, max: number) => ({
+    id: ids[k === 'weekly' ? 'weekly' : k], className: 'nw-field fl-hours', type: 'number', inputMode: 'numeric' as const, min, max, step: 1, value: f[k],
+    onChange: (e: { target: { value: string } }) => { setF((x) => ({ ...x, [k]: e.target.value })); setNote(null); },
+  });
+  return (
+    <Card className="fl-set">
+      <h2>Full version</h2>
+      <p className="nw-sm">How the quote sent with each brief is priced, and how many full builds you take on.</p>
+      <label className="nw-label" htmlFor={ids.rate}>Rate ($ an hour, 10 to 500)</label>
+      <input {...input('rate', 10, 500)} />
+      <label className="nw-label" htmlFor={ids.margin}>Margin (%, 0 to 100)</label>
+      <input {...input('margin', 0, 100)} />
+      <label className="nw-label" htmlFor={ids.slots}>Jobs at once (1 to 5)</label>
+      <input {...input('slots', 1, 5)} />
+      <label className="nw-label" htmlFor={ids.weekly}>Your hours a week (1 to 60)</label>
+      <input {...input('weekly', 1, 60)} />
+      {!valid && <p className="nw-error">Whole numbers in the ranges shown.</p>}
+      <Key tone="dark" disabled={!changed || busy} onPress={() => void commit(next)}>Save</Key>
+      <div className="nw-row">
+        <span id={ids.pause} className="nw-grow">Pause full-version offers</span>
+        <button type="button" role="switch" aria-checked={p.paused} aria-labelledby={ids.pause} className="fl-switch" disabled={busy}
+          onClick={() => void commit({ ...p, paused: !p.paused })}>
+          <span />
+        </button>
+      </div>
+      <p className="nw-sm">While paused, new briefs go without a quote. Jobs already chosen carry on.</p>
       <Said note={note} />
     </Card>
   );

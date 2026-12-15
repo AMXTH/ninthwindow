@@ -112,7 +112,7 @@ test('the Orders list filters by stage with the fold-out filter', async ({ page 
   const pick = (word: string) => page.locator('.fl-choice', { hasText: new RegExp(`^${word}`) });
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.fl-choice')).toHaveCount(9);
+  await expect(page.locator('.fl-choice')).toHaveCount(10); // All and the nine stages (Full build, Plan 4a)
   await expect(pick('Brief')).toContainText('1');
   await expect(pick('All')).toContainText('2');
   await pick('Brief').click();
