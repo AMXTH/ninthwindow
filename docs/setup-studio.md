@@ -476,7 +476,9 @@ carries a quoted bigger option. The client picks one of three buttons on the ord
 - **Path 1, "Build the $39 version":** the $24 is charged, we build, the client gets one check and one "Something's
   broken" fix, then the handover.
 - **Path 2, "Build the full version ($X)"** (or **"Build the recommended version ($X)"** for an idea that fits, shown in
-  the middle with an **Our pick** badge): you build it; half is paid at the start, half when the client is happy.
+  the middle with an **Our pick** badge): you build it; half is paid at the start. At the halfway point you send a
+  **halfway check** (a working preview and the plan for the rest): the client pays the second half to finish, or stops
+  there and keeps the halfway build. You deliver the finished app only once the second half is paid.
 - **"No thanks, I'll keep my brief":** the hold is released.
 
 Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** after its draft is ready.
@@ -493,7 +495,7 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 
 **Database changes, applied in this order** (the workflow does it): `0030_two_paths`, `0031_brief_auto`,
 `0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`, `0035_brief_auto_since`, `0036_choose_full_basic`,
-`0037_path2_base`.
+`0037_path2_base`, `0038_path2_halfway`.
 
 - `0031` adds a job that runs every 10 minutes (`ninthwindow-brief-auto`) and calls the hourly function with
   `{"job":"brief-auto"}`. It uses the Vault entries `hourly_url` and `cron_secret` you already set for the hourly job,
@@ -507,6 +509,11 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 - `0037`: the quote gets a base price. It sets your rate to **$25 an hour** and your margin to **5%**, and adds the full
   version's base (**$150 for the first 5 hours**) and the recommended version's (**$75 for the first 3 hours**).
   Quotes already sent keep the price they were sent with.
+- `0038`: the halfway check. A full build's second half is now asked for at a **halfway check** (a preview and the
+  plan for the rest), and the finished app is delivered after it is paid; the client may stop at the halfway check
+  instead. **Ready: ask for the second half** is gone. A full build already **In progress** at deploy gets the halfway
+  check. One already **Waiting on the second half** at deploy has no check stored: its client sees only the pay and
+  stop buttons. If you have one, tell Claude.
 
 **What you will notice around the deploy:**
 
@@ -522,6 +529,14 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 
 **Functions that changed themselves:** `checkout`, `hourly`, `order-full`, `order-view`, `owner-brief`, `owner-floor`,
 `owner-order`, `owner-settings`, `prices`, `stripe-webhook`, `studio-report`.
+
+**The halfway check (`0038`) changes:** `order-full` (the client's **Stop here and keep the halfway build**),
+`order-view` (the halfway check on the order page), `owner-order` (**Send the halfway check** and **Deliver the
+finished app**; **Ready: ask for the second half** is gone), `stripe-webhook` (the second half moves the job to
+finishing). Shared files changed: `_shared/db.ts`, `_shared/email.ts` (two new emails), `_shared/path2Pay.ts`,
+`_shared/quote.ts` ("half at the halfway check"), `_shared/alerts.ts` (a new alert, **Client stopped at halfway**),
+`_shared/timeline.ts`. Deploy the migration and the functions together, as the workflow does: between the two, the
+old **Ready: ask for the second half** fails (its database function is gone).
 
 **Functions redeployed because a shared file they use changed:** `brief-draft`, `client-notes`, `daily`,
 `draft-resume`, `draft-save`, `health`, `hold-confirm`, `order-app`, `order-approve`, `order-decline`, `order-link`,
@@ -574,7 +589,8 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
 - [ ] As the client, tap **Build the full version ($X)**. In Stripe the **$24 hold is released** (cancelled). The page
       shows a **Pay the first half** button.
 - [ ] Pay it with the test card. Stripe shows a payment of half the price, rounded **up** to the dollar. The order
-      moves to the full build and the Floor shows the Path 2 panel.
+      moves to the full build and the Floor shows the Path 2 panel. The quote says "half to start, half at the halfway
+      check".
 - [ ] Stop here for now: order B is paid for the first half and its build has started. Do not finish it yet. Check 3
       needs it still in progress.
 - [ ] Rate check: in Settings, change **Rate ($ an hour past the base, 10 to 500)**. Reload the client's order page for order B. The
@@ -586,12 +602,36 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
       Place order C and send its brief as in check 2.
 - [ ] As the client, tap **Build the full version ($X)**. The page says you are in the queue and shows a **real finish
       date** (ET), not "soon". Nothing is charged. The $24 hold is released.
-- [ ] Now finish order B: build it (you build this one yourself), then tap **Ready: ask for the second half**. The
-      client pays the second half with the test card. B goes to **Complete** and its page shows the full build,
-      finished.
+- [ ] Now take order B to its halfway check: build part of it (you build this one yourself) and put a preview of it
+      online. On B's Path 2 panel, under **Send the halfway check**, fill in **Preview link (https)**, **Built so far**
+      and **Still to build** (one item a line), then tap **Send the halfway check**. The panel says **Halfway check
+      sent: waiting on the second half**.
+- [ ] The client gets **"Your halfway check is ready"**: **Try the halfway build** (the preview link), **Built so
+      far**, **Still to build**, "To finish, pay the second half ($X). Or stop here and keep the halfway build.", the
+      pay link and the order page. The order page shows the same lists, **Pay the second half ($X) and finish** and a
+      quieter **Stop here and keep the halfway build**.
+- [ ] As the client, pay the second half with the test card. The page says **"Paid in full. We're finishing your
+      app."** You get **Second half paid: #n — finish the build**. B stays in the full build (not Complete yet): its
+      panel says **Second half paid: finish the build** and is lit.
+- [ ] Finish B, put the finished app online, then on the panel fill in **App link (https)** and tap **Deliver the
+      finished app**. The client gets **"Your app is finished"** with the link. B goes to **Complete**, and its page
+      says **Your app is finished** with **Open your app**.
 - [ ] On order C's Path 2 panel, tap **Start the build**. The client gets the **first-half email** and the page shows
       **Pay the first half** only now.
 - [ ] Put **Jobs at once (1 to 5)** back to **2**.
+
+**3b. Stop at the halfway check (order C, or a new full-build order)**
+
+- [ ] Take order C to its first half paid, then send its halfway check as in check 3.
+- [ ] As the client, tap **Stop here and keep the halfway build**. A sheet asks **Stop at the halfway check?** Tap
+      **Keep going**: nothing changes. Tap the stop again, then **Stop here**.
+- [ ] The page says **"You stopped at the halfway check. We'll send you the halfway build."** and offers no payment.
+      Needs you shows **Client stopped at halfway: #n — hand over the halfway build**. C goes to **Complete**; its
+      panel says **Stopped at halfway — hand over the halfway build**. In Stripe, the second half's payment page is
+      **expired**.
+- [ ] Hand the halfway build over to the client yourself, then tap **Done** on the alert.
+- [ ] If you still have the halfway email's pay link open from before the stop, it no longer takes a payment. (If a
+      payment ever lands after a stop, Needs you shows **Refund needed**: refund it in Stripe.)
 
 **4. The pause switch (test order D)**
 
