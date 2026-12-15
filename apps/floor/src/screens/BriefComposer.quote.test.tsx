@@ -163,4 +163,11 @@ describe('laterItems', () => {
     expect(laterItems(TRIMMED)).toEqual(['Shared with your family', 'Reminders by text every morning']);
     expect(laterItems('# App\n\nNo later section.')).toEqual([]);
   });
+
+  it('cuts a bullet longer than 120 characters with an ellipsis, as the auto-send does, so the prefill always sends', () => {
+    const long = 'A '.repeat(100).trim();
+    const [item] = laterItems(`## Later, if you want it\n\n- ${long}\n`);
+    expect(item!.length).toBe(120);
+    expect(item!.endsWith('…')).toBe(true);
+  });
 });

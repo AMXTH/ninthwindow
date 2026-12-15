@@ -21,7 +21,8 @@ const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /**
  * The bullets of a brief's "Later, if you want it" section (up to the next heading), one line each (an indented
- * continuation joins its bullet), as briefDraft.ts laterItems reads them for the auto-send. [] when there is none.
+ * continuation joins its bullet), as briefDraft.ts laterItems reads them for the auto-send: at most 10, and one past 120
+ * characters is cut with an ellipsis so the prefill always passes owner-brief's check. [] when there is none.
  */
 export function laterItems(md: string): string[] {
   const lines = md.split(/\r?\n/);
@@ -38,7 +39,8 @@ export function laterItems(md: string): string[] {
     } else if (open && /^\s+\S/.test(line)) items[items.length - 1] += ` ${line}`;
     else open = false;
   }
-  return items.map(oneLine).filter(Boolean).slice(0, MAX_ITEMS);
+  return items.map(oneLine).filter(Boolean).slice(0, MAX_ITEMS)
+    .map((x) => (x.length > MAX_ITEM ? `${x.slice(0, MAX_ITEM - 1).trimEnd()}…` : x));
 }
 
 /** The fold's fields as typed (dollars and hours as text, the items one per line). */
@@ -84,8 +86,10 @@ export function readFields(f: QuoteFields, kind: 'full' | 'recommended', s: Pick
   }
   if (claudeCents === null || hostingCents === null) return { body: null, priced: null, problem: 'Costs: dollars from 0 to 10,000.' };
   const priced = priceQuote({ claudeCents, hostingCents, hours, rateCents: s.rateCents, marginPct: s.marginPct, creditCents: START_CREDIT_CENTS });
-  if (items.length > MAX_ITEMS || items.some((i) => i.length > MAX_ITEM)) {
-    return { body: null, priced, problem: `Items: at most ${MAX_ITEMS} lines of ${MAX_ITEM} characters.` };
+  if (items.length > MAX_ITEMS) return { body: null, priced, problem: `Items: at most ${MAX_ITEMS} lines (you have ${items.length}).` };
+  const long = items.findIndex((i) => i.length > MAX_ITEM);
+  if (long >= 0) {
+    return { body: null, priced, problem: `Items: line ${long + 1} is ${items[long]!.length} characters; shorten it to ${MAX_ITEM}.` };
   }
   if (priced.totalCents < MIN_TOTAL_CENTS) return { body: null, priced, problem: 'The total must be at least $2.' };
   if (priced.pastLine) return { body: null, priced, problem: 'Past our line' };
