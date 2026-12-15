@@ -43,7 +43,10 @@ function MoneyFold({ p, open }: { p: Path2View; open: boolean }) {
         })}
         <div className="nw-paths__total"><dt>Total</dt><dd>{whole(p.totalCents)}</dd></div>
       </dl>
-      <p className="nw-paths__diy">{p.diy}</p>
+      <div className="nw-paths__diy">
+        <p className="nw-paths__diyhead">Doing it yourself</p>
+        <ul>{p.diy.map((l) => <li key={l}>{l}</li>)}</ul>
+      </div>
     </details>
   );
 }

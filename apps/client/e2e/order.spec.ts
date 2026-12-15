@@ -580,11 +580,12 @@ test('building after capture: paid in all counts a kept preview', async ({ page 
 
 const SHOTS = '../../.superpowers/sdd/2026-12-15-plan-4a-two-paths/task-7-shots';
 const P2 = {
-  kind: 'full', state: 'offered', totalCents: 26900, halfCents: 13500,
+  kind: 'full', state: 'offered', totalCents: 34900, halfCents: 17500,
   items: ['Sign-in, synced across phone, tablet and computer', 'Shared with your family', 'Up to 10 screens', "2 weeks of changes after it's done"],
-  lines: ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25', 'Your $24 start, credited: −$24.00',
-    "Total: $269.00 (half to start, half when you're happy)"],
-  diy: 'Doing it yourself: an AI plan at about $20 a month, plus an estimated 18–30 hours of your own time.',
+  lines: ['Build, first 5 hours: $150.00', 'Extra hours, 7 at $25: $175.00', 'AI use: $30.00', 'Margin (5%): $17.75',
+    'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half when you're happy)"],
+  diy: ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $24–$60",
+    "Your time: about 36–60 hours, more if you're new to this", 'About $44–$80, plus your time. The brief and the plan are yours either way.'],
   eta: '2026-12-19', payUrl: null,
 };
 const BASIC = {
@@ -594,7 +595,12 @@ const BASIC = {
 const RECOMMENDED = {
   ...BASIC, number: 1043, firstName: 'Sam',
   brief: { markdown: 'A one-tap water tracker with a daily goal.', pdfUrl: BRIEF_URL },
-  path2: { ...P2, kind: 'recommended', totalCents: 7700, halfCents: 3900, eta: '2026-12-18', items: [
+  path2: { ...P2, kind: 'recommended', totalCents: 7100, halfCents: 3600, eta: '2026-12-18',
+    lines: ['Build, first 3 hours: $75.00', 'AI use: $15.00', 'Margin (5%): $4.50', 'Your $24 start, credited: −$24.00',
+      "Total: $71.00 (half to start, half when you're happy)"],
+    diy: ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $6–$15",
+      "Your time: about 9–15 hours, more if you're new to this", 'About $26–$35, plus your time. The brief and the plan are yours either way.'],
+    items: [
     '**Streaks and a weekly chart**, so progress is easy to see', "**Smart nudges** that back off once you're on track",
     '**A share card** to send a friend your week'] },
 };
@@ -617,18 +623,18 @@ test('brief with a full-version quote: full, $39, No thanks; holding the full ve
     return { json: { state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_1' } };
   });
   await expect(h1(page)).toHaveText('Your brief is ready');
-  await expect.poll(() => pathKeys(page)).toEqual(['Build the full version ($269)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
+  await expect.poll(() => pathKeys(page)).toEqual(['Build the full version ($349)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
   await expect(page.getByText("Pick how you'd like it built")).toBeVisible();
   await expect(page.getByText('Hold to confirm. Your $24 hold is released. Nothing is charged until your build starts.')).toBeVisible();
   await expect(page.getByText(/Get a quote/i)).toHaveCount(0);
   await noSideways(page);
   await page.screenshot({ path: `${SHOTS}/brief-full-quote.png`, fullPage: true });
 
-  await page.getByRole('button', { name: 'Build the full version ($269)' }).click(); // a tap is not a hold
+  await page.getByRole('button', { name: 'Build the full version ($349)' }).click(); // a tap is not a hold
   expect(mock.named('order-full')).toHaveLength(0);
-  await hold(page, 'Build the full version ($269)');
+  await hold(page, 'Build the full version ($349)');
   await expect(h1(page)).toHaveText('Your build is ready to start');
-  const pay = page.getByRole('link', { name: 'Pay the first half ($135)' });
+  const pay = page.getByRole('link', { name: 'Pay the first half ($175)' });
   await expect(pay).toHaveAttribute('href', 'https://checkout.stripe.com/c/pay/cs_1');
   expect(mock.named('order-full')).toHaveLength(1);
   expect(mock.named('order-full')[0]!.body).toEqual({ orderToken: ORDER_TOKEN });
@@ -640,8 +646,12 @@ test('brief with a recommended quote: $39 first, the recommended card with Our p
   await page.setViewportSize({ width: 360, height: 640 });
   await beforeHoldEnds(page);
   await openOrder(page, () => RECOMMENDED);
-  await expect.poll(() => pathKeys(page)).toEqual(['Build the $39 version', 'Build the recommended version ($77)', "No thanks, I'll keep my brief"]);
+  await expect.poll(() => pathKeys(page)).toEqual(['Build the $39 version', 'Build the recommended version ($71)', "No thanks, I'll keep my brief"]);
   await expect(page.getByText('Our pick')).toBeVisible();
+  await page.getByText('See where the money goes').click();
+  await expect(page.getByText('Build, first 3 hours')).toBeVisible();
+  await expect(page.getByText('Doing it yourself', { exact: true })).toBeVisible();
+  await expect(page.getByText('About $26–$35, plus your time. The brief and the plan are yours either way.')).toBeVisible();
   await expect(page.getByText('Your brief, plus three things we think would make it great:')).toBeVisible();
   await noSideways(page);
   await page.screenshot({ path: `${SHOTS}/brief-recommended-quote.png`, fullPage: true });

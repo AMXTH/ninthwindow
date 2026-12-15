@@ -191,12 +191,12 @@ export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress'
 /**
  * The brief's quoted option, frozen when the brief was sent. kind full: the client's whole idea (a trimmed brief);
  * recommended: the brief plus our suggestions (`items`, which may hold **bold**). lines: the price lines ("Label: $x.xx"),
- * the Total line last; diy: the do-it-yourself comparison; eta: the estimated finish (YYYY-MM-DD, Eastern); payUrl: the
+ * the Total line last; diy: the do-it-yourself comparison, one line each; eta: the estimated finish (YYYY-MM-DD, Eastern); payUrl: the
  * Checkout page for the half now due, while it is open.
  */
 export type Path2View = {
   kind: 'full' | 'recommended'; state: Path2State; totalCents: number; halfCents: number; items: string[]; lines: string[];
-  diy: string; eta: string | null; payUrl: string | null;
+  diy: string[]; eta: string | null; payUrl: string | null;
 };
 /** order-full: awaiting_first comes with the first half's Checkout page, awaiting_second with the second half's (null when it cannot be made just now); queued with the eta. */
 export type FullChoice = { state: Path2State; payUrl?: string | null; eta?: string | null };
