@@ -19,6 +19,9 @@ const OPEN = new Set<OrderRound['status']>(['queued', 'building', 'testing']);
 
 const ROUNDS_OPEN_LINE = 'Your latest changes are on their way. You can finish once they\'re in your app.';
 
+/** Plan 4a, the $39 plan: one check, one fix, then the handover. */
+const BROKEN_HINT = "Tell us what doesn't work or doesn't match your brief. For new ideas, use your notes and your own AI.";
+
 const isAndroid = () => /android/i.test(navigator.userAgent);
 
 /** What a failed connect or finish says. */
@@ -44,6 +47,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
   const [busy, setBusy] = useState<'connect' | 'install' | 'finish' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [finishOpen, setFinishOpen] = useState(false);
+  const [brokenOpen, setBrokenOpen] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [roundsOpenHit, setRoundsOpenHit] = useState(false); // the server said rounds_open before this page knew
   const how = useRef<HTMLDetailsElement>(null);
@@ -135,6 +139,9 @@ export function AppCards({ view, token, howOpen, onChanged }: {
     }
   };
 
+  const basic = view.plan === 'basic';
+  // the one fix is used once a round exists (or the server counts none left)
+  const fixUsed = rounds.length > 0 || view.roundsLeft === 0;
   const left = view.roundsLeft;
   const roundsLine = left == null ? null
     : `${left} of ${view.roundsMax ?? left} rounds left${view.perDay ? ' for the day' : ''}`;
@@ -211,6 +218,12 @@ export function AppCards({ view, token, howOpen, onChanged }: {
             )}
             {error && <p className="nw-error" role="alert">{error}</p>}
           </Card>
+          {basic ? (
+            <Card className="nw-ac">
+              <h2 className="nw-order__h2">Check your app</h2>
+              <p className="nw-body">Check it works. If something's broken, tell us once and we'll fix it.</p>
+            </Card>
+          ) : (
           <Card className="nw-ac">
             <h2 className="nw-order__h2">Rounds</h2>
             {roundsLine && <p className="nw-body">{roundsLine}</p>}
@@ -218,6 +231,7 @@ export function AppCards({ view, token, howOpen, onChanged }: {
               ? <p className="nw-sm">Paused while we work on your changes</p>
               : view.planEndsAt && <p className="nw-sm">Your plan ends {localTime(view.planEndsAt)}</p>}
           </Card>
+          )}
         </>
       )}
       {roundList}
@@ -240,11 +254,30 @@ export function AppCards({ view, token, howOpen, onChanged }: {
       )}
       {!closing && (roundOpen ? (
         <p className="nw-body nw-ac__wait" role="status">{ROUNDS_OPEN_LINE}</p>
+      ) : basic ? (
+        <>
+          <Key tone="dark" className="nw-pill nw-pill--wide nw-ac__key" act="click" onPress={() => { setFinishError(null); setFinishOpen(true); }}>
+            Works for me
+          </Key>
+          {!fixUsed && (
+            <Key className="nw-pill nw-pill--wide nw-ac__key" act="click" onPress={() => setBrokenOpen(true)}>
+              Something's broken
+            </Key>
+          )}
+        </>
       ) : (
         <Key className="nw-pill nw-pill--wide nw-ac__key" act="click" onPress={() => { setFinishError(null); setFinishOpen(true); }}>
           I'm happy: finish my app
         </Key>
       ))}
+      {brokenOpen && (
+        <Sheet title="Something's broken" description={BROKEN_HINT} onClose={() => setBrokenOpen(false)}>
+          <p className="nw-body">Open your app, tap the notes panel and send your list once. If it isn't connected yet, tap Connect my app above.</p>
+          <div className="nw-row nw-sheet__keys">
+            <Key className="nw-pill nw-grow" act="click" data-autofocus onPress={() => setBrokenOpen(false)}>Got it</Key>
+          </div>
+        </Sheet>
+      )}
       {finishOpen && (
         <Sheet title="Finish your app?" description="We'll pack it up for you to download. There are no more rounds after this."
           onClose={() => { if (busy !== 'finish') setFinishOpen(false); }}>

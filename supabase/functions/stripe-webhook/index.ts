@@ -152,7 +152,7 @@ async function sendOnce(deps: Deps, o: OrderRow, template: 'order_received' | 'h
   try {
     const vars = {
       link: orderLink(token), name: o.first_name ?? '', number: String(o.number), amount: usd(o.hold_cents ?? 0), ...(o.add_preview ? { preview: '1' } : {}),
-      until: deadline(o.second_chance_until),
+      until: deadline(o.second_chance_until), ...(o.plan ? { plan: o.plan } : {}),
     };
     const cards = template === 'order_received' ? emailCards(o.summary, o.answers) : [];
     await sendEmail(o.client_email, template, vars, emailOpts(deps), deps.fetch, cards);

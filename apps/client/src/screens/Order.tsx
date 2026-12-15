@@ -35,10 +35,10 @@ type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
-/** Past Approved: the brief is a one-line preview, and the order may have an app. */
 /** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete after the second half. */
 const isPath2 = (v: OrderView) => !!v.path2 && v.path2.state !== 'offered';
 const inFullBuild = (v: OrderView) => v.stage === 'full_build' || (v.stage === 'complete' && isPath2(v));
+/** Past Approved: the brief is a one-line preview, and the order may have an app. */
 const isPast = (stage: string) => isBuilding(stage) || stage === 'delivered' || stage === 'complete';
 /** Opened from the delivery email's How it works link (`/?how=1#order-<token>`). */
 const wantsHow = () => new URLSearchParams(window.location.search).get('how') === '1';
@@ -715,8 +715,17 @@ function OrderDetails({ view }: { view: OrderView }) {
         <Part title="What happens next">
           <ol className="nw-order__steps">
             <li>{view.stage === 'submitted' ? `We write your brief: a plan of your app, ${dueBy(view.createdAt)}.` : 'We write your brief: a plan of your app. Done.'}</li>
-            <li>You read it here. Approve, and we charge the {hold} we're holding; decline, and the hold is released and you keep the brief.</li>
-            <li>We build it, you test it with your plan's rounds of changes, and you get your app and its code.</li>
+            {view.plan === 'basic' ? (
+              <>
+                <li>You read it here. Pick "Build the $39 version" (we charge the {hold} we're holding) or the full version, or "No thanks, I'll keep my brief" (the hold is released).</li>
+                <li>We build it, you check it works, and if something's broken, tell us once and we'll fix it. Then you get your app and its code.</li>
+              </>
+            ) : (
+              <>
+                <li>You read it here. Approve, and we charge the {hold} we're holding; decline, and the hold is released and you keep the brief.</li>
+                <li>We build it, you test it with your plan's rounds of changes, and you get your app and its code.</li>
+              </>
+            )}
           </ol>
         </Part>
       )}

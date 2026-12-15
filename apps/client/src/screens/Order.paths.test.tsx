@@ -156,3 +156,23 @@ describe('etaDay', () => {
     expect(etaDay('2027-01-02')).toBe('Sat Jan 2');
   });
 });
+
+describe('What happens next, for a basic order at the brief stage', () => {
+  it('names the three choices and the one check, with no old approve/rounds wording', async () => {
+    await show(VIEW);
+    const steps = [...host.querySelectorAll('.nw-order__steps li')].map((l) => l.textContent ?? '');
+    expect(steps[1]).toContain('Build the $39 version');
+    expect(steps[1]).toContain("we charge the $24 we're holding");
+    expect(steps[1]).toContain("No thanks, I'll keep my brief");
+    expect(steps[1]).toContain('the hold is released');
+    expect(steps[2]).toContain("tell us once and we'll fix it");
+    expect(host.textContent).not.toContain("rounds of changes");
+    expect(host.textContent).not.toContain('Approve, and we charge');
+  });
+  it('an older plan keeps its copy', async () => {
+    await show({ ...VIEW, plan: 'starter', path2: null, holdCents: 8400 });
+    const steps = [...host.querySelectorAll('.nw-order__steps li')].map((l) => l.textContent ?? '');
+    expect(steps[1]).toContain("Approve, and we charge the $84 we're holding");
+    expect(steps[2]).toContain("rounds of changes");
+  });
+});

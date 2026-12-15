@@ -40,7 +40,7 @@ interface Copy {
   internal?: boolean;
 }
 
-// Vars used: link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
+// Vars used: plan (order_received, app_delivered: 'basic' gets the Plan 4a copy), link (resume/order link), name, number, stage, amount, date; owner_alert: count, orders (one per line);
 // brief_*: left (brief changes left), final ('1' once all 3 are used), hold_expired ('1' when the card hold ran out),
 // until (the second chance's last day, spec §13: Confirm your card becomes the button), sketch (the Clickable preview's
 // address, plan 3a-3 §5: only an ok sketch, sent with the owner's Send brief; empty leaves the link out), offer_title,
@@ -56,6 +56,8 @@ const lines = (v: string | undefined) => (v ?? '').split('\n').map((l) => l.trim
 
 /** Plan 3 design §5: how rounds work, in the delivery email and each "We've got your round". */
 export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
+/** Plan 4a: what a $39 (basic) client is asked to do once the app is delivered. */
+export const CHECK_LINE = "Check it works. If something's broken, tell us once and we'll fix it.";
 /** Plan 3a-2 spec §2: the talk-through surprise, in the delivery email and on the order page. */
 export const TALK_LINE = 'New: you can just talk your changes through. Tap the mic in your app.';
 
@@ -112,7 +114,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
       ...(v.until ? [`Your plan runs until ${v.until}.`] : []),
     ],
     cta: { label: 'Install your app', urlVar: 'link' },
-    after: [ROUNDS_LINE, TALK_LINE],
+    after: [v.plan === 'basic' ? CHECK_LINE : ROUNDS_LINE, TALK_LINE],
     links: [{ label: 'How it works', urlVar: 'how' }],
   }),
   round_received: (v) => ({
@@ -212,7 +214,11 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
       'Your brief will be ready in up to 24 hours, often sooner.',
       ...(v.preview ? ["You added the Clickable preview ($20): a simple tap-through sketch of your main screens, sent with your brief. Sample content, not the finished look. If we don't send it, the $20 is refunded."] : []),
     ],
-    steps: [
+    steps: v.plan === 'basic' ? [
+      'We write your brief: a plan of your app.',
+      `You read it on your order page. Pick "Build the $39 version" (we charge the $24 we're holding) or the full version, or "No thanks, I'll keep my brief" (the hold is released).`,
+      "We build it, you check it works, and if something's broken, tell us once and we'll fix it. Then you get your app and its code.",
+    ] : [
       'We write your brief: a plan of your app.',
       "You read it on your order page. Approve, and we charge the amount we're holding; decline, and the hold is released and you keep the brief.",
       "We build it, you test it with your plan's rounds of changes, and you get your app and its code.",

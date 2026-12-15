@@ -340,3 +340,19 @@ Deno.test('path2_ready: "Your app is ready: pay the second half when you\'re hap
   assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
   assertStringIncludes(renderEmail('path2_ready', { ...v, pay: '' }).text, 'Pay the second half: https://ninthwindow.app/#order-t');
 });
+
+Deno.test('basic: the delivery email asks for one check and one fix, with no rounds wording', () => {
+  const { text, html } = renderEmail('app_delivered', { ...V, plan: 'basic', until: 'Thu 24 Dec, 4:00 pm ET' });
+  assertStringIncludes(text, "Check it works. If something's broken, tell us once and we'll fix it.");
+  assert(!text.includes('Send a round whenever'));
+});
+
+Deno.test('basic: order_received steps name the three choices and the one check, not rounds of changes', () => {
+  const { text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'basic' }, []);
+  assertStringIncludes(text, 'Build the $39 version');
+  assertStringIncludes(text, "No thanks, I'll keep my brief");
+  assertStringIncludes(text, "tell us once and we'll fix it");
+  assert(!text.includes("rounds of changes"));
+  const older = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'starter' }, []).text;
+  assertStringIncludes(older, "plan's rounds of changes");
+});
