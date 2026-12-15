@@ -5,11 +5,12 @@ import { orderLink } from '../_shared/orders.ts';
 import type { QuoteKind } from '../_shared/offer.ts';
 import { makeHandler as full } from './index.ts';
 
-// the worked example: $15 Claude, 6 hours at $40, 15% margin, less the $24 start -> $269 total, $135 first half
-const quote = (kind: QuoteKind = 'full') => ({
-  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
-  kind, items: ['Sign-in, synced across devices'],
+// A quote frozen before the base price (Plan 4a's first formula; no baseCents or baseHours): $15 Claude, 6 hours at
+// $40, 15% margin, less the $24 start -> $269 total, $135 first half. It is charged exactly as offered.
+const { baseCents: _base, baseHours: _baseHours, ...OLD } = priceQuote({
+  claudeCents: 1500, hostingCents: 0, hours: 6, baseCents: 0, baseHours: 0, rateCents: 4000, marginPct: 15, creditCents: 2400,
 });
+const quote = (kind: QuoteKind = 'full') => ({ ...OLD, kind, items: ['Sign-in, synced across devices'] });
 
 async function offered(over: Parameters<typeof seedOrder>[1] = {}, opts: Parameters<typeof setupOrder>[0] = {}, kind: QuoteKind = 'full') {
   const s = setupOrder(opts);

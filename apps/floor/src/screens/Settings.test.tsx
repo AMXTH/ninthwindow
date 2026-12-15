@@ -8,7 +8,7 @@ const fetchMock = vi.fn();
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), ownerFetch: (...a: unknown[]) => fetchMock(...a) }));
 const { Settings } = await import('./Settings.tsx');
 
-const PATH2 = { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15, paused: false };
+const PATH2 = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, slots: 2, weeklyHours: 15, paused: false };
 const SETTINGS = { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 24, briefAutoHours: 3, idleMinutes: 15, path2: PATH2 };
 
 let host: HTMLDivElement;
@@ -37,13 +37,38 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe('Settings: the full version', () => {
   it('shows the rate in dollars, the margin, jobs at once and weekly hours; Save sends the whole path2 object', async () => {
-    expect([field('Rate').value, field('Margin').value, field('Jobs at once').value, field('Your hours a week').value]).toEqual(['40', '15', '2', '15']);
+    expect([field('Rate').value, field('Margin').value, field('Jobs at once').value, field('Your hours a week').value]).toEqual(['25', '5', '2', '15']);
     expect(saveKey().disabled).toBe(true);
     type(field('Rate'), '50');
     type(field('Jobs at once'), '3');
     act(() => saveKey().click());
     await flush();
     expect(posts()).toEqual([{ path2: { ...PATH2, rateCents: 5000, slots: 3 } }]);
+  });
+
+  it('shows each version\'s base in whole dollars and the hours it covers; Save sends them in cents', async () => {
+    expect([field('Full version base ($').value, field('Hours the base covers').value, field('Recommended version base ($').value,
+      field('Hours the recommended base covers').value]).toEqual(['150', '5', '75', '3']);
+    type(field('Full version base ($'), '200');
+    type(field('Hours the base covers'), '6');
+    type(field('Recommended version base ($'), '90');
+    type(field('Hours the recommended base covers'), '4');
+    act(() => saveKey().click());
+    await flush();
+    expect(posts()).toEqual([{ path2: { ...PATH2, baseCents: 20000, baseHours: 6, recBaseCents: 9000, recBaseHours: 4 } }]);
+  });
+
+  it('a base out of range (0 to $1,000, 0 to 20 hours) or not whole turns Save off', () => {
+    type(field('Full version base ($'), '1001');
+    expect(saveKey().disabled).toBe(true);
+    type(field('Full version base ($'), '0');
+    type(field('Hours the base covers'), '0');
+    expect(saveKey().disabled).toBe(false);
+    type(field('Hours the recommended base covers'), '21');
+    expect(saveKey().disabled).toBe(true);
+    type(field('Hours the recommended base covers'), '3');
+    type(field('Recommended version base ($'), '75.5');
+    expect(saveKey().disabled).toBe(true);
   });
 
   it('out of range turns Save off', () => {

@@ -969,7 +969,8 @@ Deno.test('briefAuto: a draft finished at 12:00 rings at 13:00 and 14:30 and sen
   const job = (await s.db.path2Job(o.id))!;
   assertEquals([job.state, job.quote.hours, job.quote.claudeCents, job.quote.hostingCents, job.quote.kind, job.quote.items],
     ['offered', 5, 1500, 0, 'full', ['**Sharing** with friends', 'Sync across phones']]);
-  assertEquals(job.quote.totalCents, 22300);
+  // the full version's $150 base covers the 5 hours: (15000 + 1500) x 1.05 - 2400 = 14925 -> $149
+  assertEquals(job.quote.totalCents, 14900);
   const clientMail = s.mailText.filter((t) => t.includes('Total:'));
   assertEquals(clientMail.length, 1, 'the client email carries the card');
   assert(clientMail[0].includes('The full version'));
@@ -1013,10 +1014,10 @@ Deno.test('briefAuto: the owner sends after briefAutoDue was read: skipped, one 
   assertEquals(autoAlerts(s).filter((a) => a[0] === 'brief_auto_sent'), []);
 });
 
-Deno.test('briefAuto: a 30-hour estimate sends with no Path 2 card and rings "past our line"', async () => {
+Deno.test('briefAuto: a 40-hour estimate sends with no Path 2 card and rings "past our line"', async () => {
   const s = setup();
   const F = T0;
-  const o = await autoOrder(s, F, { estimate_hours: 30 });
+  const o = await autoOrder(s, F, { estimate_hours: 40 });
   s.setClock(new Date(F.getTime() + 180 * M));
   const r = await runBriefAuto(s);
   assertEquals(r.body.steps.briefAuto.sent, 1);
@@ -1028,7 +1029,7 @@ Deno.test('briefAuto: a 30-hour estimate sends with no Path 2 card and rings "pa
 
 Deno.test('briefAuto: a quote we would call invalid sends without the offer: "Sent without the offer (quote invalid)"', async () => {
   const s = setup();
-  s.db.ownerSettings.path2.rateCents = 0;
+  Object.assign(s.db.ownerSettings.path2, { rateCents: 0, baseCents: 0, baseHours: 0 });
   const o = await autoOrder(s, T0, { estimate_hours: 1 });
   s.setClock(new Date(T0.getTime() + 180 * M));
   await runBriefAuto(s);

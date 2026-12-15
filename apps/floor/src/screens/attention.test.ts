@@ -122,7 +122,7 @@ describe('attention: the full build (Plan 4a)', () => {
     eta: null, firstPaidAt: null, secondPaidAt: null,
   });
   const full = (state: 'queued' | 'in_progress', busy: number) =>
-    orderView({ stage: 'full_build', paymentState: 'released' }, { path2: job(state), path2Settings: { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy } });
+    orderView({ stage: 'full_build', paymentState: 'released' }, { path2: job(state), path2Settings: { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy } });
 
   it('a queued job lights Full build while a slot is free; not when every slot is taken, nor once in progress', () => {
     expect(attention(full('queued', 1), NOW)).toEqual(set('path2'));

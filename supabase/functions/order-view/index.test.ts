@@ -2,7 +2,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
-import { diyLine, priceQuote, quoteLines } from '../_shared/quote.ts';
+import { diyLines, priceQuote, quoteLines } from '../_shared/quote.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
   'secondChanceUntil', 'closedBriefOnly', 'briefGist',
@@ -357,8 +357,10 @@ Deno.test('order-view (3a-3): previewCents is the amount charged for the preview
 });
 
 // Plan 4a Task 7: the brief's quoted option
-const q6 = { ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
-  kind: 'recommended' as const, items: ['**Streaks** and a weekly chart'] };
+const q6 = {
+  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, baseCents: 7500, baseHours: 3, rateCents: 2500, marginPct: 5, creditCents: 2400 }),
+  kind: 'recommended' as const, items: ['**Streaks** and a weekly chart'],
+};
 
 Deno.test('order-view: path2 carries the frozen quote for the page (kind, items, lines, diy, eta); null when none or cancelled', async () => {
   const s = setupOrder();
@@ -367,12 +369,29 @@ Deno.test('order-view: path2 carries the frozen quote for the page (kind, items,
   assertEquals(await p2(), null);
   await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
   assertEquals(await p2(), {
-    kind: 'recommended', state: 'offered', totalCents: 26900, halfCents: 13500, items: ['**Streaks** and a weekly chart'],
-    lines: quoteLines(q6), diy: diyLine(6), eta: '2026-12-19', payUrl: null,
+    kind: 'recommended', state: 'offered', totalCents: 14900, halfCents: 7500, items: ['**Streaks** and a weekly chart'],
+    lines: quoteLines(q6), diy: diyLines(6), eta: '2026-12-19', payUrl: null,
   });
+  assertEquals((await p2()).lines.slice(0, 3), ['Build, first 3 hours: $75.00', 'Extra hours, 3 at $25: $75.00', 'AI use: $15.00']);
   assertEquals(s.calls, [], 'no Stripe call without a session');
   await s.db.cancelPath2Offer(o.id);
   assertEquals(await p2(), null);
+});
+
+Deno.test('order-view: a quote frozen before the base price shows its old wording and the totals it was offered at', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, {
+    claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400, laborCents: 24000,
+    subtotalCents: 25500, marginCents: 3825, totalCents: 26900, halfCents: 13500, pastLine: false, kind: 'full', items: [],
+  }, '2026-12-19');
+  s.db.path2Jobs[0]!.state = 'queued';
+  const p2 = (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  assertEquals([p2.totalCents, p2.halfCents], [26900, 13500]);
+  assertEquals(p2.lines, [
+    'Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25', 'Your $24 start, credited: −$24.00',
+    "Total: $269.00 (half to start, half when you're happy)",
+  ]);
 });
 
 Deno.test('order-view: payUrl is the open first-half (or second-half) session, else null; a Stripe failure hides it only', async () => {

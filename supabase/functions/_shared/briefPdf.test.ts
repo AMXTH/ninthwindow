@@ -113,16 +113,16 @@ Deno.test('briefPdf: the logo and order sit at the top, and every page has the f
 });
 
 const OFFER = offerCard({
-  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, baseCents: 15000, baseHours: 5, rateCents: 2500, marginPct: 5, creditCents: 2400 }),
   kind: 'full', items: ['Sign-in on every phone', 'Lists shared with your group'],
 }, '2026-12-18');
 
 Deno.test('briefPdf: the Path 2 card after the brief, with its items, lines and finish date', async () => {
   const pdf = await briefPdf('# Plant tracker\n\nThe end.', { ...META, offer: OFFER });
   const t = await pageText(pdf, 0);
-  for (const s of ['The full version', 'Sign-in on every phone', 'Lists shared with your group', 'Claude build work: $15.00',
-    'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25', 'Your $24 start, credited: -$24.00', 'Total: $269.00',
-    'Doing it yourself', 'Estimated finish: Fri 18 Dec 2026']) assertStringIncludes(t, s);
+  for (const s of ['The full version', 'Sign-in on every phone', 'Lists shared with your group', 'Build, first 5 hours: $150.00',
+    '1 extra hour at $25: $25.00', 'AI use: $15.00', 'Margin (5%): $9.50', 'Your $24 start, credited: -$24.00', 'Total: $176.00',
+    'Doing it yourself', 'AI plan: about $20 a month', 'Estimated finish: Fri 18 Dec 2026']) assertStringIncludes(t, s);
   assert(t.indexOf('The end.') < t.indexOf('The full version'), 'the card comes after the brief');
   const none = await pageText(await briefPdf('# Plant tracker', META), 0);
   assert(!none.includes('The full version') && !none.includes('Total:'), 'no card without an offer');

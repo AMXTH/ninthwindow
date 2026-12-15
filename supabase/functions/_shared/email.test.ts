@@ -291,16 +291,18 @@ Deno.test('brief emails (3a-3): an ok sketch adds the "Tap through your preview"
 
 Deno.test('brief emails: the Path 2 card with its title, items, quote lines and finish date; none without one', () => {
   const card = offerCard({
-    ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+    ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, baseCents: 7500, baseHours: 3, rateCents: 2500, marginPct: 5, creditCents: 2400 }),
     kind: 'recommended', items: ['**Streaks**: a flame <for> each day', 'Photos'],
   }, '2026-12-18');
   for (const t of ['brief_ready', 'brief_updated'] as const) {
     const r = renderEmail(t, { ...BRIEF_VARS, ...offerVars(card) });
     for (const part of [r.text, r.html]) {
       assertStringIncludes(part, 'The recommended version');
-      assertStringIncludes(part, 'Total: $269.00');
-      assertStringIncludes(part, 'Review and setup, 6 hours: $240.00');
+      assertStringIncludes(part, 'Total: $149.00');
+      assertStringIncludes(part, 'Build, first 3 hours: $75.00');
+      assertStringIncludes(part, 'Extra hours, 3 at $25: $75.00');
       assertStringIncludes(part, 'Doing it yourself');
+      assertStringIncludes(part, 'AI plan: about $20 a month');
       assertStringIncludes(part, 'Estimated finish: Fri 18 Dec 2026');
     }
     assertStringIncludes(r.text, '- **Streaks**: a flame <for> each day');
