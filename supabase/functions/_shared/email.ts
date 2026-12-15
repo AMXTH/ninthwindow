@@ -186,7 +186,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   path2_ready: (v) => ({
     subject: "Your app is ready: pay the second half when you're happy",
     lines: [
-      `Your app for order #${v.number ?? ''} is ready to try.`,
+      `Your app for order #${v.number ?? ''} is ready. We'll send you the link to try it.`,
       `Try it, and pay the second half (${v.amount ?? ''}) when you're happy with it.`,
     ],
     cta: { label: 'Pay the second half', urlVar: v.pay ? 'pay' : 'link' },

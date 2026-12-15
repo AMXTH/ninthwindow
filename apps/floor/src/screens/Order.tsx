@@ -13,7 +13,7 @@ import { BuildPanel } from './BuildPanel.tsx';
 import { Fold } from './Fold.tsx';
 import { HandoverPanel } from './HandoverPanel.tsx';
 import { MoneyPanel } from './MoneyPanel.tsx';
-import { Path2Panel, path2Summary } from './Path2Panel.tsx';
+import { Path2Panel, path2Shown, path2Summary } from './Path2Panel.tsx';
 import { PreviewPanel } from './PreviewPanel.tsx';
 import { RoundsPanel } from './RoundsPanel.tsx';
 import { dollars, dueWords, failWords, Loading, roundBadge, shortDate, stamp, StagePill, useOwner } from './parts.tsx';
@@ -442,7 +442,7 @@ export function Order({ id }: { id: string }) {
           <PreviewPanel key={`preview-${o.id}`} order={v} plan={boxPlan ?? v.buildPlan ?? ''} onChanged={load.reload} />
         </Fold>
       )}
-      {v.path2 && (
+      {path2Shown(v) && (
         <Fold {...fold('path2')} title="Full build" summary={path2Summary(v.path2)}>
           <Path2Panel key={`path2-${o.id}`} order={v} onChanged={load.reload} />
         </Fold>

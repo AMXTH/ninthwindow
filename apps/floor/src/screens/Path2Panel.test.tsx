@@ -7,7 +7,7 @@ import { OwnerError, type OwnerPath2 } from '../api.ts';
 
 const fetchMock = vi.fn();
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), ownerFetch: (...a: unknown[]) => fetchMock(...a) }));
-const { Path2Panel, path2Summary } = await import('./Path2Panel.tsx');
+const { Path2Panel, path2Shown, path2Summary } = await import('./Path2Panel.tsx');
 const { orderView } = await import('./fixtures.ts');
 
 const LINES = ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25',
@@ -106,6 +106,22 @@ describe('Path2Panel', () => {
     await press('Yes, cancel');
     expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({ orderId: 'o1', action: 'path2_cancel' }) });
     expect(changed).toHaveBeenCalled();
+  });
+
+  it('a stale offer is hidden once the client took the $39 version or said no thanks (stage past brief)', () => {
+    const at = (stage: 'brief' | 'approved' | 'building' | 'declined' | 'full_build' | 'complete', p: OwnerPath2) =>
+      orderView({ stage, paymentState: 'released' }, { path2: p, path2Settings: SETTINGS });
+    for (const stage of ['approved', 'building', 'declined'] as const) {
+      expect(path2Shown(at(stage, job('offered'))), stage).toBe(false);
+      act(() => root.render(<Path2Panel order={at(stage, job('offered'))} onChanged={changed} />));
+      expect(host.textContent, stage).toBe('');
+    }
+    expect(path2Shown(at('brief', job('offered')))).toBe(true);
+    expect(path2Shown(at('full_build', job('queued')))).toBe(true);
+    expect(path2Shown(at('complete', job('complete')))).toBe(true);
+    // a job that was chosen or cancelled is history worth keeping in view (a full build cancelled -> declined)
+    expect(path2Shown(at('declined', job('cancelled')))).toBe(true);
+    expect(path2Shown(orderView({ stage: 'brief' }, { path2: null }))).toBe(false);
   });
 
   it('path2Summary: the state in a few words', () => {

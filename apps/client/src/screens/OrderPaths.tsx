@@ -192,7 +192,7 @@ export function FullBuild({ view, onPayFirst, paying, error }: {
         {p.eta && p.state !== 'complete' && (
           <div>
             <p className="nw-full__date">{etaDay(p.eta)}</p>
-            <p className="nw-sm">{p.state === 'queued' ? 'Estimated finish, updated as the line moves' : 'Estimated finish'}</p>
+            <p className="nw-sm">Estimated finish</p>
           </div>
         )}
         <div className="nw-full__money">

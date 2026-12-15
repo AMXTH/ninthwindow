@@ -211,7 +211,9 @@ async function startDraft(deps: Deps, orderId: string): Promise<void> {
  * the row: first -> in_progress, second -> complete and stage complete, each with a path2_paid alert ("First half paid:
  * #n", "Second half paid: #n"). A wrong amount (path2_amount_mismatch) or a payment the job does not wait on
  * (path2_paid_unexpected, e.g. a cancelled job) changes nothing and rings refund_needed for the owner to look at. A
- * retried event is 'already': nothing. A session that is not paid, or names no order, is a checkout_rejected event.
+ * retried event is 'already': nothing. A session that is not paid, or names no order, is a checkout_rejected event. A
+ * paid session for an order with no job (path2_paid no_job or bad_half) is a checkout_rejected event and rings
+ * refund_needed too (on the order when it exists; deduped per session).
  * Alerts never fail the event.
  */
 async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
@@ -228,11 +230,17 @@ async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
   const orderId = m.orderId;
   const out = await deps.db.path2Paid(orderId, half, s.amount_total, s.id);
   if (out === 'already') return;
-  if (out === 'no_job' || out === 'bad_half') return reject(`path2_${out}`);
+  if (out === 'no_job' || out === 'bad_half') await reject(`path2_${out}`);
   try {
     const o = await deps.db.getOrder(orderId);
     const order = o ? { number: o.number, plan: o.plan } : null;
-    if (out === 'paid') {
+    if (out === 'no_job' || out === 'bad_half') {
+      // the client paid (payment_status 'paid' was checked above) for a job that is not there: the owner refunds it
+      await raiseAlert(deps, {
+        orderId: o ? orderId : null, kind: 'refund_needed', dedupeKey: `path2_check:${s.id}`, order,
+        extra: 'full build payment with no job',
+      });
+    } else if (out === 'paid') {
       const title = `${half === 'first' ? 'First' : 'Second'} half paid: #${o?.number ?? '?'}`;
       await raiseAlert(deps, { orderId, kind: 'path2_paid', dedupeKey: `path2_paid:${half}:${orderId}`, order, title });
     } else {

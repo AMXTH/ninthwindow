@@ -100,7 +100,8 @@ describe('the order page at full_build', () => {
     const text = host.textContent ?? '';
     expect(text).toContain("You're in the queue.");
     expect(text).toContain('Sat Dec 19');
-    expect(text).toContain('Estimated finish, updated as the line moves');
+    expect(text).toContain('Estimated finish');
+    expect(text).not.toContain('updated as the line moves'); // the date is set once, at the brief
     expect(text).toContain('Due at start$135');
     expect(text).toContain('Due at the end$134');
     expect(text).toContain('Changed your mind?');

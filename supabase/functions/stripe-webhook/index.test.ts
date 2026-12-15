@@ -1029,6 +1029,34 @@ Deno.test('path2 half paid for a cancelled job: no state change, path2_paid_unex
   assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
 });
 
+Deno.test('path2 half paid on an order with no job: checkout_rejected and refund_needed for the owner', async () => {
+  const s = setup();
+  const o = await briefOrder(s, { plan: 'basic', stage: 'brief', payment_state: 'held' });
+  assertEquals((await deliver(s.deps, event('evt_p7', 'checkout.session.completed', half(o.id, 'first', 13500, 'cs_nojob')))).status, 200);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'checkout_rejected').map((e) => e.detail.reason), ['path2_no_job']);
+  const alerts = s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed');
+  assertEquals(alerts.map((a) => [a.order_id, a.dedupe_key]), [[o.id, 'path2_check:cs_nojob']]);
+  assert(alerts[0]!.title.includes(`#${o.number}`), alerts[0]!.title);
+  // a retried event rings once
+  await deliver(s.deps, event('evt_p7b', 'checkout.session.completed', half(o.id, 'first', 13500, 'cs_nojob')));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
+});
+
+Deno.test('path2 half paid naming an order that does not exist: refund_needed with no order', async () => {
+  const s = setup();
+  const missing = crypto.randomUUID();
+  await deliver(s.deps, event('evt_p8', 'checkout.session.completed', half(missing, 'second', 13400, 'cs_noorder')));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').map((a) => [a.order_id, a.dedupe_key]),
+    [[null, 'path2_check:cs_noorder']]);
+});
+
+Deno.test('path2 half not paid: checkout_rejected only, no refund_needed', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  await deliver(s.deps, event('evt_p9', 'checkout.session.completed', { ...half(o.id, 'first', 13500), payment_status: 'unpaid' }));
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 0);
+});
+
 Deno.test('path2 half: a malformed session (not paid, no order id) is rejected for the owner, nothing changes', async () => {
   const s = setup();
   const o = await path2Order(s, 'awaiting_first');

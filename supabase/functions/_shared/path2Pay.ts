@@ -23,7 +23,9 @@ export async function clientLink(deps: Deps, o: OrderRow): Promise<string> {
  * A half's Checkout page. The job's saved session for that half while it is open; none once it is paid (the webhook moves
  * the job on); a new one when there is none yet or it expired. The Idempotency-Key path2-<half>-<job>-<previous session>
  * makes two calls at once create the same session, and setPath2Session saves it only over the session the call saw, so
- * a double tap never makes a second session (Review Focus 2). `back` is where Checkout returns the client: their order page.
+ * a double tap never makes a second saved session (Review Focus 2). A Stripe error on that key (which Stripe replays for
+ * 24 hours) is retried once under <key>-m<minute>: a call a minute later asks Stripe again. Two calls in different
+ * minutes may each make a session, but only the one setPath2Session saved is ever shown; the other is never paid. `back` is where Checkout returns the client: their order page.
  * Throws on a Stripe failure (see payUrlOrNull).
  */
 export async function halfUrl(deps: Deps, o: OrderRow, job: Path2Job, half: Half, back: string): Promise<string | null> {
@@ -36,7 +38,7 @@ export async function halfUrl(deps: Deps, o: OrderRow, job: Path2Job, half: Half
   }
   const meta = { kind: 'path2_half', half, orderId: o.id };
   const title = job.quote.kind === 'recommended' ? 'The recommended version' : 'The full version';
-  const session = await stripe.createCheckoutSession({
+  const params = {
     mode: 'payment',
     payment_method_types: ['card'],
     ...(o.stripe_customer ? { customer: o.stripe_customer } : { customer_email: o.client_email }),
@@ -45,7 +47,18 @@ export async function halfUrl(deps: Deps, o: OrderRow, job: Path2Job, half: Half
     metadata: meta,
     success_url: back,
     cancel_url: back,
-  }, `path2-${half}-${job.id}-${prev ?? 'new'}`);
+  };
+  const key = `path2-${half}-${job.id}-${prev ?? 'new'}`;
+  let session;
+  try {
+    session = await stripe.createCheckoutSession(params, key);
+  } catch (e) {
+    // Stripe replays a key's failed answer for 24 hours: try once more under the key of this minute, so the Pay button
+    // works again within a minute of Stripe recovering. Calls within the same minute share that key (one session); a
+    // session made under another minute's key is only shown if setPath2Session saved it (below). Not for a key in use.
+    if (!(e instanceof StripeError) || e.code === 'idempotency_key_in_use') throw e;
+    session = await stripe.createCheckoutSession(params, `${key}-m${Math.floor(deps.now().getTime() / 60_000)}`);
+  }
   if (typeof session?.url !== 'string' || !session.url.startsWith('https://')) throw new Error('stripe_no_url');
   if (await deps.db.setPath2Session(o.id, half, session.id, prev)) return session.url;
   // another call saved first: with the same key it saved this same session; otherwise show the one it saved

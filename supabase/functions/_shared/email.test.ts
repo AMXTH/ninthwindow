@@ -339,6 +339,11 @@ Deno.test('path2_ready: "Your app is ready: pay the second half when you\'re hap
   }
   assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
   assertStringIncludes(renderEmail('path2_ready', { ...v, pay: '' }).text, 'Pay the second half: https://ninthwindow.app/#order-t');
+  // no link to try it is in this email: it says the link comes separately, never "ready to try"
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, "We'll send you the link to try it");
+    assert(!part.includes('ready to try'), 'no "ready to try" without a link');
+  }
 });
 
 Deno.test('basic: the delivery email asks for one check and one fix, with no rounds wording', () => {

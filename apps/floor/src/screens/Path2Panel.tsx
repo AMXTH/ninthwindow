@@ -14,6 +14,17 @@ const STATE_WORDS: Record<OwnerPath2['state'], string> = {
   cancelled: 'Cancelled',
 };
 
+/** The stages where an offer the client has not answered still means something. */
+const OFFER_STAGES: readonly OwnerOrder['order']['stage'][] = ['brief', 'full_build', 'complete'];
+
+/**
+ * Whether the order shows its Full build fold: it has a job, and either the order is at brief, full_build or complete,
+ * or the job moved past 'offered' (chosen or cancelled: history). An offer left 'offered' after the client built the
+ * $39 version or said no thanks is stale and stays hidden.
+ */
+export const path2Shown = (o: OwnerOrder) =>
+  !!o.path2 && (OFFER_STAGES.includes(o.order.stage) || o.path2.state !== 'offered');
+
 /** The Full build fold's summary: the job's state, or '' when there is none. */
 export const path2Summary = (p: OwnerPath2 | null | undefined) => (p ? STATE_WORDS[p.state] : '');
 
@@ -43,7 +54,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  if (!p) return null;
+  if (!p || !path2Shown(order)) return null;
 
   const slotsLine = s ? `${s.busy} of ${s.slots} jobs in progress` : null;
   const errorWords: Record<string, string> = {

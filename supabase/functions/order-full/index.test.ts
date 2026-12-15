@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
+import { post, seedOrder, setupOrder, T0, TOKEN } from '../_shared/orderTestKit.ts';
 import { priceQuote } from '../_shared/quote.ts';
 import { orderLink } from '../_shared/orders.ts';
 import type { QuoteKind } from '../_shared/offer.ts';
@@ -86,6 +86,41 @@ Deno.test('order-full: a Checkout session that cannot be made keeps the choice: 
   assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
   assertEquals((await s.db.path2Job(o.id))!.firstSession, null);
   assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }], 'a repeat (the Pay button) too');
+});
+
+Deno.test('order-full: Stripe replays a failed key, so the Pay button tries again under a key of the minute', async () => {
+  let down = true;
+  let n = 0;
+  const { s } = await offered({}, {
+    session: () => (down ? { status: 500, body: { error: { type: 'api_error' } } }
+      : { status: 200, body: { id: `cs_p2_ok${n}`, url: `https://checkout.stripe.com/c/pay/cs_p2_ok${n++}` } }),
+  });
+  let now = T0;
+  s.deps.now = () => now;
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }], 'Stripe down: no page');
+  const keys = () => s.calls.filter((c) => c.path === '/checkout/sessions').map((c) => c.key);
+  const base = keys()[0]!;
+  const minute = (t: Date) => `${base}-m${Math.floor(t.getTime() / 60_000)}`;
+  assertEquals(keys(), [base, minute(T0)], 'the fixed key, then the key of this minute');
+  // Stripe is back, but both keys replay their 500 within the minute
+  down = false;
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }]);
+  // a minute later the new key really asks again: one session made, saved, and shown
+  now = new Date(T0.getTime() + 60_000);
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_p2_ok0' }]);
+  assertEquals(keys().at(-1), minute(now));
+  assertEquals((await s.db.path2Job(s.db.orders[0]!.id))!.firstSession, 'cs_p2_ok0');
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_p2_ok0' }], 'then the saved one');
+  assertEquals(n, 1, 'one session made');
+});
+
+Deno.test('order-full: a failure that clears at once is retried under the minute key in the same call', async () => {
+  let fails = 1;
+  const { s } = await offered({}, {
+    session: () => (fails-- > 0 ? { status: 500, body: { error: { type: 'api_error' } } }
+      : { status: 200, body: { id: 'cs_p2_r', url: 'https://checkout.stripe.com/c/pay/cs_p2_r' } }),
+  });
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_p2_r' }]);
 });
 
 Deno.test('order-full: a session with no https url answers 200 with payUrl null', async () => {
