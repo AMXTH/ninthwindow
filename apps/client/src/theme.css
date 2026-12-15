@@ -604,6 +604,8 @@ a.nw-order__read { text-decoration: none; }
 .nw-full__money > div { display: grid; gap: 2px; min-width: 0; align-content: space-between; }
 .nw-full__money b { font: 800 20px/1.1 var(--display); font-variant-numeric: tabular-nums; }
 a.nw-full__pay { text-decoration: none; }
+.nw-full__halfway { display: grid; gap: 8px; min-width: 0; }
+.nw-full__head { margin: 6px 0 0; font: 700 16px/1.3 var(--display); }
 
 /* the brief's text on the order page: plain blocks, wrapping at any width */
 .nw-md { color: var(--ink-2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; display: grid; gap: 8px; }

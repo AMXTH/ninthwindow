@@ -583,7 +583,7 @@ const P2 = {
   kind: 'full', state: 'offered', totalCents: 34900, halfCents: 17500,
   items: ['Sign-in, synced across phone, tablet and computer', 'Shared with your family', 'Up to 10 screens', "2 weeks of changes after it's done"],
   lines: ['Build, first 5 hours: $150.00', 'Extra hours, 7 at $25: $175.00', 'AI use: $30.00', 'Margin (5%): $17.75',
-    'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half when you're happy)"],
+    'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half at the halfway check)"],
   diy: ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $24–$60",
     "Your time: about 36–60 hours, more if you're new to this", 'About $44–$80, plus your time. The brief and the plan are yours either way.'],
   eta: '2026-12-19', payUrl: null,
@@ -597,7 +597,7 @@ const RECOMMENDED = {
   brief: { markdown: 'A one-tap water tracker with a daily goal.', pdfUrl: BRIEF_URL },
   path2: { ...P2, kind: 'recommended', totalCents: 7100, halfCents: 3600, eta: '2026-12-18',
     lines: ['Build, first 3 hours: $75.00', 'AI use: $15.00', 'Margin (5%): $4.50', 'Your $24 start, credited: −$24.00',
-      "Total: $71.00 (half to start, half when you're happy)"],
+      "Total: $71.00 (half to start, half at the halfway check)"],
     diy: ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $6–$15",
       "Your time: about 9–15 hours, more if you're new to this", 'About $26–$35, plus your time. The brief and the plan are yours either way.'],
     items: [
@@ -679,4 +679,65 @@ test('full_build queued: in line, the estimated finish, nothing to pay yet', asy
   await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
   await noSideways(page);
   await page.screenshot({ path: `${SHOTS}/full-build-queued.png`, fullPage: true });
+});
+
+// ---------- The halfway check (0038): pay the second half and finish, or stop and keep the halfway build ----------
+
+const CHECK = { previewUrl: 'https://preview.example.com/b1', done: ['Home screen', 'Log a plant'], left: ['Reminders', 'Share with family'] };
+const HALFWAY = {
+  ...BASIC, stage: 'full_build', paymentState: 'released',
+  path2: { ...P2, state: 'awaiting_second', halfway: CHECK, payUrl: 'https://checkout.stripe.com/c/pay/cs_2' },
+};
+
+test('the halfway check: the preview, built so far, still to build, Pay the second half and finish, at 360 px', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openOrder(page, () => HALFWAY);
+  await expect(h1(page)).toHaveText('Your halfway check is ready');
+  await expect(page.getByRole('link', { name: 'Try the halfway build' })).toHaveAttribute('href', 'https://preview.example.com/b1');
+  const check = page.getByTestId('halfway');
+  await expect(check.getByRole('heading', { name: 'Built so far' })).toBeVisible();
+  await expect(check.getByRole('heading', { name: 'Still to build' })).toBeVisible();
+  await expect(check.getByRole('listitem')).toHaveText([...CHECK.done, ...CHECK.left]);
+  await expect(page.getByRole('link', { name: 'Pay the second half ($174) and finish' }))
+    .toHaveAttribute('href', 'https://checkout.stripe.com/c/pay/cs_2');
+  const stop = page.getByRole('button', { name: 'Stop here and keep the halfway build' });
+  await expect(stop).toBeVisible();
+  const box = (await stop.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await noSideways(page);
+});
+
+test('Stop here asks first in a sheet; confirmed, it calls order-full stop once and shows the stopped page', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  let view: View = HALFWAY;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-full', () => {
+    view = { ...HALFWAY, stage: 'complete', path2: { ...HALFWAY.path2, state: 'stopped', payUrl: null } };
+    return { json: { state: 'stopped' } };
+  });
+  await page.getByRole('button', { name: 'Stop here and keep the halfway build' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Stop at the halfway check?' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: 'Keep going' }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(mock.named('order-full')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Stop here and keep the halfway build' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop here', exact: true }).click();
+  await expect(h1(page)).toHaveText("You stopped at the halfway check. We'll send you the halfway build.");
+  expect(mock.named('order-full')).toHaveLength(1);
+  expect(mock.named('order-full')[0]!.body).toEqual({ orderToken: ORDER_TOKEN, action: 'stop' });
+  await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Pay/ })).toHaveCount(0);
+  await expect(page.getByTestId('full-build')).toBeVisible();
+  await expect(page.getByText('Your plan and payment')).toHaveCount(0);
+  await noSideways(page);
+});
+
+test('finishing: paid in full, we are finishing your app; nothing to pay', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openOrder(page, () => ({ ...HALFWAY, path2: { ...HALFWAY.path2, state: 'finishing', payUrl: null } }));
+  await expect(h1(page)).toHaveText("Paid in full. We're finishing your app.");
+  await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Stop here/ })).toHaveCount(0);
+  await noSideways(page);
 });

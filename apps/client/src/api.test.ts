@@ -89,6 +89,14 @@ describe('api: the order app actions', () => {
     await api.finishApp('tok');
     expect(JSON.parse(String((f.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ orderToken: 'tok', action: 'finish' });
   });
+  it('stopFull posts order-full with action stop', async () => {
+    const f = vi.fn(async () => json({ state: 'stopped' }));
+    vi.stubGlobal('fetch', f);
+    expect(await api.stopFull('tok')).toEqual({ state: 'stopped' });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://fn.test/functions/v1/order-full');
+    expect(JSON.parse(String(init.body))).toEqual({ orderToken: 'tok', action: 'stop' });
+  });
   it('a wrong_stage answer is an ApiError 409', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ error: 'wrong_stage' }, 409)));
     await expect(api.connectApp('tok')).rejects.toMatchObject({ status: 409, code: 'wrong_stage' });

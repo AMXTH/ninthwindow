@@ -35,7 +35,8 @@ type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
-/** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete after the second half. */
+/** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete once the finished
+ * app is delivered, or once the client stops at the halfway check (the job's state says which). */
 const isPath2 = (v: OrderView) => !!v.path2 && v.path2.state !== 'offered';
 const inFullBuild = (v: OrderView) => v.stage === 'full_build' || (v.stage === 'complete' && isPath2(v));
 /** Past Approved: the brief is a one-line preview, and the order may have an app. */
@@ -70,7 +71,9 @@ export function headline(v: OrderView): string {
     const st = v.path2?.state;
     if (st === 'queued') return "You're in line";
     if (st === 'awaiting_first') return 'Your build is ready to start';
-    if (st === 'awaiting_second') return 'Your app is ready';
+    if (st === 'awaiting_second') return 'Your halfway check is ready';
+    if (st === 'finishing') return "Paid in full. We're finishing your app.";
+    if (st === 'stopped') return "You stopped at the halfway check. We'll send you the halfway build.";
     if (st === 'complete') return 'Your app is finished';
   }
   return 'Your app is in the works';
@@ -356,6 +359,24 @@ export function Order({ token }: { token: string }) {
     }
   };
 
+  /** Stop at the halfway check (after FullBuild's sheet). Null once stopped (the fresh view shows it), else the words to show. */
+  const stopFull = async (): Promise<string | null> => {
+    try {
+      await api.stopFull(token);
+      await refresh();
+      return null;
+    } catch (e) {
+      const err = asApiError(e);
+      if (err.status === 409) {
+        void refresh();
+        return "This can't be stopped any more. This page updates by itself.";
+      }
+      return err.status === 0 ? "We couldn't reach NinthWindow. Check your connection and try again."
+        : err.status === 429 ? 'Lots of tries just now. Wait a minute, then try again.'
+          : 'Something went wrong on our side. Try again in a minute.';
+    }
+  };
+
   const confirmCard = async () => {
     if (confirmBusy.current) return; // a double tap runs it once
     confirmBusy.current = true;
@@ -554,7 +575,7 @@ export function Order({ token }: { token: string }) {
           onDecline={() => { setDeclineError(null); setDeclineOpen(true); }} />
       )}
 
-      {inFullBuild(view) && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} />}
+      {inFullBuild(view) && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} onStop={stopFull} />}
 
       {(view.stage === 'delivered' || view.stage === 'complete') && !inFullBuild(view) && (
         <AppCards view={view} token={token} howOpen={wantsHow()} onChanged={() => { void refresh(); }} />

@@ -7,7 +7,7 @@ import { api, ApiError, type OrderView, type Path2View } from '../api.ts';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const LINES = ['Build, first 5 hours: $150.00', 'Extra hours, 7 at $25: $175.00', 'AI use: $30.00', 'Margin (5%): $17.75',
-  'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half when you're happy)"];
+  'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half at the halfway check)"];
 const DIY = ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $24–$60",
   "Your time: about 36–60 hours, more if you're new to this", 'About $44–$80, plus your time. The brief and the plan are yours either way.'];
 const P2: Path2View = {
@@ -109,7 +109,7 @@ describe('the order page at full_build', () => {
     expect(text).toContain('Estimated finish');
     expect(text).not.toContain('updated as the line moves'); // the date is set once, at the brief
     expect(text).toContain('Due at start$175');
-    expect(text).toContain('Due at the end$174');
+    expect(text).toContain('Due at halfway$174');
     expect(text).toContain('Changed your mind?');
     expect(actions()).toEqual([]);
   });
@@ -130,12 +130,109 @@ describe('the order page at full_build', () => {
   });
 
   it('awaiting the second half with its page expired: the Pay button asks order-full for a new one', async () => {
-    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_second' } });
-    expect(actions()).toEqual(['Pay the second half ($174)']);
+    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_second', halfway: CHECK } });
+    expect(actions()).toEqual(['Pay the second half ($174) and finish']);
     const choose = vi.spyOn(api, 'chooseFull').mockResolvedValue({ state: 'awaiting_second', payUrl: null });
-    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the second half ($174)')!;
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the second half ($174) and finish')!;
     await act(async () => { btn.click(); });
     expect(choose).toHaveBeenCalledWith('tok');
+  });
+
+});
+
+const CHECK = { previewUrl: 'https://preview.example.com/b1', done: ['Home screen', 'Log a plant'], left: ['Reminders', 'Share with family'] };
+const halfway = { ...VIEW, stage: 'full_build', paymentState: 'released',
+  path2: { ...P2, state: 'awaiting_second' as const, halfway: CHECK, payUrl: 'https://checkout.stripe.com/c/pay/cs_2' } } as OrderView;
+
+describe('the order page at the halfway check (awaiting_second)', () => {
+  it('shows the preview link, what is built and what is left, Pay the second half and finish, and the quieter stop', async () => {
+    await show(halfway);
+    expect(host.querySelector('h1')?.textContent).toBe('Your halfway check is ready');
+    const preview = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Try the halfway build');
+    expect(preview?.getAttribute('href')).toBe('https://preview.example.com/b1');
+    const lists = [...host.querySelectorAll('[data-testid="halfway"] ul')].map((u) => [...u.querySelectorAll('li')].map((l) => l.textContent));
+    expect(lists).toEqual([CHECK.done, CHECK.left]);
+    const text = host.textContent ?? '';
+    expect(text).toContain('Built so far');
+    expect(text).toContain('Still to build');
+    expect(text).toContain('Due at halfway$174');
+    const pay = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Pay the second half ($174) and finish');
+    expect(pay?.getAttribute('href')).toBe('https://checkout.stripe.com/c/pay/cs_2');
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Stop here and keep the halfway build')).toBe(true);
+  });
+
+  it('Stop here asks first; Keep going closes the sheet and stops nothing', async () => {
+    await show(halfway);
+    const stop = vi.spyOn(api, 'stopFull').mockResolvedValue({ state: 'stopped' });
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Stop here and keep the halfway build')!;
+    await act(async () => { open.click(); });
+    const sheet = host.querySelector('[role="dialog"]')!;
+    expect(sheet.textContent).toContain('Stop at the halfway check?');
+    expect(sheet.textContent).toContain('You keep the halfway build');
+    const keep = [...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Keep going')!;
+    await act(async () => { keep.click(); });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('Stop here, confirmed: order-full stop, then the page shows the stopped view', async () => {
+    await show(halfway);
+    const stopped = { ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'stopped' as const, payUrl: null } } as OrderView;
+    const stop = vi.spyOn(api, 'stopFull').mockImplementation(async () => {
+      vi.mocked(api.viewOrder).mockResolvedValue(stopped);
+      return { state: 'stopped' };
+    });
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Stop here and keep the halfway build')!;
+    await act(async () => { open.click(); });
+    const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop here')!;
+    await act(async () => { (confirm as HTMLButtonElement).click(); });
+    expect(stop).toHaveBeenCalledWith('tok');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped at the halfway check. We'll send you the halfway build.");
+  });
+
+  it('a stop that fails says so in the sheet and keeps it open', async () => {
+    await show(halfway);
+    vi.spyOn(api, 'stopFull').mockRejectedValue(new ApiError(0, 'network'));
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Stop here and keep the halfway build')!;
+    await act(async () => { open.click(); });
+    const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop here')!;
+    await act(async () => { (confirm as HTMLButtonElement).click(); });
+    expect(host.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("We couldn't reach NinthWindow");
+  });
+
+  it('a job from before the halfway check (no check stored): still Pay the second half and the stop', async () => {
+    await show({ ...halfway, path2: { ...halfway.path2!, halfway: null } } as OrderView);
+    expect(actions()).toEqual(['Pay the second half ($174) and finish']);
+    expect(host.querySelector('[data-testid="halfway"]')).toBeNull();
+  });
+});
+
+describe('the order page after the halfway check', () => {
+  it('finishing: paid in full, we are finishing it; nothing to pay; the stage stays full_build', async () => {
+    await show({ ...halfway, path2: { ...halfway.path2!, state: 'finishing', payUrl: null } } as OrderView);
+    expect(host.querySelector('h1')?.textContent).toBe("Paid in full. We're finishing your app.");
+    expect(host.textContent).toContain('Paid so far$364'); // $15 fee + $175 + $174
+    expect(actions()).toEqual([]);
+    expect(host.textContent).not.toContain('Stop here');
+  });
+
+  it('stopped (stage complete): rendered as the full build, not as a Path 1 order', async () => {
+    await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'stopped', payUrl: null } } as OrderView);
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped at the halfway check. We'll send you the halfway build.");
+    expect(host.querySelector('[data-testid="full-build"]')).not.toBeNull();
+    const text = host.textContent ?? '';
+    expect(text).toContain('Paid so far$190'); // $15 fee + $175
+    expect(text).not.toContain('Your plan and payment');
+    expect(host.querySelector('.nw-ac')).toBeNull();
+    expect(actions()).toEqual([]);
+  });
+
+  it('complete: the finished app link', async () => {
+    await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'complete', payUrl: null, appUrl: 'https://app.example.com/b1' } } as OrderView);
+    expect(host.querySelector('h1')?.textContent).toBe('Your app is finished');
+    const app = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Open your app');
+    expect(app?.getAttribute('href')).toBe('https://app.example.com/b1');
   });
 });
 
