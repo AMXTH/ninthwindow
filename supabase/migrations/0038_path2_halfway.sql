@@ -16,10 +16,13 @@
 --    characters): 'bad_input', nothing written. 'in_progress' -> 'awaiting_second' with the check stored and a
 --    path2_halfway event: 'sent'. 'awaiting_second': 'already' (nothing written). Else 'wrong_state'; no job: 'no_job'.
 --    It replaces path2_ready (0034), which is dropped.
--- 3. path2_stop(order): the client stops the build. 'in_progress', 'awaiting_second' or 'finishing' -> 'stopped'
---    (stopped_at, stopped_from), the order's stage 'complete', a path2_stopped event (by: client, from: the state):
---    'stopped'. 'stopped': 'already'. Else (offered, queued, awaiting_first, complete, cancelled) 'wrong_state'; no job:
---    'no_job'. Nothing is refunded. A payment after this finds the job not waiting on it: path2_paid's 'wrong_state'
+-- 3. path2_stop(order, from): the client stops the build; from is the job state their page showed. 'stopped': 'already'.
+--    A job whose state is not from (null included): 'changed', nothing written (the page refreshes first). This closes
+--    the pay-vs-stop race: a stop sent from a page still showing awaiting_second ("the second half is never charged")
+--    that lands just after the second half was paid (finishing) is not taken. 'in_progress', 'awaiting_second' or
+--    'finishing' -> 'stopped' (stopped_at, stopped_from), the order's stage 'complete', a path2_stopped event (by:
+--    client, from: the state): 'stopped'. Else (offered, queued, awaiting_first, complete, cancelled) 'wrong_state'; no
+--    job: 'no_job'. Nothing is refunded. A payment after this finds the job not waiting on it: path2_paid's 'wrong_state'
 --    (path2_paid_unexpected; the webhook rings refund_needed).
 -- 4. path2_paid as 0034, but the second half moves the job to 'finishing' and leaves the order's stage at full_build.
 -- 5. path2_deliver(order, app_url): the owner delivers the finished app. A link that is not https or over 500
@@ -80,7 +83,7 @@ begin
 end $$;
 
 -- 3
-create function public.path2_stop(p_order uuid) returns text
+create function public.path2_stop(p_order uuid, p_from text) returns text
 language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
   j path2_jobs%rowtype;
@@ -89,6 +92,7 @@ begin
   select * into j from path2_jobs where order_id = p_order for update;
   if not found then return 'no_job'; end if;
   if j.state = 'stopped' then return 'already'; end if;
+  if j.state is distinct from p_from then return 'changed'; end if;
   if j.state not in ('in_progress', 'awaiting_second', 'finishing') then return 'wrong_state'; end if;
   update path2_jobs set state = 'stopped', stopped_at = now(), stopped_from = j.state, updated_at = now() where id = j.id;
   update orders set stage = 'complete' where id = p_order;
@@ -211,10 +215,10 @@ begin
 end $$;
 
 revoke all on function
-  public.path2_halfway(uuid, text, text[], text[]), public.path2_stop(uuid), public.path2_deliver(uuid, text),
+  public.path2_halfway(uuid, text, text[], text[]), public.path2_stop(uuid, text), public.path2_deliver(uuid, text),
   public.path2_paid(uuid, text, int, text), public.choose_full(uuid), public.path2_start(uuid)
   from public, anon, authenticated;
 grant execute on function
-  public.path2_halfway(uuid, text, text[], text[]), public.path2_stop(uuid), public.path2_deliver(uuid, text),
+  public.path2_halfway(uuid, text, text[], text[]), public.path2_stop(uuid, text), public.path2_deliver(uuid, text),
   public.path2_paid(uuid, text, int, text), public.choose_full(uuid), public.path2_start(uuid)
   to service_role;

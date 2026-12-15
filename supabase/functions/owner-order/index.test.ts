@@ -911,6 +911,22 @@ Deno.test('owner-order path2_halfway: in_progress -> awaiting_second, the check 
   assertEquals(await p2Call(s, { orderId: none.id, action: 'path2_halfway', ...HALF }), [409, { error: 'no_job' }]);
 });
 
+Deno.test('owner-order path2_halfway: the client stops while the pay link is being made: no "halfway check is ready" email', async () => {
+  let o: Awaited<ReturnType<typeof p2Order>> | undefined;
+  const s = setupPath2({
+    session: () => {
+      // the client's stop lands while Stripe makes the second half's page
+      Object.assign(s.db.path2Jobs.find((j) => j.order_id === o!.id)!, { state: 'stopped', stopped_from: 'awaiting_second' });
+      return { status: 200, body: { id: 'cs_p2_late', url: 'https://checkout.stripe.com/c/pay/cs_p2_late' } };
+    },
+  });
+  o = await p2Order(s, 'in_progress');
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF });
+  assertEquals([status, body.state, body.emailed], [200, 'stopped', false]);
+  assertEquals(s.emails.length, 0);
+  assertEquals(jobOf(s, o.id).second_session, null, 'the late page is never saved on a stopped job');
+});
+
 Deno.test('owner-order path2_halfway: a bad preview link or list is 400 with the field, nothing written', async () => {
   const s = setupPath2();
   const o = await p2Order(s, 'in_progress');

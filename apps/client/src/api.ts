@@ -332,8 +332,10 @@ export const api = {
   /** Build the full (or recommended) version: 409 wrong_stage / no_offer, or busy while the $39 approval is being
    * charged. Also asks again for the first half's page. */
   chooseFull: (orderToken: string) => call<FullChoice>('order-full', { orderToken }),
-  /** Stop at the halfway check and keep the halfway build: 409 wrong_state unless the halfway check is open. */
-  stopFull: (orderToken: string) => call<{ state: 'stopped' }>('order-full', { orderToken, action: 'stop' }),
+  /** Stop the full build at any point after the start (in_progress, awaiting_second or finishing) and take what's built.
+   * `from` is the state the page showed: 409 changed when the job has moved on since (the second half just paid, say),
+   * so the page refreshes before the client decides again; 409 wrong_state before the start or once it has ended. */
+  stopFull: (orderToken: string, from: Path2State) => call<{ state: 'stopped' }>('order-full', { orderToken, action: 'stop', from }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
   /** Connect my app, and Install: a fresh pairing code. */
   connectApp: (orderToken: string) => call<PairCode>('order-app', { orderToken, action: 'connect' }),

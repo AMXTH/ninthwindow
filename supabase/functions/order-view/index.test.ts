@@ -449,7 +449,7 @@ Deno.test('order-view: stoppedFrom says where the client stopped (so the page co
   const p2 = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
   s.db.path2Jobs[0]!.state = 'finishing';
   assertEquals((await p2()).stoppedFrom, null);
-  assertEquals(await s.db.path2Stop(o.id), 'stopped');
+  assertEquals(await s.db.path2Stop(o.id, 'finishing'), 'stopped');
   const v = await p2();
   assertEquals([v.state, v.stoppedFrom, v.halfway], ['stopped', 'finishing', null]);
 });

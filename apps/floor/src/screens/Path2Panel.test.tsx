@@ -114,6 +114,14 @@ describe('Path2Panel', () => {
     expect(host.querySelector('[role=status]')?.textContent).toBe('Halfway check sent. The client was emailed the preview and the link to pay the second half.');
   });
 
+  it('the halfway check: the client stopped while it was sent: says so (no email asked them to pay)', async () => {
+    fetchMock.mockResolvedValue({ state: 'stopped', emailed: false });
+    render(job('in_progress'));
+    await press('Send the halfway check');
+    expect(host.querySelector('[role=status]')?.textContent)
+      .toBe("The client stopped the build before the halfway email went, so it wasn't sent. Send them what's built so far.");
+  });
+
   it('the halfway check: a bad field (400) says which, in plain words', async () => {
     fetchMock.mockRejectedValue(new OwnerError(400, 'preview_url'));
     render(job('in_progress'));

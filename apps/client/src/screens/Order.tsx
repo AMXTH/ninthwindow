@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { parseMarkdown } from '@ninthwindow/shared';
-import { api, ApiError, type OrderView } from '../api.ts';
+import { api, ApiError, type OrderView, type Path2State } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { AppCards } from './AppCards.tsx';
 import { Belt } from '../ui/Belt.tsx';
@@ -12,7 +12,7 @@ import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
 import { PLAN_LINE, PLAN_NAME } from '../ui/PlanDial.tsx';
-import { BriefPaths, etaDay, FullBuild } from './OrderPaths.tsx';
+import { BriefPaths, etaDay, FullBuild, type StopProblem } from './OrderPaths.tsx';
 
 export { etaDay };
 
@@ -36,7 +36,7 @@ type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
 /** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete once the finished
- * app is delivered, or once the client stops at the halfway check (the job's state says which). */
+ * app is delivered, or once the client stops the build at any point after the start (the job's state says which). */
 const isPath2 = (v: OrderView) => !!v.path2 && v.path2.state !== 'offered';
 const inFullBuild = (v: OrderView) => v.stage === 'full_build' || (v.stage === 'complete' && isPath2(v));
 /** Past Approved: the brief is a one-line preview, and the order may have an app. */
@@ -359,21 +359,27 @@ export function Order({ token }: { token: string }) {
     }
   };
 
-  /** Stop at the halfway check (after FullBuild's sheet). Null once stopped (the fresh view shows it), else the words to show. */
-  const stopFull = async (): Promise<string | null> => {
+  /** Stop the build at any point after the start (after FullBuild's sheet), from the state the page shows. Null once
+   * stopped (the fresh view shows it), else the words to show; changed when the order moved on since the page showed it
+   * (409 changed: the second half just paid, say), so the sheet closes and the client looks at the fresh page first. */
+  const stopFull = async (from: Path2State): Promise<StopProblem | null> => {
     try {
-      await api.stopFull(token);
+      await api.stopFull(token, from);
       await refresh();
       return null;
     } catch (e) {
       const err = asApiError(e);
+      if (err.status === 409 && err.code === 'changed') {
+        await refresh();
+        return { text: 'Your order changed just now. Take a look before stopping.', changed: true };
+      }
       if (err.status === 409) {
         void refresh();
-        return "This can't be stopped any more. This page updates by itself.";
+        return { text: "This can't be stopped any more. This page updates by itself.", changed: false };
       }
-      return err.status === 0 ? "We couldn't reach NinthWindow. Check your connection and try again."
+      return { text: err.status === 0 ? "We couldn't reach NinthWindow. Check your connection and try again."
         : err.status === 429 ? 'Lots of tries just now. Wait a minute, then try again.'
-          : 'Something went wrong on our side. Try again in a minute.';
+          : 'Something went wrong on our side. Try again in a minute.', changed: false };
     }
   };
 

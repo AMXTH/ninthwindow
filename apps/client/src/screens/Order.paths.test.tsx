@@ -187,7 +187,7 @@ describe('the order page at the halfway check (awaiting_second)', () => {
     await act(async () => { open.click(); });
     const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop here')!;
     await act(async () => { (confirm as HTMLButtonElement).click(); });
-    expect(stop).toHaveBeenCalledWith('tok');
+    expect(stop).toHaveBeenCalledWith('tok', 'awaiting_second');
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
   });
@@ -202,10 +202,28 @@ describe('the order page at the halfway check (awaiting_second)', () => {
     expect(host.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("We couldn't reach NinthWindow");
   });
 
-  it('a job from before the halfway check (no check stored): still Pay the second half and the stop', async () => {
+  it('a job from before the halfway check (no check stored): still Pay the second half, but no stop (the old flow)', async () => {
     await show({ ...halfway, path2: { ...halfway.path2!, halfway: null } } as OrderView);
     expect(actions()).toEqual(['Pay the second half ($174) and finish']);
     expect(host.querySelector('[data-testid="halfway"]')).toBeNull();
+    expect(host.textContent).not.toContain('Stop here');
+  });
+
+  it('the second half paid just before the stop (409 changed): the sheet closes, the page refreshes and says so', async () => {
+    await show(halfway);
+    const finishing = { ...halfway, path2: { ...halfway.path2!, state: 'finishing' as const, payUrl: null } } as OrderView;
+    vi.spyOn(api, 'stopFull').mockImplementation(async () => {
+      vi.mocked(api.viewOrder).mockResolvedValue(finishing);
+      throw new ApiError(409, 'changed');
+    });
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Stop here and keep the halfway build')!;
+    await act(async () => { open.click(); });
+    const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop here')!;
+    await act(async () => { (confirm as HTMLButtonElement).click(); });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('[data-testid="full-build"] [role="alert"]')?.textContent).toBe('Your order changed just now. Take a look before stopping.');
+    expect(host.querySelector('h1')?.textContent).toBe("Paid in full. We're finishing your app.");
+    expect(host.textContent).toContain('Paid at halfway$174');
   });
 });
 
@@ -245,9 +263,11 @@ describe('the client can stop the build at any point after the start (in_progres
     await act(async () => { open.click(); });
     const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop the build')!;
     await act(async () => { (confirm as HTMLButtonElement).click(); });
-    expect(stop).toHaveBeenCalledWith('tok');
+    expect(stop).toHaveBeenCalledWith('tok', 'in_progress');
     expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
     expect(host.textContent).toContain('Paid so far$190');
+    expect(host.textContent).toContain('Second halfnot charged');
+    expect(host.textContent).not.toContain('Due at halfway');
     expect(actions()).toEqual([]);
   });
 
@@ -263,6 +283,8 @@ describe('the order page after the halfway check', () => {
     await show({ ...halfway, path2: { ...halfway.path2!, state: 'finishing', payUrl: null } } as OrderView);
     expect(host.querySelector('h1')?.textContent).toBe("Paid in full. We're finishing your app.");
     expect(host.textContent).toContain('Paid so far$364'); // $15 fee + $175 + $174
+    expect(host.textContent).toContain('Paid at halfway$174');
+    expect(host.textContent).not.toContain('Due at halfway');
     expect(actions()).toEqual([]);
     expect(host.textContent).not.toContain('Stop here');
     expect([...host.querySelectorAll('button')].some((b) => b.textContent === "Stop and take what's built")).toBe(true);
@@ -272,6 +294,8 @@ describe('the order page after the halfway check', () => {
     await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'stopped', stoppedFrom: 'finishing', payUrl: null } } as OrderView);
     expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
     expect(host.textContent).toContain('Paid so far$364');
+    expect(host.textContent).toContain('Paid at halfway$174');
+    expect(host.textContent).not.toContain('not charged');
     expect(actions()).toEqual([]);
     expect(host.textContent).not.toContain("Stop and take what's built");
   });
@@ -282,6 +306,7 @@ describe('the order page after the halfway check', () => {
     expect(host.querySelector('[data-testid="full-build"]')).not.toBeNull();
     const text = host.textContent ?? '';
     expect(text).toContain('Paid so far$190'); // $15 fee + $175
+    expect(text).toContain('Second halfnot charged');
     expect(text).not.toContain('Your plan and payment');
     expect(host.querySelector('.nw-ac')).toBeNull();
     expect(actions()).toEqual([]);
@@ -290,6 +315,7 @@ describe('the order page after the halfway check', () => {
   it('complete: the finished app link', async () => {
     await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'complete', payUrl: null, appUrl: 'https://app.example.com/b1' } } as OrderView);
     expect(host.querySelector('h1')?.textContent).toBe('Your app is finished');
+    expect(host.textContent).toContain('Paid at halfway$174');
     const app = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Open your app');
     expect(app?.getAttribute('href')).toBe('https://app.example.com/b1');
   });

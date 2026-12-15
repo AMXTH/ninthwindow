@@ -59,6 +59,8 @@ const ACTION_DONE: Record<Action, (emailed: boolean) => string> = {
   path2_cancel: () => 'Cancelled.',
 };
 
+const STOPPED_MEANWHILE = "The client stopped the build before the halfway email went, so it wasn't sent. Send them what's built so far.";
+
 /** The states where the job no longer moves (no slots line, no finish date). */
 const ENDED: readonly OwnerPath2['state'][] = ['complete', 'stopped', 'cancelled'];
 
@@ -106,7 +108,8 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     try {
       const r = await ownerFetch<{ state: string; emailed?: boolean }>('owner-order', { body: JSON.stringify({ orderId: order.order.id, action, ...extra }) });
       setAsking(false);
-      setDone(ACTION_DONE[action](r.emailed === true));
+      // the client stopped while the halfway check was being sent: owner-order emails nothing (0038)
+      setDone(action === 'path2_halfway' && r.state === 'stopped' ? STOPPED_MEANWHILE : ACTION_DONE[action](r.emailed === true));
       await onChanged();
     } catch (e) {
       setError(e instanceof OwnerError && errorWords[e.code] ? errorWords[e.code]! : failWords(e));

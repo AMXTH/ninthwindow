@@ -314,7 +314,9 @@ async function path2Action(deps: Deps, o: OrderRow, action: string, origin: stri
  * lines are dropped). 400 preview_url, done or left when one is not that. path2_halfway stores it and moves the job to
  * awaiting_second; the second half's Checkout page is made and the client is emailed "Your halfway check is ready": the
  * preview, the two lists, "To finish, pay the second half ($X). Or stop here and keep the halfway build.", the pay link
- * and the order page. A repeat (already awaiting_second) answers 200, changes nothing and emails nothing.
+ * and the order page, but only when the job is still awaiting_second once the page is made (a client who stopped
+ * meanwhile is not asked to pay: 200 { state: 'stopped', emailed: false }). A repeat (already awaiting_second) answers
+ * 200, changes nothing and emails nothing.
  */
 async function halfway(deps: Deps, o: OrderRow, b: Record<string, unknown>, origin: string | null): Promise<Response> {
   const previewUrl = readLink(b.previewUrl);
@@ -331,6 +333,9 @@ async function halfway(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
   if (!job) throw new Error('no_job');
   const link = await clientLink(deps, o);
   const pay = await payUrlOrNull(deps, o, job, 'second', link);
+  // the client may have stopped while the page was made: then no "halfway check is ready" email (it would ask them to pay)
+  const now = await deps.db.path2Job(o.id);
+  if (now?.state !== 'awaiting_second') return json({ state: now?.state ?? 'no_job', emailed: false }, 200, origin);
   const emailed = await emailPath2(deps, o, 'path2_halfway', {
     link, pay: pay ?? '', amount: usd(halfDue(job, 'second')), preview: previewUrl, done: done.join('\n'), left: left.join('\n'),
   });

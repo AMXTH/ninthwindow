@@ -49,10 +49,13 @@ select throws_ok($$insert into orders(token_hash, stage) values ('h30bad2', 'now
 
 -- path2_jobs
 select is((select string_agg(column_name || ':' || data_type, ',' order by column_name) from information_schema.columns
-  where table_schema = 'public' and table_name = 'path2_jobs'),
+  where table_schema = 'public' and table_name = 'path2_jobs'
+    -- the 0030 columns only: later migrations (0038) add their own
+    and column_name in ('brief_id', 'created_at', 'eta', 'first_paid_at', 'first_session', 'id', 'order_id', 'quote',
+      'second_paid_at', 'second_session', 'state', 'updated_at')),
   'brief_id:bigint,created_at:timestamp with time zone,eta:date,first_paid_at:timestamp with time zone,first_session:text,'
   || 'id:bigint,order_id:uuid,quote:jsonb,second_paid_at:timestamp with time zone,second_session:text,state:text,'
-  || 'updated_at:timestamp with time zone', 'path2_jobs columns');
+  || 'updated_at:timestamp with time zone', 'path2_jobs columns (as 0030 made them)');
 select ok((select relrowsecurity from pg_class where oid = 'public.path2_jobs'::regclass)
   and not exists (select 1 from pg_policies where tablename = 'path2_jobs'), 'path2_jobs: RLS on, no policies');
 select ok(not exists (select 1 from unnest(array['anon', 'authenticated']) r

@@ -486,6 +486,11 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 
 ### Deploy, in this order
 
+0. **Before merging the halfway-check pull request (AMXTH/ninthwindow#51), check for old in-flight full builds.**
+   In the Supabase dashboard → **SQL Editor**, run
+   `select count(*) from path2_jobs where state = 'awaiting_second' and halfway_at is null` — it should be **0**. If
+   it is not, those clients are waiting on the second half under the old flow (no halfway check stored, so their page
+   shows no Stop): tell Claude the order numbers before merging, so each is finished or settled by hand.
 1. **Merge the pull request** (AMXTH/ninthwindow#46) once its checks are green. Nothing is needed in the studio
    repo for Plan 4a.
 2. **Wait for Deploy Supabase** to finish (main repo → **Actions** → **Deploy Supabase**; a few minutes). It applies
@@ -514,8 +519,8 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
   plan for the rest), and the finished app is delivered after it is paid. The client may stop the build at any point
   after the start (in progress, at the halfway check, or finishing) and gets what's built so far; nothing paid is
   refunded. **Ready: ask for the second half** is gone. A full build already **In progress** at deploy gets the halfway
-  check. One already **Waiting on the second half** at deploy has no check stored: its client sees only the pay and
-  stop buttons. If you have one, tell Claude.
+  check. One already **Waiting on the second half** at deploy has no check stored: its client sees only the pay
+  button (no Stop). Step 0 above checks for these.
 
 **What you will notice around the deploy:**
 
