@@ -573,6 +573,12 @@ export interface Db {
   path2Job(orderId: string): Promise<Path2Job | null>;
   /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
   path2HoursAhead(): Promise<number>;
+  /** SQL choose_full (0030, row locks): the client picks the full version. Answers the job's new state ('awaiting_first'
+   * or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer'. Leaves payment_state alone. */
+  chooseFull(orderId: string): Promise<string>;
+  /** Saves a half's Checkout session on the order's job, only while the column still holds `prev` (null: none yet), so
+   * two calls never save two sessions. True when saved. */
+  setPath2Session(orderId: string, half: 'first' | 'second', sessionId: string, prev: string | null): Promise<boolean>;
   /** SQL brief_auto_due (0031), soonest first. */
   briefAutoDue(): Promise<BriefAutoDue[]>;
   /** A cheap `select 1`, so the free project never sleeps. */
@@ -613,7 +619,7 @@ export interface AlertableEvent {
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
   | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
-  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'test';
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -1321,6 +1327,17 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async path2HoursAhead() {
       const rows = (must(await sb.from('path2_jobs').select('quote').in('state', [...PATH2_AHEAD])) as { quote: unknown }[] | null) ?? [];
       return rows.reduce((n, r) => n + hoursOf(r.quote), 0);
+    },
+    async chooseFull(orderId) {
+      const r = must(await sb.rpc('choose_full', { p_order: orderId }));
+      if (typeof r !== 'string') throw new Error('db_error');
+      return r;
+    },
+    async setPath2Session(orderId, half, sessionId, prev) {
+      const col = half === 'first' ? 'first_session' : 'second_session';
+      const q = sb.from('path2_jobs').update({ [col]: sessionId, updated_at: new Date().toISOString() }).eq('order_id', orderId);
+      const rows = must(await (prev === null ? q.is(col, null) : q.eq(col, prev)).select('id')) as unknown[] | null;
+      return (rows?.length ?? 0) > 0;
     },
     async briefAutoDue() {
       const rows = (must(await sb.rpc('brief_auto_due')) as {
@@ -2644,6 +2661,27 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     path2HoursAhead() {
       return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
         .reduce((n, j) => n + hoursOf(j.quote), 0));
+    },
+    // Mirrors SQL choose_full (0030; pgTAP tests the real one).
+    chooseFull(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!o) return Promise.resolve('no_offer');
+      if (o.stage === 'full_build') return Promise.resolve(j ? j.state : 'wrong_stage');
+      if (o.stage !== 'brief') return Promise.resolve('wrong_stage');
+      if (!j || j.state !== 'offered') return Promise.resolve('no_offer');
+      const busy = path2Jobs.filter((x) => ['awaiting_first', 'in_progress', 'awaiting_second'].includes(x.state)).length;
+      j.state = busy >= ownerSettings.path2.slots ? 'queued' : 'awaiting_first';
+      o.stage = 'full_build';
+      ev(orderId, 'full_chosen', { job: j.id, state: j.state });
+      return Promise.resolve(j.state);
+    },
+    setPath2Session(orderId, half, sessionId, prev) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      const col = half === 'first' ? 'first_session' : 'second_session';
+      if (!j || j[col] !== prev) return Promise.resolve(false);
+      j[col] = sessionId;
+      return Promise.resolve(true);
     },
     // Mirrors SQL brief_auto_due (0031; pgTAP tests the real one).
     briefAutoDue() {

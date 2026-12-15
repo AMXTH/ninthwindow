@@ -81,7 +81,11 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
     return id;
   };
   return {
-    createCheckoutSession: (p: Record<string, Param>) => call<{ id: string; url: string }>('POST', '/checkout/sessions', p),
+    createCheckoutSession: (p: Record<string, Param>, idempotencyKey?: string) =>
+      call<{ id: string; url: string }>('POST', '/checkout/sessions', p, idempotencyKey),
+    /** A Checkout Session's state: url is set only while it is open (null once complete or expired). */
+    retrieveCheckoutSession: (id: string) =>
+      call<{ id: string; url: string | null; status: 'open' | 'complete' | 'expired' | null }>('GET', `/checkout/sessions/${checkId(id)}`),
     /** `expand` (e.g. ['latest_charge']) goes in the query string as expand[]=…. */
     retrievePaymentIntent: async (id: string, expand: string[] = []) => await call<PaymentIntent>('GET',
       `/payment_intents/${checkId(id)}${expand.map((e, i) => `${i ? '&' : '?'}expand[]=${encodeURIComponent(e)}`).join('')}`),

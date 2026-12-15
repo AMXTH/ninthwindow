@@ -270,6 +270,12 @@ async function onPaymentIntentCanceled(deps: Deps, pi: Obj): Promise<void> {
     await deps.db.setPaymentState(o.id, ['releasing'], 'released', 'hold_released', { intent: id, via: 'webhook' });
     return;
   }
+  if (o.stage === 'full_build') {
+    // the client chose the full version (order-full), which lets the hold go: a cancelled hold is released, never expired
+    await deps.db.setPaymentState(o.id, ['releasing', 'fee_paid', 'hold_pending', 'held', 'hold_failed'], 'released', 'hold_released',
+      { intent: id, via: 'webhook' });
+    return;
+  }
   // released/captured/hold_expired are not in `from`, so a hold we released ourselves is left alone. 'capturing' is:
   // a cancelled intent was never captured, so an approval left capturing (unknown outcome) ends as hold_expired with
   // stage 'brief' kept; an approve still in flight then finds the order no longer capturing and answers hold_not_active.

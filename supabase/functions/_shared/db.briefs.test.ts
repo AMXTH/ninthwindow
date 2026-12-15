@@ -94,3 +94,58 @@ Deno.test('createDb: offer_path2 and cancel_path2_offer rpc; path2_jobs reads', 
   assert(reads[0]!.includes('order_id=eq.o1'), reads[0]);
   assert(reads[1]!.includes('state=in.(queued,awaiting_first,in_progress)'), reads[1]);
 });
+
+// Plan 4a Task 7: the client chooses the full version (choose_full, 0030) and the first half's Checkout session
+Deno.test('fake chooseFull mirrors choose_full: awaiting_first while a slot is free, queued when full, repeat answers the state', async () => {
+  const db = createFakeDb(() => T0);
+  const a = await seedOrder(db);
+  assertEquals(await db.chooseFull(a.id), 'no_offer');
+  await db.offerPath2(a.id, 1, quote(26900), '2026-12-18');
+  assertEquals(await db.chooseFull(a.id), 'awaiting_first');
+  assertEquals([a.stage, db.path2Jobs[0]!.state], ['full_build', 'awaiting_first']);
+  assertEquals(await db.chooseFull(a.id), 'awaiting_first', 'a double tap answers the current state');
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'full_chosen').length, 1);
+  // two jobs in progress fill the default two slots
+  const b = await seedOrder(db, { number: 1002 });
+  await db.offerPath2(b.id, 2, quote(26900), '2026-12-18');
+  db.path2Jobs.at(-1)!.state = 'in_progress';
+  const c = await seedOrder(db, { number: 1003 });
+  await db.offerPath2(c.id, 3, quote(26900), '2026-12-18');
+  assertEquals(await db.chooseFull(c.id), 'queued');
+  const d = await seedOrder(db, { number: 1004, stage: 'approved' });
+  assertEquals(await db.chooseFull(d.id), 'wrong_stage');
+});
+
+Deno.test('fake setPath2Session: saves only over the session the caller saw', async () => {
+  const db = createFakeDb(() => T0);
+  const a = await seedOrder(db);
+  await db.offerPath2(a.id, 1, quote(26900), '2026-12-18');
+  assertEquals(await db.setPath2Session(a.id, 'first', 'cs_a', null), true);
+  assertEquals(await db.setPath2Session(a.id, 'first', 'cs_b', null), false);
+  assertEquals((await db.path2Job(a.id))!.firstSession, 'cs_a');
+  assertEquals(await db.setPath2Session(a.id, 'first', 'cs_c', 'cs_a'), true);
+  assertEquals(await db.setPath2Session(a.id, 'second', 'cs_d', null), true);
+  const j = (await db.path2Job(a.id))!;
+  assertEquals([j.firstSession, j.secondSession], ['cs_c', 'cs_d']);
+});
+
+Deno.test('createDb: choose_full rpc; setPath2Session updates where the column still holds the old session', async () => {
+  const calls: { path: string; search: string; body: unknown; method: string }[] = [];
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    calls.push({ path: u.pathname, search: decodeURIComponent(u.search), method: r.method, body: ['POST', 'PATCH'].includes(r.method) ? await r.json() : null });
+    if (u.pathname === '/rest/v1/rpc/choose_full') return Response.json('queued');
+    if (u.pathname === '/rest/v1/path2_jobs') return Response.json(u.search.includes('cs_old') ? [] : [{ id: 9 }]);
+    return Response.json(null);
+  }) as unknown as typeof fetch;
+  const db = createDb('https://proj.supabase.co', 'service-key', f);
+  assertEquals(await db.chooseFull('o1'), 'queued');
+  assertEquals(calls[0]!.body, { p_order: 'o1' });
+  assertEquals(await db.setPath2Session('o1', 'first', 'cs_new', null), true);
+  const patch = calls.at(-1)!;
+  assertEquals([patch.method, (patch.body as Record<string, unknown>).first_session], ['PATCH', 'cs_new']);
+  assert(patch.search.includes('order_id=eq.o1') && patch.search.includes('first_session=is.null'), patch.search);
+  assertEquals(await db.setPath2Session('o1', 'second', 'cs_new', 'cs_old'), false);
+  assert(calls.at(-1)!.search.includes('second_session=eq.cs_old'), calls.at(-1)!.search);
+});

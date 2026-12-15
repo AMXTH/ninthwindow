@@ -12,6 +12,9 @@ import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
 import { PLAN_LINE, PLAN_NAME } from '../ui/PlanDial.tsx';
+import { BriefPaths, etaDay, FullBuild } from './OrderPaths.tsx';
+
+export { etaDay };
 
 /** Where a client reaches a person (ImprovMX forwards it to the owner). */
 const TEAM_EMAIL = 'team@ninthwindow.app';
@@ -60,6 +63,13 @@ export function headline(v: OrderView): string {
   if (v.stage === 'declined') return v.closedBriefOnly ? 'Your order is closed' : 'Brief declined';
   if (v.stage === 'delivered') return 'Your app is ready';
   if (v.stage === 'complete') return 'Your app is finished';
+  if (v.stage === 'full_build') {
+    const st = v.path2?.state;
+    if (st === 'queued') return "You're in line";
+    if (st === 'awaiting_first') return 'Your build is ready to start';
+    if (st === 'awaiting_second') return 'Your app is ready';
+    if (st === 'complete') return 'Your app is finished';
+  }
   return 'Your app is in the works';
 }
 
@@ -69,6 +79,11 @@ function news(v: OrderView): string {
   if (v.stage === 'declined') return v.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'Brief declined. You keep your brief.';
   if (v.stage === 'delivered') return 'Your app is ready.';
   if (v.stage === 'complete') return 'Your app is finished. You can download it.';
+  if (v.stage === 'full_build') {
+    if (v.path2?.state === 'queued') return `You're in the queue.${v.path2.eta ? ` Estimated finish: ${etaDay(v.path2.eta)}.` : ''}`;
+    if (v.path2?.state === 'awaiting_first') return 'Your build is ready to start. Pay the first half to begin.';
+    return headline(v);
+  }
   if (isBuilding(v.stage)) return "Approved. We're building your app.";
   if (v.paymentState === 'capturing') return "We're confirming your payment.";
   if (v.paymentState === 'hold_failed') return v.confirmable === false ? "We couldn't place the hold on your card." : 'Your card needs one more check.';
@@ -110,6 +125,9 @@ export function Order({ token }: { token: string }) {
   const [cardError, setCardError] = useState<string | null>(null);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
+  /** order-full is running: the hold to build the quoted version, or Pay the first half asking for its page. */
+  const [choosing, setChoosing] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   const live = useRef(true);
   /** Each view request and each action's answer takes a number; an answer older than the last applied one is dropped. */
@@ -180,7 +198,7 @@ export function Order({ token }: { token: string }) {
   }, [view, fastUntil, goFast]);
 
   // the order moved on after the first load: focus the heading and say what changed
-  const state = view ? `${view.stage}/${view.paymentState}` : null;
+  const state = view ? `${view.stage}/${view.paymentState}/${view.path2?.state ?? ''}` : null;
   useEffect(() => {
     if (!view || state === null) return;
     const before = shownState.current;
@@ -277,6 +295,57 @@ export function Order({ token }: { token: string }) {
       else setDeclineError('Something went wrong on our side. Try again in a minute.');
     } finally {
       if (live.current) setDeclining(false);
+    }
+  };
+
+  /** Build the full (or recommended) version. The page then shows the queue or Pay the first half. */
+  const chooseFull = async () => {
+    setChoosing(true);
+    setMessage(null);
+    try {
+      const r = await api.chooseFull(token);
+      const v = viewRef.current;
+      if (v?.path2) {
+        apply({ ...v, stage: 'full_build', path2: { ...v.path2, state: r.state, payUrl: r.payUrl ?? null, eta: r.eta ?? v.path2.eta } });
+      }
+      void refresh();
+    } catch (e) {
+      const err = asApiError(e);
+      if (err.status === 409) {
+        say("This option isn't open any more.", { forViews: 1 });
+        void refresh();
+      } else if (err.status === 429) say('Lots of tries just now. Wait a minute, then try again.');
+      else if (err.status === 0) {
+        say("We couldn't reach NinthWindow. Check your connection; this page updates by itself.");
+        void refresh();
+      } else {
+        say('Something went wrong on our side. Nothing was charged; try again in a minute.');
+        void refresh(); // the choice may have gone through before the error
+      }
+    } finally {
+      if (live.current) setChoosing(false);
+    }
+  };
+
+  /** Pay the first half when the page has no Checkout link yet: order-full makes (or finds) it, then the tab goes there. */
+  const payFirst = async () => {
+    setChoosing(true);
+    setPayError(null);
+    try {
+      const r = await api.chooseFull(token);
+      if (r.payUrl && r.payUrl.startsWith('https://')) window.location.assign(r.payUrl);
+      else {
+        setPayError("The payment page isn't ready just now. Try again in a minute.");
+        void refresh();
+      }
+    } catch (e) {
+      const err = asApiError(e);
+      setPayError(err.status === 0 ? "We couldn't reach NinthWindow. Check your connection and try again."
+        : err.status === 429 ? 'Lots of tries just now. Wait a minute, then try again.'
+          : "The payment page isn't ready just now. Try again in a minute.");
+      void refresh();
+    } finally {
+      if (live.current) setChoosing(false);
     }
   };
 
@@ -378,8 +447,12 @@ export function Order({ token }: { token: string }) {
   const previewPaid = view.previewCents ?? 0;
   // a refunded (or being refunded) preview is not part of what the client paid in all
   const previewKept = view.previewRefund ? 0 : previewPaid;
-  const canDecline = view.stage === 'brief' && !confirmingPayment && !approving;
+  const canDecline = view.stage === 'brief' && !confirmingPayment && !approving && !choosing;
   const canApprove = view.stage === 'brief' && ps === 'held' && !pending;
+  /** A $39 order's brief (Plan 4a): pick the quoted version, the $39 version or no thanks (BriefPaths). Older plans keep
+   * Decline and Hold to approve. */
+  const paths = view.stage === 'brief' && view.plan === 'basic';
+  const canChoose = paths && view.path2?.state === 'offered' && !confirmingPayment && !approving;
   const holdFailed = ps === 'hold_failed' && (view.stage === 'submitted' || view.stage === 'brief');
   /** spec §13: the hold ran out and the one second chance is open (order-view sends its end only while it is). */
   const secondChance = ps === 'hold_expired' && view.stage === 'brief' && !!view.secondChanceUntil;
@@ -411,7 +484,7 @@ export function Order({ token }: { token: string }) {
         </p>
       )}
 
-      <Belt stage={view.stage} />
+      {view.stage !== 'full_build' && <Belt stage={view.stage} />}
 
       {isHttps(view.sketchUrl) && (
         <Card className="nw-order__preview" tone="mint">
@@ -453,7 +526,7 @@ export function Order({ token }: { token: string }) {
             ))}
             {briefError && <p className="nw-error" role="alert">{briefError}</p>}
           </Card>
-          <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
+          {!paths && <Card className={`nw-order__money${showHold ? '' : ' nw-order__money--one'}`} data-testid="money">
             <div><span className="nw-sm">Paid today</span><b>{dollars(view.feeCents + previewPaid)}</b></div>
             {showHold && (
               <>
@@ -464,9 +537,17 @@ export function Order({ token }: { token: string }) {
                 </div>
               </>
             )}
-          </Card>
+          </Card>}
         </>
       )}
+
+      {paths && (
+        <BriefPaths view={view} canApprove={canApprove} canChoose={canChoose} canDecline={canDecline} busy={approving || choosing}
+          onApprove={() => void approve()} onChoose={() => void chooseFull()}
+          onDecline={() => { setDeclineError(null); setDeclineOpen(true); }} />
+      )}
+
+      {view.stage === 'full_build' && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} />}
 
       {(view.stage === 'delivered' || view.stage === 'complete') && (
         <AppCards view={view} token={token} howOpen={wantsHow()} onChanged={() => { void refresh(); }} />
@@ -546,20 +627,20 @@ export function Order({ token }: { token: string }) {
       {message && <p className="nw-error nw-order__message" role="alert">{message}</p>}
 
       <div className="nw-foot">
-        {(canDecline || canApprove || needsCard) && (
+        {((!paths && (canDecline || canApprove)) || needsCard) && (
           <div className="nw-row nw-order__keys">
-            {canDecline && <Pill className="nw-grow" onPress={() => { setDeclineError(null); setDeclineOpen(true); }}>Decline</Pill>}
+            {canDecline && !paths && <Pill className="nw-grow" onPress={() => { setDeclineError(null); setDeclineOpen(true); }}>Decline</Pill>}
             {needsCard ? (
               <Pill tone="dark" className="nw-order__main" disabled={confirming} onPress={() => void confirmCard()}>
                 {confirming ? 'Checking…' : 'Confirm your card'}
               </Pill>
-            ) : canApprove && (
+            ) : canApprove && !paths && (
               <HoldButton label="Hold to approve" className="nw-hold--wide" disabled={approving}
                 onHold={() => void approve()} onShortPress={() => { setHint(true); window.setTimeout(() => live.current && setHint(false), 2000); }} />
             )}
           </div>
         )}
-        {canApprove && (
+        {canApprove && !paths && (
           <p className="nw-sm nw-order__fine" aria-live="polite">
             {hint ? 'Press and hold to approve.' : `Approving charges the ${hold} hold and starts the build.`}
           </p>
@@ -650,7 +731,7 @@ function OrderDetails({ view }: { view: OrderView }) {
           )}
         </Part>
       )}
-      <Part title="Your plan and payment">
+      {view.stage !== 'full_build' && <Part title="Your plan and payment">
         <p className="nw-body"><b>{PLAN_NAME[view.plan] ?? view.plan}</b> — {PLAN_LINE[view.plan] ?? ''}</p>
         <p className="nw-sm">{dollars(view.feeCents)} brief fee paid, credited to your total.</p>
         {previewPaid > 0 && (
@@ -665,7 +746,7 @@ function OrderDetails({ view }: { view: OrderView }) {
         {view.stage === 'submitted' && (ps === 'held' || ps === 'capturing') && (
           <p className="nw-sm">{hold} held on your card, not charged until you approve.</p>
         )}
-      </Part>
+      </Part>}
       <Part title="Questions?">
         <p className="nw-body">Email <a href={`mailto:${TEAM_EMAIL}`}>{TEAM_EMAIL}</a>, or reply to any email from us.</p>
       </Part>

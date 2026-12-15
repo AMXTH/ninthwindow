@@ -185,7 +185,21 @@ export type SeenQuote = { tier: Prices['tier']; feeCents: number; totalCents: nu
 export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: Partial<Record<PlanId, { totalCents: number; holdCents: number }>>;
   /** The owner has order-update texts switched on: Plan then offers the opt-in. */
   smsEnabled?: boolean };
-export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined';
+export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined' | 'full_build';
+/** A Path 2 job's state (path2_jobs): offered with the brief, then queued or awaiting the first half, and on. */
+export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'complete';
+/**
+ * The brief's quoted option, frozen when the brief was sent. kind full: the client's whole idea (a trimmed brief);
+ * recommended: the brief plus our suggestions (`items`, which may hold **bold**). lines: the price lines ("Label: $x.xx"),
+ * the Total line last; diy: the do-it-yourself comparison; eta: the estimated finish (YYYY-MM-DD, Eastern); payUrl: the
+ * Checkout page for the half now due, while it is open.
+ */
+export type Path2View = {
+  kind: 'full' | 'recommended'; state: Path2State; totalCents: number; halfCents: number; items: string[]; lines: string[];
+  diy: string; eta: string | null; payUrl: string | null;
+};
+/** order-full: awaiting_first comes with the first half's Checkout page (null when it cannot be made just now); queued with the eta. */
+export type FullChoice = { state: Path2State; payUrl?: string | null; eta?: string | null };
 export type PaymentState =
   | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';
 export type OrderView = {
@@ -241,6 +255,8 @@ export type OrderView = {
   hostedUntil?: string | null;
   /** Complete: a 10-minute signed link to the app's zip, while it is hosted. */
   downloadUrl?: string | null;
+  /** The brief's quoted full or recommended version; null or missing: none (the $39 version and No thanks only). */
+  path2?: Path2View | null;
 };
 export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
 export type OrderRound = { number: number; status: RoundStatus; dueAt: string | null };
@@ -306,6 +322,8 @@ export const api = {
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),
   declineOrder: (orderToken: string) => call<OrderAction>('order-decline', { orderToken }),
+  /** Build the full (or recommended) version: 409 wrong_stage / no_offer. Also asks again for the first half's page. */
+  chooseFull: (orderToken: string) => call<FullChoice>('order-full', { orderToken }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
   /** Connect my app, and Install: a fresh pairing code. */
   connectApp: (orderToken: string) => call<PairCode>('order-app', { orderToken, action: 'connect' }),

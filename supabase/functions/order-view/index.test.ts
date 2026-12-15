@@ -2,11 +2,12 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { hashToken } from '../_shared/tokens.ts';
 import { captureLogs, post, seedOrder, setupOrder, TOKEN } from '../_shared/orderTestKit.ts';
 import { makeHandler as view } from './index.ts';
+import { diyLine, priceQuote, quoteLines } from '../_shared/quote.ts';
 
 const KEYS = ['number', 'firstName', 'stage', 'paymentState', 'plan', 'feeCents', 'holdCents', 'holdExpiresAt', 'createdAt', 'summary', 'confirmable', 'refLinks', 'photos', 'briefChanges', 'briefChangesMax',
   'secondChanceUntil', 'closedBriefOnly', 'briefGist',
-  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'previewCents', 'previewRefund', 'sketchUrl'];
-const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, previewCents: null, previewRefund: null, sketchUrl: null };
+  'appUrl', 'roundsLeft', 'roundsMax', 'perDay', 'planEndsAt', 'paused', 'closing', 'rounds', 'hostedUntil', 'downloadUrl', 'previewCents', 'previewRefund', 'sketchUrl', 'path2'];
+const PATH_NONE = { appUrl: null, roundsLeft: null, roundsMax: null, perDay: null, planEndsAt: null, paused: false, closing: false, rounds: [], hostedUntil: null, downloadUrl: null, previewCents: null, previewRefund: null, sketchUrl: null, path2: null };
 
 Deno.test('order-view returns exactly the order page fields; briefUrl only when brief_path is set', async () => {
   const s = setupOrder();
@@ -353,4 +354,46 @@ Deno.test('order-view (3a-3): previewCents is the amount charged for the preview
   s = setupOrder();
   await seedOrder(s.db, { stage: 'submitted', add_preview: true }); // no event: the line is hidden, never guessed
   assertEquals((await get(s)).previewCents, null);
+});
+
+// Plan 4a Task 7: the brief's quoted option
+const q6 = { ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 6, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+  kind: 'recommended' as const, items: ['**Streaks** and a weekly chart'] };
+
+Deno.test('order-view: path2 carries the frozen quote for the page (kind, items, lines, diy, eta); null when none or cancelled', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { plan: 'basic' });
+  const p2 = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  assertEquals(await p2(), null);
+  await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
+  assertEquals(await p2(), {
+    kind: 'recommended', state: 'offered', totalCents: 26900, halfCents: 13500, items: ['**Streaks** and a weekly chart'],
+    lines: quoteLines(q6), diy: diyLine(6), eta: '2026-12-19', payUrl: null,
+  });
+  assertEquals(s.calls, [], 'no Stripe call without a session');
+  await s.db.cancelPath2Offer(o.id);
+  assertEquals(await p2(), null);
+});
+
+Deno.test('order-view: payUrl is the open first-half (or second-half) session, else null; a Stripe failure hides it only', async () => {
+  let reply: (id: string) => { status: number; body: unknown } = (id) => ({ status: 200, body: { id, status: 'open', url: `https://checkout.stripe.com/c/pay/${id}` } });
+  const s = setupOrder({ sessionGet: (id) => reply(id) });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
+  const p2 = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  s.db.path2Jobs[0]!.state = 'queued';
+  assertEquals((await p2()).payUrl, null);
+  s.db.path2Jobs[0]!.state = 'awaiting_first';
+  assertEquals((await p2()).payUrl, null, 'no session yet');
+  s.db.path2Jobs[0]!.first_session = 'cs_a';
+  assertEquals(await p2(), { ...(await p2()), state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_a' });
+  reply = (id) => ({ status: 200, body: { id, status: 'expired', url: null } });
+  assertEquals((await p2()).payUrl, null);
+  reply = () => ({ status: 500, body: { error: { type: 'api_error' } } });
+  const res = await view(s.deps)(post({ orderToken: TOKEN }));
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).path2.payUrl, null);
+  reply = (id) => ({ status: 200, body: { id, status: 'open', url: `https://checkout.stripe.com/c/pay/${id}` } });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', second_session: 'cs_b' });
+  assertEquals((await p2()).payUrl, 'https://checkout.stripe.com/c/pay/cs_b');
 });

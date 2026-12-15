@@ -4,7 +4,7 @@ import { rateLimit } from './guard.ts';
 import type { Deps, OrderRow } from './db.ts';
 import { StripeError } from './stripe.ts';
 
-/** order-view, order-approve and order-decline share one budget per order token: 30 calls a minute. */
+/** order-view, order-approve, order-decline and order-full share one budget per order token: 30 calls a minute. */
 export const ORDER_RATE_MAX = 30;
 
 /**

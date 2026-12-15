@@ -589,6 +589,15 @@ Deno.test('webhooks around order-approve / order-decline: capturing is never re-
   assertEquals([o.stage, o.payment_state], ['declined', 'released']);
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_expired').length, 1, 'only the capturing one above');
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'hold_released').map((e) => e.detail.via), ['webhook']);
+
+  // the client chose the full version (order-full) and its cancel failed: the cancel webhook finishes that release too
+  Object.assign(o, { stage: 'full_build', payment_state: 'releasing' });
+  await deliver(s.deps, event('evt_k5', 'payment_intent.canceled', canceled));
+  assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
+  // a full_build order whose hold is still held (the release had not started) ends released, never hold_expired
+  Object.assign(o, { stage: 'full_build', payment_state: 'held' });
+  await deliver(s.deps, event('evt_k6', 'payment_intent.canceled', canceled));
+  assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
 });
 
 Deno.test('payment_intent.succeeded settles a hold capture whose answer was lost: capturing or held at brief -> approved, once', async () => {

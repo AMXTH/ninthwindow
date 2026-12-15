@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { Order, etaDay } from './Order.tsx';
+import { api, type OrderView, type Path2View } from '../api.ts';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const LINES = ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25',
+  'Your $24 start, credited: −$24.00', "Total: $269.00 (half to start, half when you're happy)"];
+const P2: Path2View = {
+  kind: 'full', state: 'offered', totalCents: 26900, halfCents: 13500, items: ['Shared with your family', 'Up to 10 screens'],
+  lines: LINES, diy: 'Doing it yourself: an AI plan at about $20 a month, plus an estimated 18–30 hours of your own time.',
+  eta: '2026-12-19', payUrl: null,
+};
+const VIEW: OrderView = {
+  number: 1042, firstName: 'Maria', stage: 'brief', paymentState: 'held', plan: 'basic', feeCents: 1500, holdCents: 2400,
+  holdExpiresAt: '2026-12-21T10:00:00.000Z', createdAt: '2026-12-14T10:00:00.000Z', summary: [],
+  brief: { markdown: 'A shared plant-care tracker for the whole family.', pdfUrl: 'https://storage.test/b.pdf' },
+  briefChanges: 0, briefChangesMax: 3, path2: P2,
+};
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+async function show(v: OrderView) {
+  vi.spyOn(api, 'viewOrder').mockResolvedValue(v);
+  await act(async () => { root.render(<Order token="tok" />); });
+}
+/** The page's buttons and links that build, decline or pay, top to bottom. */
+const actions = () => [...host.querySelectorAll('button, a')]
+  .map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? '')
+  .filter((t) => /^(Build|No thanks|Pay)/.test(t));
+
+describe('the order page at brief: build the full version, the $39 version, or no thanks', () => {
+  it('a full-version quote: the full card on top, then the $39 card, then No thanks', async () => {
+    await show(VIEW);
+    expect(actions()).toEqual(['Build the full version ($269)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
+    const text = host.textContent ?? '';
+    expect(text).toContain("Pick how you'd like it built");
+    expect(text).toContain('Everything you asked for');
+    expect(text).toContain('Shared with your family');
+    expect(text).toContain('Estimated finish Sat Dec 19');
+    expect(text).toContain('Margin (15%)$38.25');
+    expect(text).toContain(P2.diy);
+    expect(text).not.toContain('Our pick');
+    expect(text).not.toMatch(/Get a quote/i);
+  });
+
+  it('a recommended quote: the $39 card first, the recommended card with Our pick in the middle, then No thanks', async () => {
+    await show({ ...VIEW, path2: { ...P2, kind: 'recommended', totalCents: 7700, items: ['**Streaks and a weekly chart**, so progress is easy to see'] } });
+    expect(actions()).toEqual(['Build the $39 version', 'Build the recommended version ($77)', "No thanks, I'll keep my brief"]);
+    expect(host.textContent).toContain('Our pick');
+    expect(host.textContent).toContain('Your brief, plus one thing we think would make it great:');
+    expect(host.querySelector('.nw-paths__items b')?.textContent).toBe('Streaks and a weekly chart');
+  });
+
+  it('no quote (none sent, or paused): only the $39 version and No thanks', async () => {
+    await show({ ...VIEW, path2: null });
+    expect(actions()).toEqual(['Build the $39 version', "No thanks, I'll keep my brief"]);
+    expect(host.textContent).not.toContain("Pick how you'd like it built");
+  });
+
+  it('an older plan keeps Decline and Hold to approve', async () => {
+    await show({ ...VIEW, plan: 'two_weeks', path2: null });
+    expect(actions()).toEqual([]);
+    expect(host.querySelector('[aria-label="Hold to approve"]')).not.toBeNull();
+  });
+});
+
+describe('the order page at full_build', () => {
+  it('queued, no payUrl: in line, with the estimated finish and nothing to pay yet', async () => {
+    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'queued' } });
+    expect(host.querySelector('h1')?.textContent).toBe("You're in line");
+    const text = host.textContent ?? '';
+    expect(text).toContain("You're in the queue.");
+    expect(text).toContain('Sat Dec 19');
+    expect(text).toContain('Estimated finish, updated as the line moves');
+    expect(text).toContain('Due at start$135');
+    expect(text).toContain('Due at the end$134');
+    expect(text).toContain('Changed your mind?');
+    expect(actions()).toEqual([]);
+  });
+
+  it('awaiting the first half: Pay the first half ($135) goes to the Checkout page', async () => {
+    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_1' } });
+    const pay = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Pay the first half ($135)');
+    expect(pay?.getAttribute('href')).toBe('https://checkout.stripe.com/c/pay/cs_1');
+  });
+
+  it('awaiting the first half without a page yet: the Pay button asks order-full for one', async () => {
+    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_first' } });
+    expect(actions()).toEqual(['Pay the first half ($135)']);
+    const choose = vi.spyOn(api, 'chooseFull').mockResolvedValue({ state: 'awaiting_first', payUrl: null });
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the first half ($135)')!;
+    await act(async () => { btn.click(); });
+    expect(choose).toHaveBeenCalledWith('tok');
+  });
+});
+
+describe('etaDay', () => {
+  it('reads a stored Eastern date as itself', () => {
+    expect(etaDay('2026-12-19')).toBe('Sat Dec 19');
+    expect(etaDay('2027-01-02')).toBe('Sat Jan 2');
+  });
+});

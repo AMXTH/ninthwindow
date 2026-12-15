@@ -28,6 +28,7 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   preview_refund: { sound: 'mechanical', priority: 0 },
   brief_auto_soon: { sound: 'echo', priority: 0 },
   brief_auto_sent: { sound: 'cosmic', priority: 0 },
+  full_chosen: { sound: 'cashregister', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -46,10 +47,11 @@ export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved',
 
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
-export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'closed' | 'hold_confirmed' | 'build_started' | 'handover_sent', AlertKind[]> = {
+export const RESOLVED_BY: Record<'brief_sent' | 'approved' | 'declined' | 'full_chosen' | 'closed' | 'hold_confirmed' | 'build_started' | 'handover_sent', AlertKind[]> = {
   brief_sent: ['new_order', 'brief_due', 'draft_ready', 'draft_failed'],
   approved: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   declined: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
+  full_chosen: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   closed: ['new_order', 'brief_due', 'hold_ending', 'hold_lapsed'],
   hold_confirmed: ['hold_ending', 'hold_lapsed'],
   build_started: ['build_ready', 'build_failed', 'round_received'],
@@ -80,12 +82,13 @@ const LABEL: Record<AlertKind, string> = {
   preview_refund: 'Refund the $20 in Stripe',
   brief_auto_soon: 'Brief goes out soon',
   brief_auto_sent: 'Brief sent by itself',
+  full_chosen: 'Full version chosen',
   test: 'Test alert',
 };
 
 /** Kind, order number and plan only: never a name, email, phone or answer. */
 export function alertTitle(kind: AlertKind, o: { number: number; plan: string | null } | null, extra?: string): string {
-  const head = !o ? LABEL[kind] : kind === 'client_happy' ? `${LABEL[kind]}: #${o.number}` : kind === 'new_order' ? `${LABEL[kind]} #${o.number}` : `${LABEL[kind]} · #${o.number}`;
+  const head = !o ? LABEL[kind] : kind === 'client_happy' || kind === 'full_chosen' ? `${LABEL[kind]}: #${o.number}` : kind === 'new_order' ? `${LABEL[kind]} #${o.number}` : `${LABEL[kind]} · #${o.number}`;
   return [head, ...(o?.plan ? [o.plan] : []), ...(extra ? [extra] : [])].join(' · ');
 }
 
