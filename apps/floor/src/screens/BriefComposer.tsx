@@ -138,9 +138,9 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const ids = { tabs: useId(), text: useId(), count: useId(), file: useId(), plan: useId(), ask: useId() };
   /** The draft the quote follows: the one the box's text came from, else the newest ready one. */
   const src = drafts.find((d) => d.id === box.from) ?? offered;
-  const [qFields, setQFields] = useState<QuoteFields>(() => fieldsFrom(src));
+  const [qFields, setQFields] = useState<QuoteFields>(() => fieldsFrom(src, view.path2));
   const [qInclude, setQInclude] = useState(true);
-  useEffect(() => { setQFields(fieldsFrom(src)); }, [src?.id]); // a new draft brings its own hours and items
+  useEffect(() => { setQFields(fieldsFrom(src, view.path2)); }, [src?.id]); // a new draft brings its own hours and items
   const qMode = foldMode(view.path2Settings, view.path2);
   const qKind = kindOf(src);
   const quote = qMode === 'quote' && qInclude && view.path2Settings ? readFields(qFields, qKind, view.path2Settings) : null;

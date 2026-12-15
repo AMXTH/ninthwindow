@@ -107,6 +107,17 @@ describe('BriefComposer: the full version quote', () => {
   });
 });
 
+describe('BriefComposer: a brief update keeps the quote already offered', () => {
+  it('prefills from the offered job (same kind), so the update sends what the client read', async () => {
+    render(view({
+      order: { ...view().order, stage: 'brief', briefVersion: 1 },
+      path2: { state: 'offered', kind: 'full', items: ['Sharing'], hours: 9, claudeCents: 2000, hostingCents: 500, totalCents: 0, halfCents: 0,
+        lines: [], eta: null, firstPaidAt: null, secondPaidAt: null },
+    }));
+    expect([field('Hours').value, field('Claude use').value, field('Hosting').value, field('Items').value]).toEqual(['9', '20', '5', 'Sharing']);
+  });
+});
+
 describe('laterItems', () => {
   it('the bullets under "Later, if you want it" up to the next heading, one line each', () => {
     expect(laterItems(TRIMMED)).toEqual(['Shared with your family', 'Reminders by text every morning']);

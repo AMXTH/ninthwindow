@@ -48,8 +48,17 @@ export type QuoteBody = { hours: number; claudeCents: number; hostingCents: numb
 export const kindOf = (d: BriefDraft | null | undefined): 'full' | 'recommended' =>
   d && (d.fit === 'fits' || (d.suggestions?.length ?? 0) > 0) ? 'recommended' : 'full';
 
-/** The fields prefilled from a draft: its hours estimate (else 6), $15 Claude use, no hosting, and its items by kind. */
-export function fieldsFrom(d: BriefDraft | null | undefined): QuoteFields {
+/**
+ * The fields prefilled from a draft: its hours estimate (else 6), $15 Claude use, no hosting, and its items by kind. A
+ * quote already offered with an earlier brief (same kind) is kept instead, so a brief update sends what the client read.
+ */
+export function fieldsFrom(d: BriefDraft | null | undefined, offered?: OwnerPath2 | null): QuoteFields {
+  if (offered && offered.state === 'offered' && offered.kind === kindOf(d)) {
+    return {
+      hours: String(offered.hours), claude: String(offered.claudeCents / 100), hosting: String(offered.hostingCents / 100),
+      items: offered.items.join('\n'),
+    };
+  }
   const items = kindOf(d) === 'recommended' ? (d?.suggestions ?? []) : laterItems(d?.brief ?? '');
   return { hours: String(d?.estimateHours ?? DEFAULT_HOURS), claude: String(DEFAULT_CLAUDE_DOLLARS), hosting: '0', items: items.join('\n') };
 }
