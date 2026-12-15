@@ -264,3 +264,5 @@ textarea.fl-redraft__note { min-height: 72px; resize: vertical; }
 .fl-quote__lines li { padding: 2px 0; }
 .fl-quote__total { font-weight: 600; }
 .fl-path2__items { margin: 0 0 8px; padding-left: 20px; line-height: 1.5; }
+.fl-path2__form { display: grid; gap: 8px; margin: 8px 0; }
+.fl-path2__halfway { margin: 8px 0; overflow-wrap: anywhere; }

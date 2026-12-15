@@ -11,10 +11,11 @@ const { Path2Panel, path2Shown, path2Summary } = await import('./Path2Panel.tsx'
 const { orderView } = await import('./fixtures.ts');
 
 const LINES = ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25',
-  'Your $24 start, credited: −$24.00', "Total: $269.00 (half to start, half when you're happy)"];
+  'Your $24 start, credited: −$24.00', "Total: $269.00 (half to start, half at the halfway check)"];
 const job = (state: OwnerPath2['state'], over: Partial<OwnerPath2> = {}): OwnerPath2 => ({
   state, kind: 'full', items: ['Sign-in, synced across devices'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900,
-  halfCents: 13500, lines: LINES, eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null, ...over,
+  halfCents: 13500, lines: LINES, eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
+  halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, ...over,
 });
 const SETTINGS = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 1 };
 
@@ -58,9 +59,11 @@ describe('Path2Panel', () => {
       ['offered', ['Withdraw the offer']],
       ['queued', ['Start the build', 'Cancel the full build']],
       ['awaiting_first', ['Cancel the full build']],
-      ['in_progress', ['Ready: ask for the second half']],
+      ['in_progress', ['Send the halfway check']],
       ['awaiting_second', []],
+      ['finishing', ['Deliver the finished app']],
       ['complete', []],
+      ['stopped', []],
       ['cancelled', []],
     ];
     for (const [state, want] of cases) {
@@ -85,14 +88,72 @@ describe('Path2Panel', () => {
       'Every slot is taken (2 of 2 jobs in progress). Finish or cancel one first, or allow more jobs at once in Settings.');
   });
 
-  it('Ready: owner-order path2_ready', async () => {
-    fetchMock.mockResolvedValue({ state: 'awaiting_second', emailed: false });
+  it('in progress: the halfway check form (preview link, built, left) sends owner-order path2_halfway', async () => {
+    fetchMock.mockResolvedValue({ state: 'awaiting_second', emailed: true });
     render(job('in_progress', { firstPaidAt: '2026-12-10T15:00:00Z' }));
     expect(host.textContent).toContain('First half paid');
-    await press('Ready: ask for the second half');
-    expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({ orderId: 'o1', action: 'path2_ready' }) });
-    expect(host.querySelector('[role=status]')?.textContent).toBe("Asked for the second half. The email didn't go: tell the client yourself.");
+    expect(keys()).not.toContain('Ready: ask for the second half');
+    const field = (label: string) => {
+      const l = [...host.querySelectorAll('label')].find((x) => x.textContent?.startsWith(label))!;
+      expect(l, label).toBeTruthy();
+      return host.querySelector(`#${CSS.escape(l.htmlFor)}`) as HTMLInputElement | HTMLTextAreaElement;
+    };
+    const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => act(() => {
+      const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!;
+      set.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    type(field('Preview link'), 'https://preview.example.com/b1');
+    type(field('Built so far'), 'Home screen\nLog a plant');
+    type(field('Still to build'), 'Reminders');
+    await press('Send the halfway check');
+    expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({
+      orderId: 'o1', action: 'path2_halfway', previewUrl: 'https://preview.example.com/b1', done: 'Home screen\nLog a plant', left: 'Reminders',
+    }) });
+    expect(changed).toHaveBeenCalled();
+    expect(host.querySelector('[role=status]')?.textContent).toBe('Halfway check sent. The client was emailed the preview and the link to pay the second half.');
   });
+
+  it('the halfway check: a bad field (400) says which, in plain words', async () => {
+    fetchMock.mockRejectedValue(new OwnerError(400, 'preview_url'));
+    render(job('in_progress'));
+    await press('Send the halfway check');
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('The preview link must start with https:// (500 characters at most).');
+    fetchMock.mockRejectedValue(new OwnerError(400, 'done'));
+    await press('Send the halfway check');
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('Built so far: 1 to 10 lines, each 160 characters at most.');
+  });
+
+  it('awaiting the second half: the halfway check sent is shown (the preview link and the two lists)', () => {
+    render(job('awaiting_second', { halfway: { previewUrl: 'https://preview.example.com/b1', done: ['Home'], left: ['Reminders'], at: '2026-12-11T15:00:00Z' } }));
+    expect(host.querySelector('a[href="https://preview.example.com/b1"]')).not.toBeNull();
+    const text = host.textContent ?? '';
+    expect(text).toContain('Halfway check sent: waiting on the second half');
+    expect(text).toContain('Home');
+    expect(text).toContain('Reminders');
+  });
+
+  it('finishing: Deliver the finished app sends owner-order path2_deliver with the app link', async () => {
+    fetchMock.mockResolvedValue({ state: 'complete', emailed: true });
+    render(job('finishing', { secondPaidAt: '2026-12-12T15:00:00Z' }));
+    expect(host.textContent).toContain('Second half paid: finish the build');
+    const l = [...host.querySelectorAll('label')].find((x) => x.textContent?.startsWith('App link'))!;
+    const input = host.querySelector(`#${CSS.escape(l.htmlFor)}`) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'https://app.example.com/b1');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await press('Deliver the finished app');
+    expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({ orderId: 'o1', action: 'path2_deliver', appUrl: 'https://app.example.com/b1' }) });
+    expect(host.querySelector('[role=status]')?.textContent).toBe('Delivered. The client was emailed the link to their finished app.');
+  });
+
+  it('stopped: says to hand over the halfway build, no keys', () => {
+    render(job('stopped', { halfway: { previewUrl: 'https://preview.example.com/b1', done: ['Home'], left: ['Reminders'], at: null } }));
+    expect(host.textContent).toContain('Stopped at halfway — hand over the halfway build');
+    expect(keys()).toEqual([]);
+  });
+
 
   it('Cancel asks first, then sends path2_cancel; Keep it closes the question', async () => {
     fetchMock.mockResolvedValue({ state: 'cancelled' });
@@ -126,7 +187,9 @@ describe('Path2Panel', () => {
 
   it('path2Summary: the state in a few words', () => {
     expect(path2Summary(job('queued'))).toBe('Queued');
-    expect(path2Summary(job('awaiting_second'))).toBe('Waiting on the second half');
+    expect(path2Summary(job('awaiting_second'))).toBe('Halfway check sent');
+    expect(path2Summary(job('finishing'))).toBe('Second half paid: finish it');
+    expect(path2Summary(job('stopped'))).toBe('Stopped at halfway');
     expect(path2Summary(null)).toBe('');
   });
 });

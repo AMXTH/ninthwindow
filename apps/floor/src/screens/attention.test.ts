@@ -117,17 +117,23 @@ describe('nextOpen: the open sections kept on the phone until the stage changes'
 });
 
 describe('attention: the full build (Plan 4a)', () => {
-  const job = (state: 'queued' | 'in_progress') => ({
+  type S = 'queued' | 'in_progress' | 'finishing' | 'stopped';
+  const job = (state: S) => ({
     state, kind: 'full' as const, items: [], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500, lines: [],
-    eta: null, firstPaidAt: null, secondPaidAt: null,
+    eta: null, firstPaidAt: null, secondPaidAt: null, halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null,
   });
-  const full = (state: 'queued' | 'in_progress', busy: number) =>
+  const full = (state: S, busy: number) =>
     orderView({ stage: 'full_build', paymentState: 'released' }, { path2: job(state), path2Settings: { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy } });
 
   it('a queued job lights Full build while a slot is free; not when every slot is taken, nor once in progress', () => {
     expect(attention(full('queued', 1), NOW)).toEqual(set('path2'));
     expect(attention(full('queued', 2), NOW)).toEqual(set());
     expect(attention(full('in_progress', 1), NOW)).toEqual(set());
+  });
+
+  it('a finishing job (the second half paid) lights Full build: the owner delivers the finished app', () => {
+    expect(attention(full('finishing', 2), NOW)).toEqual(set('path2'));
+    expect(attention(full('stopped', 1), NOW)).toEqual(set());
   });
 
   it('stage full_build opens Full build on arrival', () => {
