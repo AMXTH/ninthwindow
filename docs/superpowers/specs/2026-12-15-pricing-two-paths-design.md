@@ -30,8 +30,12 @@ The handover is today's (installable app, handover zip with `Start here.html` an
 - **The client's AI does the summarizing**, not ours (owner decision): no cost to us per note, no server of ours after handover, the client's words never pass through us, and it works with any AI.
 - **A Claude Code mod as a bonus** in the zip, for clients who use Claude Code: it loads the notes when opened, as the Ideas mod does for Idea Deck. ChatGPT has no equivalent for ordinary users, so the prompt is the default path and the mod is extra.
 - `HANDOVER.md` gains a short "Keep building with your own AI" section that matches the prompt.
+- **How the mod gets the notes** (Claude's call): Send to my AI can also save the notes as a `NOTES.md` file; the client drops it into the app's folder, and the mod reads `NOTES.md` from there. No sync, no server.
+- **The harness is free and standard.** This replaces the earlier idea of a paid (~$9) add-on to keep the notes panel after handover.
 
 ## Path 2 quote
+
+- **When the quote comes** (Claude's call): the brief says the idea is past Path 1, names what Path 1 would include, and gives a rough range for Path 2. "Get a quote" asks the owner for the exact quote, sent within 72 hours. The card hold is released at that point, so the $24 credit is a discount on the quote, not money held.
 
 - **Price = (Claude use + any hosting or service costs + the owner's hours at a set rate) × (1 + margin).** Starting values: **$40 an hour** and **15%** margin, both owner settings.
 - The quote shows each line ("Review and setup, 6 hours"), then the $24 credit, then the total.
@@ -81,6 +85,10 @@ From the earlier tier proposal, carried over:
 - Studio: the starter app; Sonnet pinned for builds with an Opus rescue; the handover adds the notes harness, Send to my AI and the Claude Code mod.
 - Clickable preview: removed from the client site and Floor.
 - Questionnaire changes above.
+
+## Order of work
+
+Claude's call: after Plan 3a-3 is merged and Trial 3 passes, this plan comes next, ahead of Plan 3b (the usage meter). The Clickable preview is removed in this plan, not taken out of the open 3a-3 pull request. The old plans, founding tier and round limits are switched off rather than deleted where removing them would need risky migrations; the plan decides which.
 
 ## Later
 
