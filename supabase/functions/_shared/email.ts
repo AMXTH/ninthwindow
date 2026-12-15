@@ -216,7 +216,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     ],
     steps: v.plan === 'basic' ? [
       'We write your brief: a plan of your app.',
-      `You read it on your order page. Pick "Build the $39 version" (we charge the $24 we're holding) or the full version, or "No thanks, I'll keep my brief" (the hold is released).`,
+      `You read it on your order page. Pick "Build the $39 version" (we charge the ${v.amount || '$24'} we're holding), the bigger version if we quote one, or "No thanks, I'll keep my brief" (the hold is released).`,
       "We build it, you check it works, and if something's broken, tell us once and we'll fix it. Then you get your app and its code.",
     ] : [
       'We write your brief: a plan of your app.',

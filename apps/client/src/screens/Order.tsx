@@ -717,7 +717,7 @@ function OrderDetails({ view }: { view: OrderView }) {
             <li>{view.stage === 'submitted' ? `We write your brief: a plan of your app, ${dueBy(view.createdAt)}.` : 'We write your brief: a plan of your app. Done.'}</li>
             {view.plan === 'basic' ? (
               <>
-                <li>You read it here. Pick "Build the $39 version" (we charge the {hold} we're holding) or the full version, or "No thanks, I'll keep my brief" (the hold is released).</li>
+                <li>You read it here. Pick "Build the $39 version" (we charge the {hold} we're holding), the bigger version if we quote one, or "No thanks, I'll keep my brief" (the hold is released).</li>
                 <li>We build it, you check it works, and if something's broken, tell us once and we'll fix it. Then you get your app and its code.</li>
               </>
             ) : (

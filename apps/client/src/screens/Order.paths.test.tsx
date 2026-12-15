@@ -165,6 +165,8 @@ describe('What happens next, for a basic order at the brief stage', () => {
     expect(steps[1]).toContain("we charge the $24 we're holding");
     expect(steps[1]).toContain("No thanks, I'll keep my brief");
     expect(steps[1]).toContain('the hold is released');
+    expect(steps[1]).toContain('the bigger version if we quote one');
+    expect(steps[1]).not.toContain('or the full version');
     expect(steps[2]).toContain("tell us once and we'll fix it");
     expect(host.textContent).not.toContain("rounds of changes");
     expect(host.textContent).not.toContain('Approve, and we charge');

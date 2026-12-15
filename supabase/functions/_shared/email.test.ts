@@ -353,6 +353,10 @@ Deno.test('basic: order_received steps name the three choices and the one check,
   assertStringIncludes(text, "No thanks, I'll keep my brief");
   assertStringIncludes(text, "tell us once and we'll fix it");
   assert(!text.includes("rounds of changes"));
+  assertStringIncludes(text, "(we charge the $24 we're holding), the bigger version if we quote one,");
+  assert(!text.includes('or the full version'));
+  const held = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', plan: 'basic', amount: '$30' }, []).text;
+  assertStringIncludes(held, "we charge the $30 we're holding");
   const older = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'starter' }, []).text;
   assertStringIncludes(older, "plan's rounds of changes");
 });
