@@ -18,6 +18,8 @@ function setup(opts: {
 } = {}) {
   let clock = T0;
   const db = createFakeDb(() => clock);
+  // these tests were written for the 72-hour brief promise; the brief-due alert timing is not what they test
+  db.ownerSettings.briefHours = 72;
   const pushes: URLSearchParams[] = [];
   const mail: string[] = [];
   const mailText: string[] = [];

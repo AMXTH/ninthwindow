@@ -1,7 +1,10 @@
 import { quote, type PlanId, type PriceSettings } from './pricing.ts';
 import type { Db } from './db.ts';
 
-export const PLANS: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
+export const PLANS: readonly PlanId[] = ['basic', 'starter', 'two_weeks', 'thirty_days'];
+/** The plans checkout sells. The old plans stay valid (PLANS) so existing orders keep working. */
+export const SELLING_PLANS: readonly PlanId[] = ['basic'];
+export const isSellingPlan = (v: unknown): v is PlanId => typeof v === 'string' && (SELLING_PLANS as readonly string[]).includes(v);
 export const TIERS = ['founding', 'standard'] as const;
 export const isPlan = (v: unknown): v is PlanId => typeof v === 'string' && (PLANS as readonly string[]).includes(v);
 export const isTier = (v: unknown): v is (typeof TIERS)[number] => v === 'founding' || v === 'standard';

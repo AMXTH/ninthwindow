@@ -67,7 +67,7 @@ Deno.test('prices: founding tier from the default settings, the same as checkout
   assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
   assertEquals(await res.json(), {
     tier: 'founding', feeCents: 1500, previewCents: 2000,
-    plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
+    plans: { basic: { totalCents: 3900, holdCents: 2400 }, starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
       thirty_days: { totalCents: 14900, holdCents: 13400 } }, smsEnabled: false,
   });
   await assertSameAsCheckout(s);
@@ -78,8 +78,8 @@ Deno.test('prices: standard tier once the founding limit is reached, the same as
   s.db.settings.paid_orders_count = 20;
   const body = await assertSameAsCheckout(s);
   assertEquals(body.tier, 'standard');
-  assertEquals(body.feeCents, 1900);
-  assertEquals(body.plans.two_weeks, { totalCents: 14900, holdCents: 13000 });
+  assertEquals(body.feeCents, 1500);
+  assertEquals(body.plans.two_weeks, { totalCents: 14900, holdCents: 13400 });
   // the 20th paid order is the last at founding prices
   const f = setup();
   f.db.settings.paid_orders_count = 19;

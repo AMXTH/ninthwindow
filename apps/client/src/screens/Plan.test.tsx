@@ -14,7 +14,7 @@ vi.mock('../sync.ts', () => ({
 
 const PRICES: Prices = {
   tier: 'founding', feeCents: 1500, previewCents: 2000,
-  plans: { starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
+  plans: { basic: { totalCents: 3900, holdCents: 2400 }, starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
     thirty_days: { totalCents: 14900, holdCents: 13400 } },
 };
 const TODAY_TICKED = 'Today: $15 brief fee (credited) + $20 preview = $35';

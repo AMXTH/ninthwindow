@@ -11,7 +11,7 @@ Deno.test('owner-settings: GET and POST reject non-owners', async () => {
     const s = setupOwner({ user, env: TWILIO });
     assertEquals((await makeHandler(s.deps)(ownerReq(undefined, 'GET'))).status, status);
     assertEquals((await post(s, { briefHours: 48, smsEnabled: true })).status, status);
-    assertEquals([s.db.ownerSettings.briefHours, s.db.ownerSettings.smsEnabled], [72, false]);
+    assertEquals([s.db.ownerSettings.briefHours, s.db.ownerSettings.smsEnabled], [24, false]);
   }
 });
 
@@ -67,7 +67,7 @@ Deno.test('owner-settings: texts switch on only when every TWILIO_* secret exist
   const s = setupOwner();
   const res = await post(s, { smsEnabled: true, briefHours: 30 });
   assertEquals([res.status, await res.json()], [409, { error: 'sms_not_configured' }]);
-  assertEquals([s.db.ownerSettings.smsEnabled, s.db.ownerSettings.briefHours], [false, 72], 'nothing was written');
+  assertEquals([s.db.ownerSettings.smsEnabled, s.db.ownerSettings.briefHours], [false, 24], 'nothing was written');
   for (const missing of Object.keys(TWILIO)) {
     const rest: Record<string, string> = { ...TWILIO };
     delete rest[missing];

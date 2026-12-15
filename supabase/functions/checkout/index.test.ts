@@ -26,7 +26,7 @@ const post = (body: unknown, ip = '1.1.1.1') =>
 /** What `prices` showed for each plan with the default settings (founding) and once 20 orders are paid (standard). */
 const SEEN = {
   founding: { starter: 4900, two_weeks: 9900, thirty_days: 14900, fee: 1500 },
-  standard: { starter: 7900, two_weeks: 14900, thirty_days: 19900, fee: 1900 },
+  standard: { starter: 7900, two_weeks: 14900, thirty_days: 19900, fee: 1500 },
 };
 const seen = (tier: 'founding' | 'standard', plan: 'starter' | 'two_weeks' | 'thirty_days') =>
   ({ tier, feeCents: SEEN[tier].fee, totalCents: SEEN[tier][plan] });
@@ -79,8 +79,8 @@ Deno.test('uses the settings prices and the standard tier once 20 orders are pai
   s.db.settings.paid_orders_count = 20;
   assertEquals((await checkout(s.deps)(post({ ...base, plan: 'thirty_days', quote: seen('standard', 'thirty_days') }))).status, 200);
   const b = s.stripe[0].body;
-  assertEquals([b.get('metadata[tier]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['standard', '1900', '19900', '18000']);
-  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1900');
+  assertEquals([b.get('metadata[tier]'), b.get('metadata[fee]'), b.get('metadata[total]'), b.get('metadata[hold]')], ['standard', '1500', '19900', '18400']);
+  assertEquals(b.get('line_items[0][price_data][unit_amount]'), '1500');
   // owner-edited prices in settings win over the defaults
   const t = setup();
   await seed(t.db);

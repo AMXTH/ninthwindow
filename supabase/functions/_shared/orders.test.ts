@@ -1,5 +1,7 @@
 import { assertEquals } from 'jsr:@std/assert@1';
-import { dayLine, deadline, etToday } from './orders.ts';
+import { dayLine, deadline, etToday, isSellingPlan, readPrices } from './orders.ts';
+import { DEFAULT_PRICES, quote } from './pricing.ts';
+import { PLAN_RULES } from './db.ts';
 
 Deno.test('deadline: a client deadline in Eastern time with the hour, labelled ET, never a day late', () => {
   assertEquals(deadline('2026-12-10T10:00:00.000Z'), 'Thu 10 Dec, 5:00 am ET');
@@ -32,4 +34,23 @@ Deno.test("etToday: the owner's date, which runs behind UTC's until 05:00 UTC (0
   assertEquals(etToday(new Date('2026-12-11T05:00:00Z')), '2026-12-11');
   assertEquals(etToday(new Date('2027-07-01T03:59:00Z')), '2027-06-30');
   assertEquals(etToday(new Date('2027-07-01T04:00:00Z')), '2027-07-01');
+});
+
+Deno.test('basic plan: the $39 start, $15 fee + $24 hold, in both tiers', () => {
+  assertEquals(quote('basic', 0, DEFAULT_PRICES), { tier: 'founding', fee: 1500, total: 3900, hold: 2400, preview: 2000 });
+  assertEquals(quote('basic', 50, DEFAULT_PRICES), { tier: 'standard', fee: 1500, total: 3900, hold: 2400, preview: 2000 });
+  assertEquals(PLAN_RULES.basic, { hours: 7 * 24, roundsMax: 1, roundsPerDay: null });
+});
+
+Deno.test('readPrices requires basic', () => {
+  assertEquals(readPrices(DEFAULT_PRICES, 20)?.founding.plans.basic, 3900);
+  const bad = structuredClone(DEFAULT_PRICES) as unknown as { standard: { plans: Record<string, number> } };
+  delete bad.standard.plans.basic;
+  assertEquals(readPrices(bad, 20), null);
+});
+
+Deno.test('isSellingPlan: only basic is sold', () => {
+  assertEquals(isSellingPlan('basic'), true);
+  assertEquals(isSellingPlan('starter'), false);
+  assertEquals(isSellingPlan(null), false);
 });

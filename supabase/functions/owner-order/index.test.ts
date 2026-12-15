@@ -41,6 +41,7 @@ Deno.test('owner-order: reveal returns the contact and writes contact_revealed, 
 
 Deno.test('owner-order: the order, summary, refs, briefs with PDF links, and a timeline in plain words (unknown kinds hidden)', async () => {
   const s = setupOwner();
+  s.db.ownerSettings.briefHours = 72; // the dates below were written for a 72-hour promise
   const o = await seedOrder(s.db, {
     brief_version: 2, brief_changes: 1, brief_path: 'x/v2.pdf', answers: { ref_links: [{ url: 'https://example.com/a', note: 'like this' }, { url: 'ftp://bad' }] },
   });
@@ -92,6 +93,7 @@ Deno.test('owner-order: photo URLs are signed (5 minutes) for paths under orders
 
 Deno.test('owner-order: the list is newest first, filterable by stage, with the next deadline, at most 200', async () => {
   const s = setupOwner();
+  s.db.ownerSettings.briefHours = 72; // the dates below were written for a 72-hour promise
   await seedOrder(s.db, { number: 1, stage: 'submitted', created_at: '2026-12-01T10:00:00Z' });
   await seedOrder(s.db, { number: 2, stage: 'brief', created_at: '2026-12-03T10:00:00Z' });
   await seedOrder(s.db, { number: 3, stage: 'approved', payment_state: 'captured', created_at: '2026-12-02T10:00:00Z' });
