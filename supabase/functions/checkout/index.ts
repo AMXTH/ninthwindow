@@ -3,7 +3,7 @@ import { clientIp, endpoint, json, readJson } from '../_shared/http.ts';
 import { rateLimit, verifyTurnstile } from '../_shared/guard.ts';
 import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { createStripe } from '../_shared/stripe.ts';
-import { isPlan, quoteNow, SITE } from '../_shared/orders.ts';
+import { isSellingPlan, quoteNow, SITE } from '../_shared/orders.ts';
 import { normaliseUsPhone, SMS_CONSENT_VERSION } from '../_shared/phone.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -14,15 +14,14 @@ const MAX_NAME = 60;
 const MIN_SESSION_SEC = 31 * 60;
 const MAX_SESSION_SEC = 24 * 3600 - 60;
 export const FEE_LINE = 'NinthWindow brief fee — credited to your plan';
-export const PREVIEW_LINE = 'Clickable preview: a tappable sketch of your main screens';
 
 /** The prices the client was shown (from `prices`) for its plan: checkout charges only if they are still today's. */
-type Seen = { tier: string; feeCents: number; totalCents: number; previewCents: number | null };
+type Seen = { tier: string; feeCents: number; totalCents: number };
 const cents = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 function readSeen(v: unknown): Seen | null {
   const q = v as Partial<Seen> | null;
   if (!q || typeof q !== 'object' || typeof q.tier !== 'string' || !cents(q.feeCents) || !cents(q.totalCents)) return null;
-  return { tier: q.tier, feeCents: q.feeCents, totalCents: q.totalCents, previewCents: cents(q.previewCents) ? q.previewCents : null };
+  return { tier: q.tier, feeCents: q.feeCents, totalCents: q.totalCents };
 }
 
 const hasCards = (summary: unknown) => {
@@ -37,7 +36,9 @@ export function makeHandler(deps: Deps) {
 
     const b = await readJson(req);
     if (!b || typeof b.resumeToken !== 'string' || !b.resumeToken) return json({ error: 'bad_request' }, 400, origin);
-    if (!isPlan(b.plan)) return json({ error: 'bad_plan' }, 400, origin);
+    if (!isSellingPlan(b.plan)) return json({ error: 'bad_plan' }, 400, origin);
+    // The Clickable preview is no longer sold.
+    if (b.preview === true) return json({ error: 'no_preview' }, 400, origin);
     const email = typeof b.email === 'string' ? b.email.trim() : '';
     if (!email || email.length > 254 || !EMAIL_RE.test(email)) return json({ error: 'bad_email' }, 400, origin);
     // deno-lint-ignore no-control-regex
@@ -62,9 +63,7 @@ export function makeHandler(deps: Deps) {
     const q = (await quoteNow(deps.db))(b.plan);
     // The founding limit was reached or the owner changed prices since the client looked: never charge or hold an
     // amount the client was not shown (Stripe Checkout shows only the fee, not the hold).
-    // The Clickable preview is bought only when the box is ticked; then the price shown for it must be today's too.
-    const preview = b.preview === true ? q.preview : 0;
-    if (seen.tier !== q.tier || seen.feeCents !== q.fee || seen.totalCents !== q.total || (preview > 0 && seen.previewCents !== preview)) {
+    if (seen.tier !== q.tier || seen.feeCents !== q.fee || seen.totalCents !== q.total) {
       return json({ error: 'price_changed' }, 409, origin);
     }
 
@@ -89,11 +88,10 @@ export function makeHandler(deps: Deps) {
       client_reference_id: d.id,
       line_items: [
         { quantity: 1, price_data: { currency: 'usd', unit_amount: q.fee, product_data: { name: FEE_LINE } } },
-        ...(preview > 0 ? [{ quantity: 1, price_data: { currency: 'usd', unit_amount: preview, product_data: { name: PREVIEW_LINE } } }] : []),
       ],
       payment_intent_data: { setup_future_usage: 'off_session', metadata: { draftId: d.id, kind: 'fee' } },
-      // The webhook trusts these (signed by Stripe) and re-checks amount_total against fee + preview.
-      metadata: { draftId: d.id, plan: b.plan, tier: q.tier, fee: q.fee, total: q.total, hold: q.hold, preview, firstName },
+      // The webhook trusts these (signed by Stripe) and re-checks amount_total against the fee (no preview metadata: 0).
+      metadata: { draftId: d.id, plan: b.plan, tier: q.tier, fee: q.fee, total: q.total, hold: q.hold, firstName },
       expires_at: sessionEndSec,
       // Stripe puts the session id in place of the placeholder; the Paid screen asks order-link for the order page with it.
       success_url: `${SITE}/#paid-{CHECKOUT_SESSION_ID}`,

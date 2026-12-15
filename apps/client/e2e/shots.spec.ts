@@ -83,11 +83,11 @@ test('Summary with one card flagged and a note', async ({ page }) => {
   await page.screenshot({ path: out12('summary'), fullPage: true });
 });
 
-test('Plan with the dial on 2 weeks', async ({ page }) => {
+test('Plan: the $39 start', async ({ page }) => {
   await mockBackend(page);
   await seedFlow(page, { resumeToken: TOKEN, answers: ANSWERS, summary: { cards: CARDS, fallback: false }, plan: 'two_weeks' });
   await page.goto('/#plan');
-  await expect(page.getByTestId('plan-total')).toHaveText('$99');
+  await expect(page.getByTestId('plan-total')).toHaveText('$39');
   await page.getByLabel('First name').fill('Maria');
   await page.getByLabel('Email').fill('maria@example.com');
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

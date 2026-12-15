@@ -5,7 +5,7 @@ import { makeHandler as prices } from './index.ts';
 import { makeHandler as checkout } from '../checkout/index.ts';
 
 const T0 = new Date('2026-12-06T10:00:00Z');
-const PLANS = ['starter', 'two_weeks', 'thirty_days'] as const;
+const PLANS = ['basic'] as const;
 
 function setup() {
   const db = createFakeDb(() => T0);
@@ -66,9 +66,7 @@ Deno.test('prices: founding tier from the default settings, the same as checkout
   assertEquals(res.headers.get('cache-control'), 'no-store');
   assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
   assertEquals(await res.json(), {
-    tier: 'founding', feeCents: 1500, previewCents: 2000,
-    plans: { basic: { totalCents: 3900, holdCents: 2400 }, starter: { totalCents: 4900, holdCents: 3400 }, two_weeks: { totalCents: 9900, holdCents: 8400 },
-      thirty_days: { totalCents: 14900, holdCents: 13400 } }, smsEnabled: false,
+    tier: 'founding', feeCents: 1500, plans: { basic: { totalCents: 3900, holdCents: 2400 } }, smsEnabled: false,
   });
   await assertSameAsCheckout(s);
 });
@@ -79,7 +77,7 @@ Deno.test('prices: standard tier once the founding limit is reached, the same as
   const body = await assertSameAsCheckout(s);
   assertEquals(body.tier, 'standard');
   assertEquals(body.feeCents, 1500);
-  assertEquals(body.plans.two_weeks, { totalCents: 14900, holdCents: 13400 });
+  assertEquals(body.plans, { basic: { totalCents: 3900, holdCents: 2400 } });
   // the 20th paid order is the last at founding prices
   const f = setup();
   f.db.settings.paid_orders_count = 19;
@@ -90,12 +88,12 @@ Deno.test('prices: owner-edited settings and founding limit win, the same as che
   const s = setup();
   const p = s.db.settings.prices as { founding: { fee: number; plans: Record<string, number> } };
   p.founding.fee = 1000;
-  p.founding.plans.starter = 5500;
+  p.founding.plans.basic = 5500;
   s.db.settings.founding_limit = 50;
   s.db.settings.paid_orders_count = 30;
   const body = await assertSameAsCheckout(s);
   assertEquals(body.feeCents, 1000);
-  assertEquals(body.plans.starter, { totalCents: 5500, holdCents: 4500 });
+  assertEquals(body.plans.basic, { totalCents: 5500, holdCents: 4500 });
 });
 
 Deno.test('prices: GET works too; bad settings are a 500 with no guessed prices', async () => {
@@ -131,7 +129,9 @@ Deno.test('prices: smsEnabled follows the owner setting', async () => {
   assertEquals((await (await prices(s.deps)(req('POST', '2.2.2.2'))).json()).smsEnabled, true);
 });
 
-Deno.test('prices: previewCents is the Clickable preview price', async () => {
+Deno.test('prices: only the selling plan is listed, and no preview price', async () => {
   const s = setup();
-  assertEquals((await (await prices(s.deps)(req())).json()).previewCents, 2000);
+  const body = await (await prices(s.deps)(req())).json();
+  assertEquals(Object.keys(body.plans), ['basic']);
+  assert(!('previewCents' in body));
 });

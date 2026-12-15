@@ -7,7 +7,7 @@ import { isOffline, syncDraft } from '../sync.ts';
 import { Card } from '../ui/Card.tsx';
 import { Key } from '../ui/Key.tsx';
 import { Pill } from '../ui/Pill.tsx';
-import { PlanDial, PLAN_LINE, PLAN_NAME, ROUND_LINE } from '../ui/PlanDial.tsx';
+import { PLAN_NAME } from '../ui/PlanDial.tsx';
 import { Chevron } from './parts.tsx';
 
 /** Same rule as draft-save and checkout (EMAIL_RE). */
@@ -15,7 +15,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** checkout keeps the first 60 characters of a name. */
 const MAX_NAME = 60;
 /** The brief promise (settings.briefHours). */
-const BRIEF_HOURS = 72;
+const BRIEF_HOURS = 24;
+/** The one plan on sale: the $39 version ($15 brief fee + $24 card hold). */
+const PLAN: PlanId = 'basic';
 
 /** Focus a field after the pointer press that triggered the check: the pressed button takes focus after pointerdown. */
 const focusLater = (ref: { current: HTMLInputElement | null }) => { setTimeout(() => ref.current?.focus(), 0); };
@@ -46,9 +48,8 @@ function checkoutProblem(e: ApiError, hasPhotos: boolean): Problem {
  * first name and email, and go to Stripe Checkout for the brief fee. The rest of the plan is held, not charged.
  */
 export function Plan() {
-  const stored = useFlow((s) => s.plan);
   const paidSession = useFlow((s) => s.paidSession);
-  const plan: PlanId = stored ?? 'two_weeks';
+  const plan = PLAN;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [name, setName] = useState(() => useFlow.getState().firstName);
   const [email, setEmail] = useState(() => useFlow.getState().email);
@@ -63,7 +64,7 @@ export function Plan() {
   const emailRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
   const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId(), texts: useId(), phone: useId(),
-    phoneErr: useId(), consent: useId(), preview: useId(), previewSub: useId() };
+    phoneErr: useId(), consent: useId() };
 
   const fetchPrices = useCallback(() => {
     let live = true;
@@ -73,16 +74,9 @@ export function Plan() {
   }, []);
   useEffect(fetchPrices, [fetchPrices]);
 
-  const setPlan = (p: PlanId) => useFlow.getState().setPlan(p);
   const prices = load.state === 'ok' ? load.prices : null;
   const q = prices?.plans[plan];
   const smsOn = prices?.smsEnabled === true;
-  const previewCents = prices?.previewCents ?? 0;
-  const offerPreview = previewCents > 0;
-  const storedPreview = useFlow((s) => s.preview);
-  const preview = offerPreview && storedPreview;
-  /** The preview's explanation folds behind "What's that?" so the box stays one line until asked. */
-  const [previewInfo, setPreviewInfo] = useState(false);
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -113,11 +107,9 @@ export function Plan() {
       const token = useFlow.getState().resumeToken;
       if (!token) return setProblem(checkoutProblem(saved.ok ? new ApiError(0, 'network') : saved.error, false));
       const shown = prices.plans[plan];
-      const wantsPreview = (prices.previewCents ?? 0) > 0 && useFlow.getState().preview;
+      if (!shown) return setProblem(checkoutProblem(new ApiError(0, 'network'), false));
       const { url } = await api.checkout({ resumeToken: token, plan, email: addr, firstName: first,
-        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents,
-          ...(wantsPreview ? { previewCents: prices.previewCents } : {}) },
-        preview: wantsPreview,
+        quote: { tier: prices.tier, feeCents: prices.feeCents, totalCents: shown.totalCents },
         ...(e164 ? { phone: e164, smsConsent: true } : {}) });
       location.assign(url);
     } catch (x) {
@@ -152,11 +144,10 @@ export function Plan() {
       </div>
       <div className="nw-question__head">
         <h1 tabIndex={-1}>Pick your plan</h1>
-        <p className="nw-sm">Turn the dial. You pay the brief fee today; the rest is held until you approve your brief.</p>
+        <p className="nw-sm">You pay the brief fee today; the rest is held until you approve your brief.</p>
       </div>
 
       <div className="nw-plan__device">
-        <PlanDial value={plan} onChange={setPlan} />
         <div className="nw-readout" id={ids.readout} aria-live="polite">
           {prices && q ? (
             <>
@@ -175,42 +166,13 @@ export function Plan() {
             </div>
           )}
         </div>
-        <p className="nw-body nw-plan__line" aria-live="polite">{PLAN_LINE[plan]}</p>
-        {offerPreview && (
-          <div className="nw-preview">
-            <input id={ids.preview} type="checkbox" checked={preview} aria-describedby={ids.previewSub}
-              onChange={(e) => useFlow.getState().setPreview(e.target.checked)} />
-            <span className="nw-preview__text">
-              <label className="nw-preview__label" htmlFor={ids.preview}>Clickable preview +{dollars(previewCents)}</label>
-              <button type="button" className="nw-preview__more" aria-expanded={previewInfo} aria-controls={ids.previewSub}
-                onClick={() => setPreviewInfo((o) => !o)}>
-                What's that?
-              </button>
-              <span id={ids.previewSub} className="nw-preview__sub" hidden={!previewInfo}>
-                A simple tap-through sketch of your main screens, so you can feel how your app flows before you approve your
-                brief. Sample content, not the finished look. <b>Not part of the plan price</b>; <i>refunded if we don't send
-                it.</i>
-              </span>
-            </span>
-          </div>
-        )}
         {prices && q && (
           <p className="nw-sm nw-plan__breakdown">
             {/* each clause stays on one line */}
-            {preview ? (
-              <>
-                <span className="nw-plan__today">Today: {dollars(prices.feeCents)} brief fee (credited) + {dollars(previewCents)} preview = <b>{dollars(prices.feeCents + previewCents)}</b></span>
-                <span>Held, not charged: {dollars(q.holdCents)}</span>{' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
-              </>
-            ) : (
-              <>
-                <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
-                {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
-              </>
-            )}
+            <span>Today: {dollars(prices.feeCents)} brief fee (credited)</span> · <span>Held, not charged: {dollars(q.holdCents)}</span>
+            {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
           </p>
         )}
-        <p className="nw-sm nw-plan__round">{ROUND_LINE}</p>
       </div>
 
       <Card className="nw-plan__form">
