@@ -395,7 +395,7 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *   { orderId, action: 'path2_deliver', appUrl }   The finished app (0038; see deliver): 400 app_url.
  * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
  * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt, halfway { previewUrl, done, left, at } or null, appUrl,
- * deliveredAt, stoppedAt; null when none) and path2Settings (rateCents, marginPct,
+ * deliveredAt, stoppedAt, stoppedFrom (where the client stopped: in_progress, awaiting_second or finishing); null when none) and path2Settings (rateCents, marginPct,
  * baseCents, baseHours, recBaseCents, recBaseHours, paused, slots, busy: what the brief's quote is priced with, and the
  * slots in use).
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
@@ -573,6 +573,7 @@ export function makeHandler(deps: Deps) {
         totalCents: job.quote.totalCents, halfCents: job.quote.halfCents, lines: quoteLines(job.quote), eta: job.eta,
         firstPaidAt: job.firstPaidAt, secondPaidAt: job.secondPaidAt,
         halfway: job.halfway, appUrl: job.appUrl, deliveredAt: job.deliveredAt, stoppedAt: job.stoppedAt,
+        stoppedFrom: job.stoppedFrom,
       },
       path2Settings: {
         rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct,

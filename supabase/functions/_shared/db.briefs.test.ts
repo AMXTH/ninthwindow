@@ -85,7 +85,7 @@ Deno.test('createDb: offer_path2 and cancel_path2_offer rpc; path2_jobs reads', 
   assertEquals(await db.cancelPath2Offer('o1'), true);
   assertEquals(await db.path2Job('o1'), {
     id: 9, orderId: 'o1', state: 'queued', quote: quote(26900), eta: '2026-12-18', firstSession: null, secondSession: 'cs_2',
-    firstPaidAt: null, secondPaidAt: null, halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null,
+    firstPaidAt: null, secondPaidAt: null, halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, stoppedFrom: null,
   });
   assertEquals(await db.path2HoursAhead(), 8.5);
   const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
@@ -195,7 +195,8 @@ Deno.test('createDb: path2_start, path2_halfway, path2_stop, path2_deliver, path
     if (u.pathname === '/rest/v1/path2_jobs') {
       return Response.json([{ id: 9, order_id: 'o1', state: 'awaiting_second', quote: quote(26900), eta: null, first_session: 'cs_1', second_session: null,
         first_paid_at: '2026-12-10T10:00:00+00:00', second_paid_at: null, halfway_preview: 'https://p.example.com', halfway_done: ['Home'],
-        halfway_left: ['Settings'], halfway_at: '2026-12-11T10:00:00+00:00', app_url: null, delivered_at: null, stopped_at: null }]);
+        halfway_left: ['Settings'], halfway_at: '2026-12-11T10:00:00+00:00', app_url: null, delivered_at: null, stopped_at: null,
+        stopped_from: null }]);
     }
     return Response.json(null);
   }) as unknown as typeof fetch;
@@ -210,7 +211,7 @@ Deno.test('createDb: path2_start, path2_halfway, path2_stop, path2_deliver, path
   const job = (await db.path2Job('o1'))!;
   assertEquals(job.firstPaidAt, '2026-12-10T10:00:00+00:00');
   assertEquals(job.halfway, { previewUrl: 'https://p.example.com', done: ['Home'], left: ['Settings'], at: '2026-12-11T10:00:00+00:00' });
-  assertEquals([job.appUrl, job.deliveredAt, job.stoppedAt], [null, null, null]);
+  assertEquals([job.appUrl, job.deliveredAt, job.stoppedAt, job.stoppedFrom], [null, null, null, null]);
   const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
   assertEquals([bodies('path2_start'), bodies('path2_stop'), bodies('path2_cancel')], [[{ p_order: 'o1' }], [{ p_order: 'o1' }], [{ p_order: 'o1' }]]);
   assertEquals(bodies('path2_halfway'), [{ p_order: 'o1', p_preview: 'https://p.example.com', p_done: ['Home'], p_left: ['Settings'] }]);
@@ -219,7 +220,8 @@ Deno.test('createDb: path2_start, path2_halfway, path2_stop, path2_deliver, path
   const busy = calls.find((c) => c.method === 'HEAD')!;
   assert(busy.search.includes('state=in.(awaiting_first,in_progress,awaiting_second,finishing)'), busy.search);
   const read = calls.find((c) => c.path === '/rest/v1/path2_jobs' && c.method === 'GET')!;
-  for (const col of ['first_paid_at', 'second_paid_at', 'halfway_preview', 'halfway_done', 'halfway_left', 'halfway_at', 'app_url', 'delivered_at', 'stopped_at']) {
+  for (const col of ['first_paid_at', 'second_paid_at', 'halfway_preview', 'halfway_done', 'halfway_left', 'halfway_at', 'app_url', 'delivered_at', 'stopped_at',
+    'stopped_from']) {
     assert(read.search.includes(col), col);
   }
 });
@@ -271,22 +273,31 @@ Deno.test('fake path2Halfway mirrors path2_halfway: bad_input, sent (the check s
   assertEquals(await db.path2Halfway('nope', CHECK), 'no_job');
 });
 
-Deno.test('fake path2Stop mirrors path2_stop: awaiting_second -> stopped, stage complete; a second half paid after it is wrong_state', async () => {
+Deno.test('fake path2Stop mirrors path2_stop: any point after the start -> stopped (stopped_from kept), stage complete; a payment after it is wrong_state', async () => {
   const db = createFakeDb(() => T0);
-  const o = await seedOrder(db, { stage: 'full_build' });
-  await db.offerPath2(o.id, 1, quote(26900), '2026-12-20');
-  db.path2Jobs.at(-1)!.state = 'in_progress';
-  assertEquals(await db.path2Stop(o.id), 'wrong_state');
-  db.path2Jobs.at(-1)!.state = 'awaiting_second';
-  assertEquals(await db.path2Stop(o.id), 'stopped');
-  const j = (await db.path2Job(o.id))!;
-  assertEquals([j.state, j.stoppedAt, o.stage], ['stopped', T0.toISOString(), 'complete']);
-  assertEquals(db.orderEvents.filter((e) => e.kind === 'path2_stopped').map((e) => e.detail.by), ['client']);
-  assertEquals(await db.path2Stop(o.id), 'already');
-  assertEquals(db.orderEvents.filter((e) => e.kind === 'path2_stopped').length, 1);
   const due = quote(26900).totalCents - quote(26900).halfCents;
-  assertEquals(await db.path2Paid(o.id, 'second', due, 'cs_late'), 'wrong_state');
-  assertEquals([(await db.path2Job(o.id))!.state, (await db.path2Job(o.id))!.secondPaidAt, o.stage], ['stopped', null, 'complete']);
+  let n = 1000;
+  for (const from of ['in_progress', 'awaiting_second', 'finishing']) {
+    const o = await seedOrder(db, { number: n++, stage: 'full_build' });
+    await db.offerPath2(o.id, 1, quote(26900), '2026-12-20');
+    db.path2Jobs.at(-1)!.state = from;
+    assertEquals(await db.path2Stop(o.id), 'stopped', from);
+    const j = (await db.path2Job(o.id))!;
+    assertEquals([j.state, j.stoppedAt, j.stoppedFrom, o.stage], ['stopped', T0.toISOString(), from, 'complete']);
+    assertEquals(db.orderEvents.filter((e) => e.order_id === o.id && e.kind === 'path2_stopped').map((e) => [e.detail.by, e.detail.from]),
+      [['client', from]]);
+    assertEquals(await db.path2Stop(o.id), 'already');
+    assertEquals(db.orderEvents.filter((e) => e.order_id === o.id && e.kind === 'path2_stopped').length, 1);
+    assertEquals(await db.path2Paid(o.id, 'second', due, 'cs_late'), 'wrong_state');
+    assertEquals([(await db.path2Job(o.id))!.state, o.stage], ['stopped', 'complete']);
+  }
+  for (const before of ['offered', 'queued', 'awaiting_first', 'complete', 'cancelled']) {
+    const o = await seedOrder(db, { number: n++, stage: 'full_build' });
+    await db.offerPath2(o.id, 1, quote(26900), '2026-12-20');
+    db.path2Jobs.at(-1)!.state = before;
+    assertEquals(await db.path2Stop(o.id), 'wrong_state', before);
+    assertEquals([(await db.path2Job(o.id))!.state, o.stage], [before, 'full_build']);
+  }
   assertEquals(await db.path2Stop('nope'), 'no_job');
 });
 
@@ -299,7 +310,6 @@ Deno.test('fake path2Paid: the second half -> finishing (stage stays full_build)
   assertEquals(await db.path2Paid(o.id, 'second', due, 'cs_2'), 'paid');
   assertEquals([(await db.path2Job(o.id))!.state, o.stage], ['finishing', 'full_build']);
   assertEquals(await db.path2Busy(), 1);
-  assertEquals(await db.path2Stop(o.id), 'wrong_state');
   // the slots: one taken by the finishing job, so with 1 slot a queued job cannot start
   db.ownerSettings.path2.slots = 1;
   const q = await seedOrder(db, { number: 1002, stage: 'full_build' });

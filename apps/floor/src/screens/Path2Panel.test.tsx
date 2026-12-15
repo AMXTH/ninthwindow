@@ -148,10 +148,17 @@ describe('Path2Panel', () => {
     expect(host.querySelector('[role=status]')?.textContent).toBe('Delivered. The client was emailed the link to their finished app.');
   });
 
-  it('stopped: says to hand over the halfway build, no keys', () => {
-    render(job('stopped', { halfway: { previewUrl: 'https://preview.example.com/b1', done: ['Home'], left: ['Reminders'], at: null } }));
-    expect(host.textContent).toContain('Stopped at halfway — hand over the halfway build');
+  it('stopped: says the client stopped the build, where, and to send them what is built so far; no keys', () => {
+    render(job('stopped', { stoppedFrom: 'awaiting_second',
+      halfway: { previewUrl: 'https://preview.example.com/b1', done: ['Home'], left: ['Reminders'], at: null } }));
+    expect(host.textContent).toContain("Client stopped the build at the halfway check — send them what's built so far");
     expect(keys()).toEqual([]);
+    for (const [from, at] of [['in_progress', 'mid-build'], ['finishing', 'while finishing']] as const) {
+      render(job('stopped', { stoppedFrom: from }));
+      expect(host.textContent, from).toContain(`Client stopped the build ${at} — send them what's built so far`);
+    }
+    render(job('stopped'));
+    expect(host.textContent).toContain("Client stopped the build — send them what's built so far");
   });
 
 
@@ -189,7 +196,7 @@ describe('Path2Panel', () => {
     expect(path2Summary(job('queued'))).toBe('Queued');
     expect(path2Summary(job('awaiting_second'))).toBe('Halfway check sent');
     expect(path2Summary(job('finishing'))).toBe('Second half paid: finish it');
-    expect(path2Summary(job('stopped'))).toBe('Stopped at halfway');
+    expect(path2Summary(job('stopped', { stoppedFrom: 'in_progress' }))).toBe('Client stopped');
     expect(path2Summary(null)).toBe('');
   });
 });

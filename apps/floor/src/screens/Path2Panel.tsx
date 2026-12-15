@@ -12,7 +12,7 @@ const STATE_WORDS: Record<OwnerPath2['state'], string> = {
   awaiting_second: 'Halfway check sent: waiting on the second half',
   finishing: 'Second half paid: finish the build',
   complete: 'Finished app delivered',
-  stopped: 'Stopped at halfway — hand over the halfway build',
+  stopped: "Client stopped the build — send them what's built so far",
   cancelled: 'Cancelled',
 };
 
@@ -32,8 +32,17 @@ const SHORT_WORDS: Partial<Record<OwnerPath2['state'], string>> = {
   awaiting_second: 'Halfway check sent',
   finishing: 'Second half paid: finish it',
   complete: 'Delivered',
-  stopped: 'Stopped at halfway',
+  stopped: 'Client stopped',
 };
+
+/** Where the client stopped the build (0038), as the server's timeline says it (_shared/timeline.ts path2StoppedAt). */
+const STOPPED_AT: Record<NonNullable<OwnerPath2['stoppedFrom']>, string> = {
+  in_progress: 'mid-build', awaiting_second: 'at the halfway check', finishing: 'while finishing',
+};
+
+/** The panel's state line: the state's words; a stopped job says where the client stopped. */
+const stateWords = (p: OwnerPath2) => (p.state === 'stopped' && p.stoppedFrom
+  ? `Client stopped the build ${STOPPED_AT[p.stoppedFrom]} — send them what's built so far` : STATE_WORDS[p.state]);
 
 /** The Full build fold's summary: the job's state, or '' when there is none. */
 export const path2Summary = (p: OwnerPath2 | null | undefined) => (p ? SHORT_WORDS[p.state] ?? STATE_WORDS[p.state] : '');
@@ -62,7 +71,7 @@ const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
  * every slot is taken), the halfway check (in progress: a preview link, what is built and what is left, one item a line;
  * then Send the halfway check), Deliver the finished app (finishing: the app link), and Cancel the full build (queued or
  * waiting on the first half; Withdraw the offer while it is only offered), which asks first. The halfway check once sent
- * stays in view; a job stopped at halfway says to hand over the halfway build.
+ * stays in view; a job the client stopped (at any point after the start) says where, and to send them what's built so far.
  */
 export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const p = order.path2;
@@ -116,7 +125,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   return (
     <section className="nw-card fl-path2" aria-label="Full build">
       <h2>{p.kind === 'recommended' ? 'The recommended version' : 'The full version'}</h2>
-      <p className="nw-sm"><b>{STATE_WORDS[p.state]}</b>{slotsLine && !ENDED.includes(p.state) ? ` · ${slotsLine}` : ''}</p>
+      <p className="nw-sm"><b>{stateWords(p)}</b>{slotsLine && !ENDED.includes(p.state) ? ` · ${slotsLine}` : ''}</p>
       {p.items.length > 0 && <ul className="fl-path2__items">{p.items.map((i) => <li key={i}>{i}</li>)}</ul>}
       <ul className="fl-plain fl-quote__lines" aria-label="The quote">
         {p.lines.map((l) => <li key={l} className={l.startsWith('Total:') ? 'fl-quote__total' : undefined}>{l}</li>)}

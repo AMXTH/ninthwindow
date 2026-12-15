@@ -73,7 +73,7 @@ export function headline(v: OrderView): string {
     if (st === 'awaiting_first') return 'Your build is ready to start';
     if (st === 'awaiting_second') return 'Your halfway check is ready';
     if (st === 'finishing') return "Paid in full. We're finishing your app.";
-    if (st === 'stopped') return "You stopped at the halfway check. We'll send you the halfway build.";
+    if (st === 'stopped') return "You stopped the build. We'll send you everything built so far.";
     if (st === 'complete') return 'Your app is finished';
   }
   return 'Your app is in the works';

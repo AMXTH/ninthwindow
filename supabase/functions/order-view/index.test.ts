@@ -370,7 +370,7 @@ Deno.test('order-view: path2 carries the frozen quote for the page (kind, items,
   await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
   assertEquals(await p2(), {
     kind: 'recommended', state: 'offered', totalCents: 14900, halfCents: 7500, items: ['**Streaks** and a weekly chart'],
-    lines: quoteLines(q6), diy: diyLines(6), eta: '2026-12-19', payUrl: null, halfway: null, appUrl: null,
+    lines: quoteLines(q6), diy: diyLines(6), eta: '2026-12-19', payUrl: null, halfway: null, appUrl: null, stoppedFrom: null,
   });
   assertEquals((await p2()).lines.slice(0, 3), ['Build, first 3 hours: $75.00', 'Extra hours, 3 at $25: $75.00', 'AI use: $15.00']);
   assertEquals(s.calls, [], 'no Stripe call without a session');
@@ -440,4 +440,16 @@ Deno.test('order-view: the halfway check (preview, built, left) from awaiting_se
   // a job from before the halfway check (no check stored): null, the page copes
   Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', halfway_preview: null });
   assertEquals((await p2()).halfway, null);
+});
+
+Deno.test('order-view: stoppedFrom says where the client stopped (so the page counts what was paid), null otherwise', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
+  const p2 = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  s.db.path2Jobs[0]!.state = 'finishing';
+  assertEquals((await p2()).stoppedFrom, null);
+  assertEquals(await s.db.path2Stop(o.id), 'stopped');
+  const v = await p2();
+  assertEquals([v.state, v.stoppedFrom, v.halfway], ['stopped', 'finishing', null]);
 });

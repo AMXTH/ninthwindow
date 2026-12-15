@@ -1006,7 +1006,7 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
   assertEquals(body.path2, {
     state: 'queued', kind: 'full', items: ['Sign-in'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500,
     lines: quoteLines(P2), eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
-    halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null,
+    halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, stoppedFrom: null,
   });
   // the halfway check and the finished app, once there
   Object.assign(jobOf(s, o.id), {
@@ -1018,6 +1018,10 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
     { previewUrl: 'https://p.example.com', done: ['Home'], left: ['Settings'], at: '2026-12-10T10:00:00.000Z' },
     'https://app.example.com', '2026-12-12T10:00:00.000Z', null,
   ]);
+  // a stopped job says where the client stopped
+  Object.assign(jobOf(s, o.id), { state: 'stopped', stopped_at: '2026-12-11T10:00:00.000Z', stopped_from: 'finishing' });
+  const stopped = (await p2Call(s, { orderId: o.id }))[1].path2;
+  assertEquals([stopped.state, stopped.stoppedAt, stopped.stoppedFrom], ['stopped', '2026-12-11T10:00:00.000Z', 'finishing']);
   assertEquals(body.path2Settings, {
     rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 0,
   });

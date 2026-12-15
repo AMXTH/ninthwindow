@@ -607,6 +607,7 @@ const P2_JOB = {
   kind: 'full', items: ['Sign-in, synced across devices'], hours: 12, claudeCents: 3000, hostingCents: 0, totalCents: 34900, halfCents: 17500,
   lines: ['Build, first 5 hours: $150.00', 'Total: $349.00 (half to start, half at the halfway check)'], eta: '2026-12-19',
   firstPaidAt: '2026-12-10T15:00:00Z', secondPaidAt: null, halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null,
+  stoppedFrom: null,
 };
 const P2_SETTINGS = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 1 };
 /**
@@ -653,12 +654,13 @@ test('Full build: in progress, Send the halfway check posts the preview and both
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
 
-test('Full build: finishing shows Deliver the finished app; stopped says to hand over the halfway build', async ({ page }) => {
+test('Full build: finishing shows Deliver the finished app; stopped says to send the client what is built so far', async ({ page }) => {
   await mockAuth(page);
   let state = 'finishing';
   await mockFunctions(page, {
     'owner-order': () => ({ json: orderView({ plan: 'basic', stage: state === 'stopped' ? 'complete' : 'full_build', paymentState: 'released', briefVersion: 1 }, {
-      path2: { ...P2_JOB, state, secondPaidAt: state === 'finishing' ? '2026-12-12T15:00:00Z' : null }, path2Settings: P2_SETTINGS,
+      path2: { ...P2_JOB, state, secondPaidAt: '2026-12-12T15:00:00Z', stoppedFrom: state === 'stopped' ? 'finishing' : null },
+      path2Settings: P2_SETTINGS,
     }) }),
   });
   await open(page);
@@ -669,6 +671,6 @@ test('Full build: finishing shows Deliver the finished app; stopped says to hand
   await page.reload();
   await expect(page.getByRole('heading', { name: '#12 · Maria' })).toBeVisible();
   await unfold(page, 'Full build');
-  await expect(page.getByText('Stopped at halfway — hand over the halfway build').first()).toBeVisible();
+  await expect(page.getByText("Client stopped the build while finishing — send them what's built so far").first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Deliver the finished app' })).toHaveCount(0);
 });

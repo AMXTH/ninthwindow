@@ -723,7 +723,7 @@ test('Stop here asks first in a sheet; confirmed, it calls order-full stop once 
   expect(mock.named('order-full')).toHaveLength(0);
   await page.getByRole('button', { name: 'Stop here and keep the halfway build' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Stop here', exact: true }).click();
-  await expect(h1(page)).toHaveText("You stopped at the halfway check. We'll send you the halfway build.");
+  await expect(h1(page)).toHaveText("You stopped the build. We'll send you everything built so far.");
   expect(mock.named('order-full')).toHaveLength(1);
   expect(mock.named('order-full')[0]!.body).toEqual({ orderToken: ORDER_TOKEN, action: 'stop' });
   await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
@@ -733,11 +733,38 @@ test('Stop here asks first in a sheet; confirmed, it calls order-full stop once 
   await noSideways(page);
 });
 
-test('finishing: paid in full, we are finishing your app; nothing to pay', async ({ page }) => {
+test('finishing: paid in full, we are finishing your app; nothing to pay; the quiet stop', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await openOrder(page, () => ({ ...HALFWAY, path2: { ...HALFWAY.path2, state: 'finishing', payUrl: null } }));
   await expect(h1(page)).toHaveText("Paid in full. We're finishing your app.");
   await expect(page.getByRole('link', { name: /^Pay/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Stop here/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: "Stop and take what's built" })).toBeVisible();
   await noSideways(page);
+});
+
+test('mid-build (in_progress): Stop and take what\'s built asks first, says nothing is refunded, then stops once', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const BUILDING = { ...HALFWAY, path2: { ...HALFWAY.path2, state: 'in_progress', halfway: null, payUrl: null } };
+  let view: View = BUILDING;
+  const mock = await openOrder(page, () => view);
+  mock.on('order-full', () => {
+    view = { ...BUILDING, stage: 'complete', path2: { ...BUILDING.path2, state: 'stopped', stoppedFrom: 'in_progress' } };
+    return { json: { state: 'stopped' } };
+  });
+  const key = page.getByRole('button', { name: "Stop and take what's built" });
+  await expect(key).toBeVisible();
+  expect((await key.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await key.click();
+  const sheet = page.getByRole('dialog', { name: 'Stop the build?' });
+  await expect(sheet).toContainText("We'll stop work and send you everything built so far.");
+  await expect(sheet).toContainText("What you've paid covers the work started, so it isn't refunded.");
+  await noSideways(page);
+  await sheet.getByRole('button', { name: 'Stop the build', exact: true }).click();
+  await expect(h1(page)).toHaveText("You stopped the build. We'll send you everything built so far.");
+  expect(mock.named('order-full')).toHaveLength(1);
+  expect(mock.named('order-full')[0]!.body).toEqual({ orderToken: ORDER_TOKEN, action: 'stop' });
+  await expect(page.getByRole('button', { name: /^Stop/ })).toHaveCount(0);
+  await noSideways(page);
+  await page.screenshot({ path: `${SHOTS}/full-build-stopped.png`, fullPage: true });
 });

@@ -167,14 +167,19 @@ function HalfwayCheck({ check }: { check: NonNullable<Path2View['halfway']> }) {
   );
 }
 
+/** The states the client can stop the build from (0038): any point after the start. Before it, the owner cancels. */
+const STOPPABLE: readonly Path2View['state'][] = ['in_progress', 'awaiting_second', 'finishing'];
+
 /**
  * Stage full_build (mockup screen 3), and a chosen full build once it is complete or stopped. Queued: their spot is
  * saved, with the estimated finish and nothing to pay yet. Awaiting the first half: Pay the first half, a link to the
  * Checkout page (or, when the page has none yet, a button that asks order-full for one). In progress: building to the
  * halfway check. At the halfway check (awaiting_second): the preview, what is built and what is left, "Pay the second
- * half ($X) and finish" (a link, or the same button when the emailed page expired), and the quieter "Stop here and keep
- * the halfway build", which asks first in a sheet. Finishing: paid in full. Complete: the finished app's link. Stopped:
- * the halfway build is on its way.
+ * half ($X) and finish" (a link, or the same button when the emailed page expired). Finishing: paid in full. Complete:
+ * the finished app's link. From the start on (in progress, at the halfway check, finishing) the client can end it: a
+ * quiet secondary key ("Stop and take what's built"; at the halfway check "Stop here and keep the halfway build") asks
+ * first in a sheet that says plainly they get what's built and what they paid isn't refunded. Stopped: what's built is on
+ * its way.
  */
 export function FullBuild({ view, onPayFirst, paying, error, onStop }: {
   view: OrderView; onPayFirst: () => void; paying: boolean; error: string | null;
@@ -194,13 +199,13 @@ export function FullBuild({ view, onPayFirst, paying, error, onStop }: {
   }
   const second = p.totalCents - p.halfCents;
   const firstPaid = ['in_progress', 'awaiting_second', 'finishing', 'complete', 'stopped'].includes(p.state);
-  const secondPaid = p.state === 'finishing' || p.state === 'complete';
+  const secondPaid = p.state === 'finishing' || p.state === 'complete' || (p.state === 'stopped' && p.stoppedFrom === 'finishing');
   const paidSoFar = view.feeCents + (firstPaid ? p.halfCents : 0) + (secondPaid ? second : 0);
   const waiting = p.state === 'queued' || p.state === 'awaiting_first';
   const ended = p.state === 'complete' || p.state === 'stopped';
   const title: Record<string, string> = {
     queued: 'Your spot is saved', awaiting_first: 'Ready to start', in_progress: "We're building it",
-    awaiting_second: 'Your halfway check', finishing: "We're finishing it", complete: 'All paid', stopped: 'Stopped at halfway',
+    awaiting_second: 'Your halfway check', finishing: "We're finishing it", complete: 'All paid', stopped: 'You stopped the build',
   };
   const body: Record<string, string> = {
     queued: `You're in the queue. We'll email you the day your build starts, with the link to pay the first half (${dollars(p.halfCents)}).`,
@@ -209,8 +214,11 @@ export function FullBuild({ view, onPayFirst, paying, error, onStop }: {
     awaiting_second: "Try what's built so far. To finish, pay the second half. Or stop here and keep the halfway build.",
     finishing: "Both halves are paid. We'll email you the link to your finished app.",
     complete: 'Thanks! Both halves are paid.',
-    stopped: "You stopped at the halfway check. We'll send you the halfway build. Nothing more is charged.",
+    stopped: "Nothing more is charged, and what you paid isn't refunded.",
   };
+  const canStop = STOPPABLE.includes(p.state);
+  const atHalfway = p.state === 'awaiting_second';
+  const stopLabel = atHalfway ? 'Stop here and keep the halfway build' : "Stop and take what's built";
   const payLabel = p.state === 'awaiting_second' ? `Pay the second half (${dollars(second)}) and finish` : `Pay the first half (${dollars(p.halfCents)})`;
   const stop = async () => {
     setStopping(true);
@@ -247,12 +255,13 @@ export function FullBuild({ view, onPayFirst, paying, error, onStop }: {
           <Pill tone="dark" wide className="nw-full__pay" disabled={paying} onPress={onPayFirst}>{paying ? 'Opening…' : payLabel}</Pill>
         )}
         {error && <p className="nw-error" role="alert">{error}</p>}
-        {p.state === 'awaiting_second' && (
+        {canStop && (
           <div className="nw-paths__no">
             <Key className="nw-paths__link" act="click" onPress={() => { setStopError(null); setStopOpen(true); }}>
-              Stop here and keep the halfway build
+              {stopLabel}
             </Key>
-            <p className="nw-sm">You keep what's built so far and pay nothing more.</p>
+            <p className="nw-sm">{atHalfway ? "You keep what's built so far and pay nothing more."
+              : "We send you what's built so far. What you've paid isn't refunded."}</p>
           </div>
         )}
       </Card>
@@ -262,15 +271,16 @@ export function FullBuild({ view, onPayFirst, paying, error, onStop }: {
           <p className="nw-paths__lede">Nothing's charged until your build starts. Reply to any email from us to cancel.</p>
         </Card>
       )}
-      {stopOpen && p.state === 'awaiting_second' && (
-        <Sheet title="Stop at the halfway check?"
-          description="You keep the halfway build and pay nothing more. We won't build the rest, and this can't be undone."
+      {stopOpen && canStop && (
+        <Sheet title={atHalfway ? 'Stop at the halfway check?' : 'Stop the build?'}
+          description={"We'll stop work and send you everything built so far. What you've paid covers the work started, so it"
+            + ` isn't refunded.${atHalfway ? ' The second half is never charged.' : ''} This can't be undone.`}
           onClose={() => { if (!stopping) setStopOpen(false); }}>
           {stopError && <p className="nw-error" role="alert">{stopError}</p>}
           <div className="nw-row nw-sheet__keys">
             <Key className="nw-pill nw-grow" act="click" data-autofocus onPress={() => setStopOpen(false)}>Keep going</Key>
             <Pill tone="dark" className="nw-grow" disabled={stopping} onPress={() => void stop()}>
-              {stopping ? 'Stopping…' : 'Stop here'}
+              {stopping ? 'Stopping…' : atHalfway ? 'Stop here' : 'Stop the build'}
             </Pill>
           </div>
         </Sheet>

@@ -82,6 +82,7 @@ async function previewPaid(deps: Deps, orderId: string): Promise<number | null> 
  * the first; awaiting_second: the second); null otherwise or when Stripe cannot be read (only the button hides).
  * halfway (0038): the owner's halfway check { previewUrl, done, left } from awaiting_second on (awaiting_second,
  * finishing, complete, stopped), null before it or when none was stored; appUrl: the finished app's link, once complete.
+ * stoppedFrom: where the client stopped the build (in_progress, awaiting_second or finishing), once stopped; else null.
  */
 /** The job states that show the halfway check to the client. */
 const HALFWAY_SHOWN = ['awaiting_second', 'finishing', 'complete', 'stopped'];
@@ -109,6 +110,7 @@ async function path2View(deps: Deps, orderId: string) {
     halfway: HALFWAY_SHOWN.includes(job.state) && job.halfway
       ? { previewUrl: job.halfway.previewUrl, done: job.halfway.done, left: job.halfway.left } : null,
     appUrl: job.state === 'complete' ? job.appUrl : null,
+    stoppedFrom: job.state === 'stopped' ? job.stoppedFrom : null,
   };
 }
 

@@ -1,15 +1,16 @@
--- 0038: the halfway check (path2_halfway), stop at halfway (path2_stop), the second half to 'finishing', path2_deliver,
+-- 0038: the halfway check (path2_halfway), the client's stop at any point after the start (path2_stop), the second half to 'finishing', path2_deliver,
 -- and 'finishing' counting as a busy slot
 begin;
-select plan(43);
+select plan(52);
 
 -- a known slot count: no other jobs, 2 slots
 delete from path2_jobs;
 update settings set path2_slots = 2 where id = 1;
 
 -- b1: in_progress (the halfway check); b2: awaiting_second (stop); b3: awaiting_second (paid -> finishing, then deliver);
--- b4: queued (path2_start against the slots); b5: in_progress (bad input, too early to stop); b6: no job;
--- b7: brief, offered (choose_full against the slots)
+-- b4: queued (path2_start against the slots); b5: in_progress (bad input); b6: no job;
+-- b7: brief, offered (choose_full against the slots); b8: in_progress (stop mid-build); b9: finishing (stop while
+-- finishing); b10: awaiting_first (too early for the client's stop)
 insert into orders(id, token_hash, plan, stage, payment_state) values
   ('00000000-0000-0000-0000-0000000038b1', 'h38b1', 'basic', 'full_build', 'released'),
   ('00000000-0000-0000-0000-0000000038b2', 'h38b2', 'basic', 'full_build', 'released'),
@@ -17,22 +18,28 @@ insert into orders(id, token_hash, plan, stage, payment_state) values
   ('00000000-0000-0000-0000-0000000038b4', 'h38b4', 'basic', 'full_build', 'released'),
   ('00000000-0000-0000-0000-0000000038b5', 'h38b5', 'basic', 'full_build', 'released'),
   ('00000000-0000-0000-0000-0000000038b6', 'h38b6', 'basic', 'brief', 'held'),
-  ('00000000-0000-0000-0000-0000000038b7', 'h38b7', 'basic', 'brief', 'held');
+  ('00000000-0000-0000-0000-0000000038b7', 'h38b7', 'basic', 'brief', 'held'),
+  ('00000000-0000-0000-0000-0000000038b8', 'h38b8', 'basic', 'full_build', 'released'),
+  ('00000000-0000-0000-0000-0000000038b9', 'h38b9', 'basic', 'full_build', 'released'),
+  ('00000000-0000-0000-0000-000000038b10', 'h38b10', 'basic', 'full_build', 'released');
 insert into path2_jobs(order_id, quote, state, first_session, second_session) values
   ('00000000-0000-0000-0000-0000000038b1', '{"totalCents": 26900, "halfCents": 13500}', 'in_progress', 'cs_b1', null),
   ('00000000-0000-0000-0000-0000000038b2', '{"totalCents": 26900, "halfCents": 13500}', 'awaiting_second', 'cs_b2', 'cs_b2s'),
   ('00000000-0000-0000-0000-0000000038b3', '{"totalCents": 26900, "halfCents": 13500}', 'awaiting_second', 'cs_b3', 'cs_b3s'),
   ('00000000-0000-0000-0000-0000000038b4', '{"totalCents": 26900, "halfCents": 13500}', 'queued', null, null),
   ('00000000-0000-0000-0000-0000000038b5', '{"totalCents": 26900, "halfCents": 13500}', 'in_progress', 'cs_b5', null),
-  ('00000000-0000-0000-0000-0000000038b7', '{"totalCents": 26900, "halfCents": 13500}', 'offered', null, null);
+  ('00000000-0000-0000-0000-0000000038b7', '{"totalCents": 26900, "halfCents": 13500}', 'offered', null, null),
+  ('00000000-0000-0000-0000-0000000038b8', '{"totalCents": 26900, "halfCents": 13500}', 'in_progress', 'cs_b8', null),
+  ('00000000-0000-0000-0000-0000000038b9', '{"totalCents": 26900, "halfCents": 13500}', 'finishing', 'cs_b9', 'cs_b9s'),
+  ('00000000-0000-0000-0000-000000038b10', '{"totalCents": 26900, "halfCents": 13500}', 'awaiting_first', 'cs_b10', null);
 
 -- the state check takes the two new states
 select is((select count(*)::int from pg_constraint where conrelid = 'public.path2_jobs'::regclass and conname = 'path2_jobs_state_check'
   and pg_get_constraintdef(oid) like '%finishing%' and pg_get_constraintdef(oid) like '%stopped%'), 1,
   'path2_jobs.state accepts finishing and stopped');
 select is((select count(*)::int from information_schema.columns where table_schema = 'public' and table_name = 'path2_jobs'
-  and column_name in ('halfway_preview', 'halfway_done', 'halfway_left', 'halfway_at', 'app_url', 'delivered_at', 'stopped_at')), 7,
-  'the seven new columns');
+  and column_name in ('halfway_preview', 'halfway_done', 'halfway_left', 'halfway_at', 'app_url', 'delivered_at', 'stopped_at',
+  'stopped_from')), 8, 'the eight new columns');
 
 -- path2_halfway: bad input writes nothing
 select is(path2_halfway('00000000-0000-0000-0000-0000000038b5', 'http://example.com', array['Home'], array['Settings']), 'bad_input',
@@ -71,16 +78,33 @@ select is(path2_halfway('00000000-0000-0000-0000-0000000038b6', 'https://example
 select is((select count(*)::int from pg_proc where pronamespace = 'public'::regnamespace and proname = 'path2_ready'), 0,
   'path2_ready is gone (the halfway check replaced it)');
 
--- path2_stop: awaiting_second -> stopped, stage complete
+-- path2_stop: the client stops at any point after the start (in_progress, awaiting_second, finishing) -> stopped,
+-- stage complete, the state they stopped at kept
 select is(path2_stop('00000000-0000-0000-0000-0000000038b2'), 'stopped', 'awaiting_second: stopped');
-select is((select o.stage || '/' || j.state || '/' || (j.stopped_at is not null)::text from orders o join path2_jobs j on j.order_id = o.id
-  where o.id = '00000000-0000-0000-0000-0000000038b2'), 'complete/stopped/true', 'stopped: stage complete, stopped_at');
-select is((select detail ->> 'by' from order_events where order_id = '00000000-0000-0000-0000-0000000038b2' and kind = 'path2_stopped'),
-  'client', 'path2_stopped event: by client');
+select is((select o.stage || '/' || j.state || '/' || (j.stopped_at is not null)::text || '/' || j.stopped_from from orders o
+  join path2_jobs j on j.order_id = o.id where o.id = '00000000-0000-0000-0000-0000000038b2'),
+  'complete/stopped/true/awaiting_second', 'stopped: stage complete, stopped_at, stopped_from');
+select is((select (detail ->> 'by') || '/' || (detail ->> 'from') from order_events
+  where order_id = '00000000-0000-0000-0000-0000000038b2' and kind = 'path2_stopped'),
+  'client/awaiting_second', 'path2_stopped event: by client, from the state they stopped at');
 select is(path2_stop('00000000-0000-0000-0000-0000000038b2'), 'already', 'a repeat: already');
 select is((select count(*)::int from order_events where order_id = '00000000-0000-0000-0000-0000000038b2' and kind = 'path2_stopped'), 1,
   'a repeat writes nothing');
-select is(path2_stop('00000000-0000-0000-0000-0000000038b5'), 'wrong_state', 'in_progress: wrong_state');
+select is(path2_stop('00000000-0000-0000-0000-0000000038b8'), 'stopped', 'in_progress: stopped (mid-build)');
+select is((select o.stage || '/' || j.state || '/' || j.stopped_from from orders o join path2_jobs j on j.order_id = o.id
+  where o.id = '00000000-0000-0000-0000-0000000038b8'), 'complete/stopped/in_progress', 'in_progress: stopped_from in_progress');
+select is(path2_halfway('00000000-0000-0000-0000-0000000038b8', 'https://example.com', array['Home'], array['Settings']), 'wrong_state',
+  'stopped mid-build: no halfway check after it');
+select is(path2_paid('00000000-0000-0000-0000-0000000038b8', 'first', 13500, 'cs_b8'), 'wrong_state',
+  'stopped mid-build: a late payment is wrong_state (refund_needed)');
+select is(path2_stop('00000000-0000-0000-0000-0000000038b9'), 'stopped', 'finishing: stopped');
+select is((select o.stage || '/' || j.state || '/' || j.stopped_from from orders o join path2_jobs j on j.order_id = o.id
+  where o.id = '00000000-0000-0000-0000-0000000038b9'), 'complete/stopped/finishing', 'finishing: stopped_from finishing');
+select is(path2_deliver('00000000-0000-0000-0000-0000000038b9', 'https://app.example.com/b9'), 'wrong_state',
+  'stopped while finishing: no deliver after it');
+select is(path2_stop('00000000-0000-0000-0000-000000038b10'), 'wrong_state', 'awaiting_first: wrong_state (before the start)');
+select is(path2_stop('00000000-0000-0000-0000-0000000038b4'), 'wrong_state', 'queued: wrong_state (before the start)');
+select is(path2_stop('00000000-0000-0000-0000-0000000038b7'), 'wrong_state', 'offered: wrong_state');
 select is(path2_stop('00000000-0000-0000-0000-0000000038b6'), 'no_job', 'no job: no_job');
 -- paying after stopping changes nothing: the existing path2_paid_unexpected path (refund_needed in the webhook)
 select is(path2_paid('00000000-0000-0000-0000-0000000038b2', 'second', 13400, 'cs_b2s'), 'wrong_state', 'paid after stopping: wrong_state');
@@ -93,14 +117,13 @@ select is((select count(*)::int from order_events where order_id = '00000000-000
 select is(path2_paid('00000000-0000-0000-0000-0000000038b3', 'second', 13400, 'cs_b3s'), 'paid', 'second half: paid');
 select is((select o.stage || '/' || j.state || '/' || (j.second_paid_at is not null)::text from orders o join path2_jobs j on j.order_id = o.id
   where o.id = '00000000-0000-0000-0000-0000000038b3'), 'full_build/finishing/true', 'second half: finishing, stage still full_build');
-select is(path2_stop('00000000-0000-0000-0000-0000000038b3'), 'wrong_state', 'finishing: too late to stop');
 
--- finishing still takes a slot: b1 (awaiting_second), b3 (finishing) and b5 (in_progress) fill 3 slots
-update settings set path2_slots = 3 where id = 1;
+-- finishing still takes a slot: b1 (awaiting_second), b3 (finishing), b5 (in_progress) and b10 (awaiting_first) fill 4 slots
+update settings set path2_slots = 4 where id = 1;
 select is(path2_start('00000000-0000-0000-0000-0000000038b4'), 'full', 'finishing counts as busy: path2_start full');
 select is(choose_full('00000000-0000-0000-0000-0000000038b7'), 'queued', 'finishing counts as busy: choose_full queues');
--- stopped frees its slot: b2 is not counted, so 3 busy < 4 slots
-update settings set path2_slots = 4 where id = 1;
+-- stopped frees its slot: b2, b8 and b9 are not counted, so 4 busy < 5 slots
+update settings set path2_slots = 5 where id = 1;
 select is(path2_start('00000000-0000-0000-0000-0000000038b4'), 'started', 'stopped frees its slot: path2_start started');
 
 -- path2_deliver: finishing -> complete, stage complete, the app link kept
@@ -116,6 +139,7 @@ select is((select count(*)::int from order_events where order_id = '00000000-000
 select is(path2_deliver('00000000-0000-0000-0000-0000000038b3', 'https://app.example.com/other'), 'already', 'a repeat: already');
 select is(path2_deliver('00000000-0000-0000-0000-0000000038b1', 'https://app.example.com/b1'), 'wrong_state', 'awaiting_second: wrong_state');
 select is(path2_deliver('00000000-0000-0000-0000-0000000038b6', 'https://app.example.com/b6'), 'no_job', 'no job: no_job');
+select is(path2_stop('00000000-0000-0000-0000-0000000038b3'), 'wrong_state', 'complete: wrong_state (nothing left to stop)');
 
 -- grants and shape
 select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace

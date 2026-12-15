@@ -168,7 +168,8 @@ describe('the order page at the halfway check (awaiting_second)', () => {
     await act(async () => { open.click(); });
     const sheet = host.querySelector('[role="dialog"]')!;
     expect(sheet.textContent).toContain('Stop at the halfway check?');
-    expect(sheet.textContent).toContain('You keep the halfway build');
+    expect(sheet.textContent).toContain("We'll stop work and send you everything built so far.");
+    expect(sheet.textContent).toContain("What you've paid covers the work started, so it isn't refunded.");
     const keep = [...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Keep going')!;
     await act(async () => { keep.click(); });
     expect(host.querySelector('[role="dialog"]')).toBeNull();
@@ -188,7 +189,7 @@ describe('the order page at the halfway check (awaiting_second)', () => {
     await act(async () => { (confirm as HTMLButtonElement).click(); });
     expect(stop).toHaveBeenCalledWith('tok');
     expect(host.querySelector('[role="dialog"]')).toBeNull();
-    expect(host.querySelector('h1')?.textContent).toBe("You stopped at the halfway check. We'll send you the halfway build.");
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
   });
 
   it('a stop that fails says so in the sheet and keeps it open', async () => {
@@ -208,18 +209,76 @@ describe('the order page at the halfway check (awaiting_second)', () => {
   });
 });
 
+const building = { ...halfway, path2: { ...halfway.path2!, state: 'in_progress' as const, halfway: null, payUrl: null } } as OrderView;
+
+describe('the client can stop the build at any point after the start (in_progress, finishing too); nothing is refunded', () => {
+  it('in progress: a quiet Stop and take what\'s built, no Pay', async () => {
+    await show(building);
+    expect(host.querySelector('h1')?.textContent).toBe('Your app is in the works');
+    expect(actions()).toEqual([]);
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === "Stop and take what's built")).toBe(true);
+    expect(host.textContent).not.toContain('Stop here and keep the halfway build');
+  });
+
+  it('in progress: the sheet says plainly that work stops, they get what is built, and what was paid is not refunded', async () => {
+    await show(building);
+    const stop = vi.spyOn(api, 'stopFull').mockResolvedValue({ state: 'stopped' });
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === "Stop and take what's built")!;
+    await act(async () => { open.click(); });
+    const sheet = host.querySelector('[role="dialog"]')!;
+    expect(sheet.textContent).toContain('Stop the build?');
+    expect(sheet.textContent).toContain("We'll stop work and send you everything built so far.");
+    expect(sheet.textContent).toContain("What you've paid covers the work started, so it isn't refunded.");
+    const keep = [...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Keep going')!;
+    await act(async () => { keep.click(); });
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('in progress, confirmed: order-full stop, then the stopped page (first half counted, nothing more to pay)', async () => {
+    await show(building);
+    const stopped = { ...building, stage: 'complete', path2: { ...building.path2!, state: 'stopped' as const, stoppedFrom: 'in_progress' } } as OrderView;
+    const stop = vi.spyOn(api, 'stopFull').mockImplementation(async () => {
+      vi.mocked(api.viewOrder).mockResolvedValue(stopped);
+      return { state: 'stopped' };
+    });
+    const open = [...host.querySelectorAll('button')].find((b) => b.textContent === "Stop and take what's built")!;
+    await act(async () => { open.click(); });
+    const confirm = [...host.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Stop the build')!;
+    await act(async () => { (confirm as HTMLButtonElement).click(); });
+    expect(stop).toHaveBeenCalledWith('tok');
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
+    expect(host.textContent).toContain('Paid so far$190');
+    expect(actions()).toEqual([]);
+  });
+
+  it.each(['queued', 'awaiting_first'] as const)('before the start (%s): no client stop; the owner cancels', async (state) => {
+    await show({ ...halfway, path2: { ...halfway.path2!, state, halfway: null, payUrl: null } } as OrderView);
+    expect(host.textContent).not.toContain("Stop and take what's built");
+    expect(host.textContent).not.toContain('Stop here');
+  });
+});
+
 describe('the order page after the halfway check', () => {
-  it('finishing: paid in full, we are finishing it; nothing to pay; the stage stays full_build', async () => {
+  it('finishing: paid in full, we are finishing it; nothing to pay; the stage stays full_build; the quiet stop', async () => {
     await show({ ...halfway, path2: { ...halfway.path2!, state: 'finishing', payUrl: null } } as OrderView);
     expect(host.querySelector('h1')?.textContent).toBe("Paid in full. We're finishing your app.");
     expect(host.textContent).toContain('Paid so far$364'); // $15 fee + $175 + $174
     expect(actions()).toEqual([]);
     expect(host.textContent).not.toContain('Stop here');
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === "Stop and take what's built")).toBe(true);
+  });
+
+  it('stopped while finishing: both halves counted as paid; nothing to pay', async () => {
+    await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'stopped', stoppedFrom: 'finishing', payUrl: null } } as OrderView);
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
+    expect(host.textContent).toContain('Paid so far$364');
+    expect(actions()).toEqual([]);
+    expect(host.textContent).not.toContain("Stop and take what's built");
   });
 
   it('stopped (stage complete): rendered as the full build, not as a Path 1 order', async () => {
     await show({ ...halfway, stage: 'complete', path2: { ...halfway.path2!, state: 'stopped', payUrl: null } } as OrderView);
-    expect(host.querySelector('h1')?.textContent).toBe("You stopped at the halfway check. We'll send you the halfway build.");
+    expect(host.querySelector('h1')?.textContent).toBe("You stopped the build. We'll send you everything built so far.");
     expect(host.querySelector('[data-testid="full-build"]')).not.toBeNull();
     const text = host.textContent ?? '';
     expect(text).toContain('Paid so far$190'); // $15 fee + $175

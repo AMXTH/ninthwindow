@@ -86,7 +86,7 @@ const LABEL: Record<AlertKind, string> = {
   brief_auto_sent: 'Brief sent by itself',
   full_chosen: 'Full version chosen',
   path2_paid: 'Full build paid',
-  path2_stopped: 'Client stopped at halfway',
+  path2_stopped: 'Client stopped the build',
   test: 'Test alert',
 };
 

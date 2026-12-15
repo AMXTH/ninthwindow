@@ -33,5 +33,5 @@ export const ALERT_LABEL: Record<AlertKind, string> = {
   promise_missed: 'Promise missed', cleanup_failed: 'Clean-up failed', client_happy: 'Client is happy',
   draft_ready: 'Draft brief ready', draft_failed: 'Draft failed', preview_refund: 'Preview refund owed',
   brief_auto_soon: 'Brief goes out soon', brief_auto_sent: 'Brief sent by itself', full_chosen: 'Full version chosen',
-  path2_paid: 'Full build paid', path2_stopped: 'Client stopped at halfway',
+  path2_paid: 'Full build paid', path2_stopped: 'Client stopped the build',
 };
