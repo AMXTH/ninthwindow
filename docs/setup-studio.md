@@ -514,9 +514,8 @@ you ever deploy by hand, deploy every function.
 - **Secrets: none.** **Stripe events: none new.** The first and second halves are ordinary Checkout payments (marked
   `path2_half`), and they finish on `checkout.session.completed`, which the webhook already receives. The four events
   in setup.md step 4 stay exactly as they are. Do not add more.
-- **Floor → Settings** gains the Path 2 numbers: rate ($40 an hour), margin (15%), **jobs at once** (default 2, from 1
-  to 5), **your weekly hours** (default 15, from 1 to 60), the **Pause full-version offers** switch (hides the bigger option from new
-  briefs), and **brief auto-send hours** (default 3, from 1 to 23). Auto-build and auto-handover now default to 3 hours.
+- **Floor → Settings** gains the Path 2 numbers: **Rate ($ an hour, 10 to 500)** ($40), **Margin (%, 0 to 100)** (15%), **Jobs at once (1 to 5)** (default 2), **Your hours a week (1 to 60)** (default 15), the **Pause full-version offers** switch (hides the bigger option from new
+  briefs), and **Brief wait (hours)** (default 3, from 1 to 23). Auto-build and auto-handover now default to 3 hours.
   Your saved auto-build and handover hours were reset to 3 by the database change.
 
 ---
@@ -555,20 +554,23 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
       shows a **Pay the first half** button.
 - [ ] Pay it with the test card. Stripe shows a payment of half the price, rounded **up** to the dollar. The order
       moves to the full build and the Floor shows the Path 2 panel.
-- [ ] Build it (you build this one yourself), then on the Floor tap **Ready: ask for the second half**. The client's page shows **Pay the second
-      half**. Pay it with the test card. The order goes to **Complete**, and the client's page shows the full build,
-      finished.
-- [ ] Change the rate in Settings after sending the brief for another test order: the client's price **does not
-      change** (it was frozen when you tapped Send brief).
+- [ ] Stop here for now: order B is paid for the first half and its build has started. Do not finish it yet. Check 3
+      needs it still in progress.
+- [ ] Rate check: in Settings, change **Rate ($ an hour, 10 to 500)**. Reload the client's order page for order B. The
+      price is **unchanged** (it was frozen when you tapped Send brief). Put the rate back.
 
 **3. The queue (test order C)**
 
-- [ ] In Settings, set **jobs at once** to **1**. With order B's job still running, place and send order C as in check 2.
-- [ ] As the client, tap **Build the full version**. The page says you are in the queue and shows a **real finish date**
-      (ET), not "soon". Nothing is charged. The $24 hold is released.
-- [ ] Finish order B (second half paid, complete). On order C's Path 2 panel, tap **Start the build**. The client gets the
-      **first-half email** and the page shows **Pay the first half** only now.
-- [ ] Put **jobs at once** back to **2**.
+- [ ] In Settings, set **Jobs at once (1 to 5)** to **1**. Order B is still in progress, so it fills the one slot.
+      Place order C and send its brief as in check 2.
+- [ ] As the client, tap **Build the full version ($X)**. The page says you are in the queue and shows a **real finish
+      date** (ET), not "soon". Nothing is charged. The $24 hold is released.
+- [ ] Now finish order B: build it (you build this one yourself), then tap **Ready: ask for the second half**. The
+      client pays the second half with the test card. B goes to **Complete** and its page shows the full build,
+      finished.
+- [ ] On order C's Path 2 panel, tap **Start the build**. The client gets the **first-half email** and the page shows
+      **Pay the first half** only now.
+- [ ] Put **Jobs at once (1 to 5)** back to **2**.
 
 **4. The pause switch (test order D)**
 
@@ -581,8 +583,12 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
 
 - [ ] Place a test order and leave its draft alone. Do not tap **Send brief**.
 - [ ] You get a reminder with **2 hours left** and another with **30 minutes left** (the draft time plus 3 hours, in ET).
-- [ ] At 3 hours the brief **sends itself**. The order moves to **Brief** and the client gets the brief email. (To save
-      waiting, set **brief auto-send hours** to 1 first; put it back to 3 after.)
+- [ ] At 3 hours the brief **sends itself**. The order moves to **Brief** and the client gets the brief email.
+- [ ] The auto-sent brief carries a standard quote: Claude use $15, hosting $0, and the draft's estimated hours.
+      Check the price on the order page looks right for that.
+- [ ] **Brief wait (hours)** in Settings is 3 by default, which shows both reminders. For a shorter wait, set it to
+      **2**: you still get the 2-hours-left reminder. Do not set it to **1**: with a wait under 2 hours the
+      2-hours-left reminder is skipped. Put it back to 3 after.
 
 **6. Problems with payment (look only, don't force them)**
 
