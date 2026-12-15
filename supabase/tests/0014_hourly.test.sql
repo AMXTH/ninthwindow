@@ -1,9 +1,10 @@
 begin;
 select plan(21);
 
--- brief_hours is 72 (default). b1 made 60 h ago (due in 12 h: the boundary is exclusive, so not yet within 12 h), b2 made
+-- brief_hours is set to 72 here (the default is 24 since 0030). b1 made 60 h ago (due in 12 h: the boundary is exclusive, so not yet within 12 h), b2 made
 -- 61 h ago (due in 11 h), b3 made 80 h ago (late), b4 made 100 h ago but already at stage 'brief', b5 made 61 h ago
 -- but not paid (no payment_state).
+update settings set brief_hours = 72 where id = 1;
 insert into orders(id, number, token_hash, client_email, plan, tier, fee_cents, total_cents, hold_cents, stage, payment_state, created_at, hold_expires_at) values
   ('00000000-0000-0000-0000-0000000014b1', 4001, 'k1', 'a@b.co', 'starter', 'founding', 1500, 4900, 3400, 'submitted', 'held', now() - interval '60 hours', null),
   ('00000000-0000-0000-0000-0000000014b2', 4002, 'k2', 'a@b.co', 'starter', 'founding', 1500, 4900, 3400, 'submitted', 'held', now() - interval '61 hours', null),
