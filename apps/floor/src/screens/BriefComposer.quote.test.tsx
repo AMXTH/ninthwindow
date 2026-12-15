@@ -124,6 +124,29 @@ describe('BriefComposer: the full version quote', () => {
   });
 });
 
+describe('BriefComposer: no quote where it cannot go', () => {
+  it('an order on an old plan has no quote fold and sends no quote', async () => {
+    render(view({ order: { ...view().order, plan: 'two_weeks' } }));
+    expect(host.textContent).not.toContain('version quote');
+    expect(host.querySelector('.fl-quote')).toBeNull();
+    act(() => sendKey().click());
+    await flush();
+    expect(sentQuote()).toBeUndefined();
+  });
+
+  it('a total under $2 turns Send off', async () => {
+    render(view({ path2Settings: { ...SETTINGS, rateCents: 2200, marginPct: 0 } }));
+    // 1 hour at $22 + $3 Claude use, no margin, less the $24 start: $1
+    type(field('Hours'), '1');
+    type(field('Claude use'), '3');
+    expect(host.textContent).toContain('Total: $1.00');
+    expect(host.textContent).toContain('The total must be at least $2.');
+    expect(sendKey().disabled).toBe(true);
+    type(field('Claude use'), '4');
+    expect(sendKey().disabled).toBe(false);
+  });
+});
+
 describe('BriefComposer: a brief update keeps the quote already offered', () => {
   it('prefills from the offered job (same kind), so the update sends what the client read', async () => {
     render(view({

@@ -66,9 +66,10 @@ function decodePdf(s: string): Uint8Array | null {
  * whether it was. A Clickable preview order with no ok sketch, not yet sent without one, is 409 no_preview unless
  * withoutPreview is true; then it sends, the $20 is owed and "Refund the $20 in Stripe: #<n>" rings. An ok sketch puts
  * "Tap through your preview" in the email. Sending also dismisses the order's draft_ready and draft_failed alerts.
- * Plan 4a: quote { hours, claudeCents, hostingCents, kind?, items? } is the Path 2 quote sent with the brief. With it and
+ * Plan 4a: quote { hours, claudeCents, hostingCents, kind?, items? } is the Path 2 quote sent with the brief, for plan
+ * 'basic' only (on an old plan it is ignored: no card, and an 'offered' job is cancelled). With it and
  * Path 2 not paused, it is priced at today's rate and margin less the $24 start (priceQuote), 400 bad_quote when the
- * total is $0 or less and 400 past_line over $1,000 (nothing sent); its finish date counts the hours of the jobs ahead
+ * total is under $2 and 400 past_line over $1,000 (nothing sent); its finish date counts the hours of the jobs ahead
  * (etaDate). kind defaults from the draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions
  * for a recommended version. Once sent, it is frozen on the order's job (offer_path2: an 'offered' job is replaced, a job
  * past 'offered' never), and the email and a Markdown brief's PDF carry its card (title, items, quote lines, the

@@ -443,7 +443,7 @@ const send = (s: ReturnType<typeof setup>, o: OrderRow, extra: Record<string, un
 
 Deno.test('owner-brief: with a quote: the worked example frozen on the job row (26900), the full version card in the email', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   const draftId = await readyDraft(s.db, o.id, { fit: 'trimmed', brief: '# P\n\n## Later, if you want it\n\n- Sharing', suggestions: [] });
   const res = await send(s, o, { draftId, quote: { ...QUOTE, items: ['Sign-in on every phone', 'Lists shared with your group'] } });
   assertEquals(res.status, 200);
@@ -465,7 +465,7 @@ Deno.test('owner-brief: with a quote: the worked example frozen on the job row (
 
 Deno.test('owner-brief: an idea that fits gives the recommended version with the draft suggestions by default', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   const draftId = await readyDraft(s.db, o.id);
   assertEquals((await send(s, o, { draftId, quote: { ...QUOTE, hours: 8 } })).status, 200);
   const job = (await s.db.path2Job(o.id))!;
@@ -473,25 +473,25 @@ Deno.test('owner-brief: an idea that fits gives the recommended version with the
   assert(emails(s.calls)[0].text.includes('The recommended version'));
   // the owner may set the kind and items
   const t = setup();
-  const p = await seed(t.db);
+  const p = await seed(t.db, { plan: 'basic' });
   const d2 = await readyDraft(t.db, p.id);
   await send(t, p, { draftId: d2, quote: { ...QUOTE, kind: 'full', items: ['Everything you asked for'] } });
   const j2 = (await t.db.path2Job(p.id))!;
   assertEquals([j2.quote.kind, j2.quote.items], ['full', ['Everything you asked for']]);
   // no draft: the full version, no items
   const u = setup();
-  const q = await seed(u.db);
+  const q = await seed(u.db, { plan: 'basic' });
   await send(u, q, { quote: QUOTE });
   assertEquals([(await u.db.path2Job(q.id))!.quote.kind, (await u.db.path2Job(q.id))!.quote.items], ['full', []]);
 });
 
 Deno.test('owner-brief: the queue ahead pushes the finish date out', async () => {
   const s = setup();
-  const ahead = await seed(s.db, { number: 1002 });
+  const ahead = await seed(s.db, { plan: 'basic', number: 1002 });
   const q24 = priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 24, rateCents: 4000, marginPct: 15, creditCents: 2400 });
   await s.db.offerPath2(ahead.id, 1, { ...q24, kind: 'full', items: [] }, '2026-12-20');
   s.db.path2Jobs[0]!.state = 'in_progress';
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   await send(s, o, { quote: QUOTE });
   // (24 + 6) / 15 weeks = 14 days after 6 Dec
   assertEquals((await s.db.path2Job(o.id))!.eta, '2026-12-20');
@@ -499,7 +499,7 @@ Deno.test('owner-brief: the queue ahead pushes the finish date out', async () =>
 
 Deno.test('owner-brief: an update replaces an offered quote at the new rate; a job past offered keeps its quote (Review Focus 3)', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   await send(s, o, { quote: QUOTE });
   s.db.ownerSettings.path2.rateCents = 5000;
   assertEquals((await send(s, o, { quote: QUOTE }, 1)).status, 200);
@@ -516,9 +516,9 @@ Deno.test('owner-brief: an update replaces an offered quote at the new rate; a j
   assertEquals((await s.db.path2Job(o.id))!.state, 'queued');
 });
 
-Deno.test('owner-brief: past our line at 30 hours is 400 past_line; a total of $0 or less is 400 bad_quote; nothing sent', async () => {
+Deno.test('owner-brief: past our line at 30 hours is 400 past_line; a total under $2 is 400 bad_quote; nothing sent', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   const r = await send(s, o, { quote: { ...QUOTE, hours: 30 } });
   assertEquals(r.status, 400);
   assertEquals(await r.json(), { error: 'past_line' });
@@ -530,7 +530,7 @@ Deno.test('owner-brief: past our line at 30 hours is 400 past_line; a total of $
 
 Deno.test('owner-brief: bad quote bodies are 400 bad_request', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   for (const quote of [5, { ...QUOTE, hours: 0 }, { ...QUOTE, hours: 61 }, { ...QUOTE, hours: '6' }, { ...QUOTE, claudeCents: -1 },
     { ...QUOTE, claudeCents: 1.5 }, { ...QUOTE, hostingCents: undefined }, { ...QUOTE, kind: 'gold' }, { ...QUOTE, items: 'x' },
     { ...QUOTE, items: ['x'.repeat(121)] }, { ...QUOTE, items: Array(11).fill('x') }, { ...QUOTE, items: [5] }]) {
@@ -543,7 +543,7 @@ Deno.test('owner-brief: bad quote bodies are 400 bad_request', async () => {
 
 Deno.test('owner-brief: paused, or no quote: no card in the email and an offered row is cancelled', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   await send(s, o, { quote: QUOTE });
   s.db.ownerSettings.path2.paused = true;
   assertEquals((await send(s, o, { quote: QUOTE }, 1)).status, 200);
@@ -561,12 +561,12 @@ Deno.test('owner-brief: paused, or no quote: no card in the email and an offered
 
 Deno.test('owner-brief: quote items never carry a newline: internal whitespace collapses to single spaces (then the 120 limit)', async () => {
   const s = setup();
-  const o = await seed(s.db);
+  const o = await seed(s.db, { plan: 'basic' });
   const res = await send(s, o, { quote: { ...QUOTE, items: ['Sign-in\non every\r\n  phone', '\tLists  shared ', '   '] } });
   assertEquals(res.status, 200);
   assertEquals((await s.db.path2Job(o.id))!.quote.items, ['Sign-in on every phone', 'Lists shared']);
   // 121 characters only because of a run of spaces is within the limit once collapsed
   const t = setup();
-  const p = await seed(t.db);
+  const p = await seed(t.db, { plan: 'basic' });
   assertEquals((await send(t, p, { quote: { ...QUOTE, items: [`${'x'.repeat(60)}   ${'y'.repeat(58)}`] } })).status, 200);
 });

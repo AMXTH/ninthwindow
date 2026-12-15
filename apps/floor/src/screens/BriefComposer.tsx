@@ -140,7 +140,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const src = drafts.find((d) => d.id === box.from) ?? offered;
   const [qFields, setQFields] = useState<QuoteFields>(() => fieldsFrom(src, view.path2));
   useEffect(() => { setQFields(fieldsFrom(src, view.path2)); }, [src?.id]); // a new draft brings its own hours and items
-  const qMode = foldMode(view.path2Settings, view.path2);
+  const qMode = foldMode(view.path2Settings, view.path2, order.plan);
   const qKind = kindOf(src);
   const quote = qMode === 'quote' && view.path2Settings ? readFields(qFields, qKind, view.path2Settings) : null;
 

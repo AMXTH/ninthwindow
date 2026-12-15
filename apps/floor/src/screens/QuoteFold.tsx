@@ -9,6 +9,8 @@ const MAX_HOURS = 60;
 const MAX_COST_DOLLARS = 10_000;
 const MAX_ITEMS = 10;
 const MAX_ITEM = 120;
+/** owner-brief refuses a total under $2 (sendBrief MIN_TOTAL_CENTS: bad_quote). */
+const MIN_TOTAL_CENTS = 200;
 /** Hours when the draft gives no estimate. */
 const DEFAULT_HOURS = 6;
 const DEFAULT_CLAUDE_DOLLARS = 15;
@@ -85,15 +87,19 @@ export function readFields(f: QuoteFields, kind: 'full' | 'recommended', s: Pick
   if (items.length > MAX_ITEMS || items.some((i) => i.length > MAX_ITEM)) {
     return { body: null, priced, problem: `Items: at most ${MAX_ITEMS} lines of ${MAX_ITEM} characters.` };
   }
-  if (priced.totalCents <= 0) return { body: null, priced, problem: 'The total must be more than $0.' };
+  if (priced.totalCents < MIN_TOTAL_CENTS) return { body: null, priced, problem: 'The total must be at least $2.' };
   if (priced.pastLine) return { body: null, priced, problem: 'Past our line' };
   return { body: { hours, claudeCents, hostingCents, kind, items }, priced, problem: null };
 }
 
-/** Which way the fold goes: priced and sent, paused, or kept (the client already chose; its quote is frozen). */
+/**
+ * Which way the fold goes: priced and sent, paused, or kept (the client already chose; its quote is frozen). 'none' (no
+ * fold, no quote sent) without settings or for an order on an old plan: Path 2 is only for plan 'basic', the $39 start.
+ */
 export type FoldMode = 'quote' | 'paused' | 'kept' | 'none';
-export const foldMode = (settings: Path2Settings | undefined, job: OwnerPath2 | null | undefined): FoldMode =>
-  !settings ? 'none' : job && job.state !== 'offered' && job.state !== 'cancelled' ? 'kept' : settings.paused ? 'paused' : 'quote';
+export const foldMode = (settings: Path2Settings | undefined, job: OwnerPath2 | null | undefined, plan: string): FoldMode =>
+  !settings || plan !== 'basic' ? 'none'
+    : job && job.state !== 'offered' && job.state !== 'cancelled' ? 'kept' : settings.paused ? 'paused' : 'quote';
 
 /**
  * The brief composer's "Full version quote" fold (or "Recommended version quote" for an idea that fits): hours, Claude

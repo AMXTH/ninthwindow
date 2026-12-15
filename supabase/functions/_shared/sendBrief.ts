@@ -27,7 +27,7 @@ export interface BriefSend {
   /** A Clickable preview order with no ok sketch: send without it (the $20 is owed). */
   withoutPreview?: boolean;
   quote?: QuoteBody | null;
-  /** The brief auto-send: recorded on the order event, and a quote we would refuse (past our line, or $0 or less) is
+  /** The brief auto-send: recorded on the order event, and a quote we would refuse (past our line, or under $2) is
    * dropped, so the brief goes out without the offer, instead of refusing the send. */
   auto?: boolean;
 }
@@ -132,9 +132,10 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
  * its lock): not_found, stale (with the order's version), wrong_stage, not_paid; then no_preview (a Clickable preview
  * order with no ok sketch, not yet sent without one, unless withoutPreview).
  *
+ * The Path 2 quote is only for plan 'basic' (the $39 start): on an old plan the quote is ignored, as if absent.
  * The Path 2 quote: a job the client already chose keeps its frozen quote and the card shows it. Otherwise, with a quote
  * and Path 2 not paused, it is priced at today's rate and margin less the $24 start (priceQuote): bad_quote when the
- * total is $0 or less, past_line over $1,000 (nothing sent), or with `auto` the quote is dropped (dropped says why) and
+ * total is under $2, past_line over $1,000 (nothing sent), or with `auto` the quote is dropped (dropped says why) and
  * the brief goes out without it. Its finish date counts the hours of the jobs ahead (etaDate). kind defaults from the
  * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
  * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
@@ -144,6 +145,9 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
  * brief_updated email (PDF attached, the card, the second chance on an expired hold) and text, and the order's
  * brief_sent alerts dismissed. A failed email or text never fails the send (emailed / texted false). Logs reason codes only.
  */
+/** A quote total under $2 is bad_quote: too small to offer as two card payments. */
+export const MIN_TOTAL_CENTS = 200;
+
 export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResult> {
   const o = await deps.db.getOrder(b.orderId);
   if (!o) return { ok: false, error: 'not_found' };
@@ -161,7 +165,8 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   let offer: { quote: Path2Quote; eta: string } | null = null;
   let dropped: 'past_line' | 'bad_quote' | null = null;
   let quoteKind: QuoteKind | null = null;
-  if (!frozen && b.quote) {
+  // Path 2 is offered only on the $39 start (plan 'basic'): an order on an old plan gets no quote (an offered one is cancelled).
+  if (!frozen && b.quote && o.plan === 'basic') {
     const settings = await deps.db.getOwnerSettings();
     if (!settings.path2.paused) {
       const draft = draftId !== null ? await deps.db.getBriefDraft(draftId) : null;
@@ -173,7 +178,7 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
         claudeCents: b.quote.claudeCents, hostingCents: b.quote.hostingCents, hours: b.quote.hours,
         rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct, creditCents: START_CREDIT_CENTS,
       });
-      const refused = priced.totalCents <= 0 ? 'bad_quote' : priced.pastLine ? 'past_line' : null;
+      const refused = priced.totalCents < MIN_TOTAL_CENTS ? 'bad_quote' : priced.pastLine ? 'past_line' : null;
       if (refused && !b.auto) return { ok: false, error: refused };
       if (refused) dropped = refused;
       else offer = { quote: { ...priced, kind, items }, eta: etaDate(now, await deps.db.path2HoursAhead(), priced.hours, settings.path2.weeklyHours) };

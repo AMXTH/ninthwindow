@@ -166,6 +166,15 @@ Deno.test('order-full: wrong stage or no offer -> 409, nothing touched', async (
   assertEquals(await call(b), [409, { error: 'no_offer' }]);
 });
 
+Deno.test('order-full on an old-plan order (even with an offered job) -> 409 no_offer: the hold kept, no job chosen', async () => {
+  const { s, o } = await offered({ plan: 'two_weeks', hold_cents: 8400 });
+  assertEquals(await call(s), [409, { error: 'no_offer' }]);
+  assertEquals([s.calls, o.stage, o.payment_state], [[], 'brief', 'held']);
+  assertEquals((await s.db.path2Job(o.id))!.state, 'offered');
+  assertEquals(await s.db.chooseFull(o.id), 'no_offer', 'the fake choose_full refuses too (as 0036)');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'full_chosen').length, 0);
+});
+
 Deno.test('order-full: a bad token is 404, a bad body 400', async () => {
   const s = setupOrder();
   assertEquals((await full(s.deps)(post({ orderToken: 'nope' }))).status, 404);

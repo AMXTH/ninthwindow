@@ -492,11 +492,27 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 3. Only then place a test order.
 
 **Database changes, applied in this order** (the workflow does it): `0030_two_paths`, `0031_brief_auto`,
-`0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`.
+`0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`, `0035_brief_auto_since`, `0036_choose_full_basic`.
 
 - `0031` adds a job that runs every 10 minutes (`ninthwindow-brief-auto`) and calls the hourly function with
   `{"job":"brief-auto"}`. It uses the Vault entries `hourly_url` and `cron_secret` you already set for the hourly job,
   so **nothing new to set up**. If the hourly job works, this one does.
+
+- `0035` records the moment it was applied (`settings.brief_auto_since`). **Drafts that were ready before the deploy
+  are never sent by themselves:** for every order still waiting for its first brief at deploy time, send the brief by
+  hand from the Floor as before. Only drafts finished after the deploy send themselves after 3 hours.
+- `0036`: only `basic` orders (the $39 start) can choose the full version. Orders on the old plans get no quote with
+  their brief, and the Floor shows no quote box for them.
+
+**What you will notice around the deploy:**
+
+- **Orders placed before the deploy get the 24-hour promise.** An order placed under the old 72-hour brief promise
+  that is still waiting for its brief now shows a "due by" date 24 hours after it was placed, and the brief-due alert
+  rings on that date (it may ring at once for an order more than a day old). Send those briefs first.
+- **Between the database step and the function deploy** (a few minutes inside Deploy Supabase), the new 10-minute job
+  already calls the old hourly function, which does not know `{"job":"brief-auto"}` and runs its usual hourly steps
+  instead, up to every 10 minutes. That is harmless: every hourly step only acts once per order. It stops as soon as
+  the new hourly function is deployed.
 
 **New function:** `order-full` (the client's "Build the full version" tap and the first-half page).
 

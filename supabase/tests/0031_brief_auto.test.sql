@@ -13,6 +13,8 @@ select throws_ok($$update settings set brief_auto_hours = 24 where id = 1$$, '23
 select throws_ok($$update settings set brief_auto_hours = null where id = 1$$, '23502', null, 'brief_auto_hours null refused');
 select lives_ok($$update settings set brief_auto_hours = 23 where id = 1$$, 'brief_auto_hours 23 accepted');
 update settings set brief_auto_hours = 3 where id = 1;
+-- 0035: only drafts finished since brief_auto_since are auto-sent; this test's drafts finished before the migration ran
+update settings set brief_auto_since = now() - interval '1 day' where id = 1;
 
 -- orders (all paid unless said): b1 draft ready 1 h 30 min ago (due in 1 h 30 min: listed); b2 draft ready 30 min ago (due in
 -- 2 h 30 min: not yet); b3 draft failed; b4 draft 1 ready, a Redraft running; b5 brief already sent (stage brief); b6 not

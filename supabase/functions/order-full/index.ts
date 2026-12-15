@@ -36,7 +36,8 @@ async function releaseForFull(deps: Deps, orderId: string): Promise<void> {
 /**
  * POST { orderToken }: the client picks the full (or recommended) version from the brief's quote.
  *   1. choose_full (SQL, row locks): stage brief + an offered job -> stage full_build, job 'awaiting_first' while a slot
- *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer, or 409 busy
+ *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer (also on
+ *      an order whose plan is not 'basic', 0036), or 409 busy
  *      while the $39 approval's capture (or a release) is in flight (0033), so a choice never strands a capture.
  *   2. The $24 hold is released (releaseForFull); the owner hears of it (alert full_chosen, deduped per order).
  *   3. awaiting_first: { state, payUrl } with the first half's Checkout page (halfUrl, _shared/path2Pay.ts). queued:

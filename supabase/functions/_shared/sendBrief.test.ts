@@ -50,7 +50,7 @@ Deno.test('sendBrief: a quote past our line is refused for the owner, but an aut
   assertEquals(s.db.orderEvents.find((e) => e.kind === 'brief_sent')?.detail.auto, true, 'the event records auto: true');
 });
 
-Deno.test('sendBrief: an auto-send with a quote we would call invalid ($0 or less) goes out without the offer', async () => {
+Deno.test('sendBrief: an auto-send with a quote we would call invalid (under $2) goes out without the offer', async () => {
   const s = setup();
   s.db.ownerSettings.path2.rateCents = 0;
   const o = await seed(s.db);
@@ -107,4 +107,35 @@ Deno.test('sendBrief: refusals: not_found, stale (with the version), wrong_stage
   const q = await seed(s.db, { add_preview: true, sketch_url: null, preview_refund: null });
   assertEquals(await sendBrief(s.deps, { orderId: q.id, expectedVersion: 0, markdown: '# B', auto: true }), { ok: false, error: 'no_preview' });
   assertEquals(s.db.briefs.length, 0);
+});
+
+Deno.test('sendBrief: an order on an old plan never gets a Path 2 quote: none frozen, an offered one cancelled, no card', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'two_weeks' });
+  await s.db.offerPath2(o.id, 1, {
+    claudeCents: 1500, hostingCents: 0, hours: 5, rateCents: 4000, marginPct: 15, creditCents: 2400, laborCents: 20000,
+    subtotalCents: 21500, marginCents: 3225, totalCents: 22300, halfCents: 11200, pastLine: false, kind: 'full', items: [],
+  }, '2026-12-19');
+  const r = await sendBrief(s.deps, {
+    orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote: { hours: 5, claudeCents: 1500, hostingCents: 0, kind: 'full', items: ['Sync'] },
+  });
+  assert(r.ok);
+  assertEquals([r.offered, r.dropped], [false, null]);
+  assertEquals(s.db.path2Jobs.map((j) => j.state), ['cancelled'], 'the old offer is cancelled, no new one');
+  const [mail] = client(s);
+  assert(!/full version|Total:|Estimated finish/.test(mail.text), 'no card');
+});
+
+Deno.test('sendBrief: a total under $2 is bad_quote (refused for the owner, dropped for an auto-send)', async () => {
+  const s = setup();
+  // 1 hour at $22, no margin, $3 Claude use, less the $24 start: $1 total
+  s.db.ownerSettings.path2.rateCents = 2200;
+  s.db.ownerSettings.path2.marginPct = 0;
+  const o = await seed(s.db);
+  const quote = { hours: 1, claudeCents: 300, hostingCents: 0 };
+  assertEquals(await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote }), { ok: false, error: 'bad_quote' });
+  const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote, auto: true });
+  assert(r.ok);
+  assertEquals([r.dropped, r.offered], ['bad_quote', false]);
+  assertEquals(s.db.path2Jobs.length, 0);
 });

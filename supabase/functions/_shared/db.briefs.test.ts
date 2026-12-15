@@ -99,7 +99,7 @@ Deno.test('createDb: offer_path2 and cancel_path2_offer rpc; path2_jobs reads', 
 // Plan 4a Task 7: the client chooses the full version (choose_full, 0030) and the first half's Checkout session
 Deno.test('fake chooseFull mirrors choose_full: awaiting_first while a slot is free, queued when full, repeat answers the state', async () => {
   const db = createFakeDb(() => T0);
-  const a = await seedOrder(db);
+  const a = await seedOrder(db, { plan: 'basic' });
   assertEquals(await db.chooseFull(a.id), 'no_offer');
   await db.offerPath2(a.id, 1, quote(26900), '2026-12-18');
   assertEquals(await db.chooseFull(a.id), 'awaiting_first');
@@ -107,27 +107,27 @@ Deno.test('fake chooseFull mirrors choose_full: awaiting_first while a slot is f
   assertEquals(await db.chooseFull(a.id), 'awaiting_first', 'a double tap answers the current state');
   assertEquals(db.orderEvents.filter((e) => e.kind === 'full_chosen').length, 1);
   // two jobs in progress fill the default two slots
-  const b = await seedOrder(db, { number: 1002 });
+  const b = await seedOrder(db, { plan: 'basic', number: 1002 });
   await db.offerPath2(b.id, 2, quote(26900), '2026-12-18');
   db.path2Jobs.at(-1)!.state = 'in_progress';
-  const c = await seedOrder(db, { number: 1003 });
+  const c = await seedOrder(db, { plan: 'basic', number: 1003 });
   await db.offerPath2(c.id, 3, quote(26900), '2026-12-18');
   assertEquals(await db.chooseFull(c.id), 'queued');
-  const d = await seedOrder(db, { number: 1004, stage: 'approved' });
+  const d = await seedOrder(db, { plan: 'basic', number: 1004, stage: 'approved' });
   assertEquals(await db.chooseFull(d.id), 'wrong_stage');
 });
 
 Deno.test('fake chooseFull mirrors choose_full (0033): busy while the $39 capture (or a release) is in flight, nothing written', async () => {
   const db = createFakeDb(() => T0);
   for (const [i, ps] of ['capturing', 'captured', 'releasing'].entries()) {
-    const o = await seedOrder(db, { number: 1100 + i, payment_state: ps });
+    const o = await seedOrder(db, { plan: 'basic', number: 1100 + i, payment_state: ps });
     await db.offerPath2(o.id, 10 + i, quote(26900), '2026-12-18');
     assertEquals(await db.chooseFull(o.id), 'busy', ps);
     assertEquals([o.stage, db.path2Jobs.at(-1)!.state], ['brief', 'offered']);
   }
   assertEquals(db.orderEvents.filter((e) => e.kind === 'full_chosen').length, 0);
   // a repeat after the choice went through still answers the job's state, whatever the release is doing
-  const r = await seedOrder(db, { number: 1200 });
+  const r = await seedOrder(db, { plan: 'basic', number: 1200 });
   await db.offerPath2(r.id, 20, quote(26900), '2026-12-18');
   assertEquals(await db.chooseFull(r.id), 'awaiting_first');
   r.payment_state = 'releasing';

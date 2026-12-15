@@ -573,9 +573,10 @@ export interface Db {
   path2Job(orderId: string): Promise<Path2Job | null>;
   /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
   path2HoursAhead(): Promise<number>;
-  /** SQL choose_full (0030, 0033; row locks): the client picks the full version. Answers the job's new state
-   * ('awaiting_first' or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer', or 'busy' while the $39
-   * approval's capture (or a release) is in flight at stage brief. Leaves payment_state alone. */
+  /** SQL choose_full (0030, 0033, 0036; row locks): the client picks the full version. Answers the job's new state
+   * ('awaiting_first' or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer' ('no_offer' too for an
+   * order whose plan is not 'basic'), or 'busy' while the $39 approval's capture (or a release) is in flight at stage
+   * brief. Leaves payment_state alone. */
   chooseFull(orderId: string): Promise<string>;
   /** Saves a half's Checkout session on the order's job, only while the column still holds `prev` (null: none yet), so
    * two calls never save two sessions. True when saved. */
@@ -592,7 +593,7 @@ export interface Db {
   path2Paid(orderId: string, half: 'first' | 'second', amountCents: number, sessionId: string): Promise<Path2PaidOutcome>;
   /** How many Path 2 jobs are in progress (awaiting_first, in_progress, awaiting_second): the slots in use. */
   path2Busy(): Promise<number>;
-  /** SQL brief_auto_due (0031), soonest first. */
+  /** SQL brief_auto_due (0031, 0035: only drafts finished since settings.brief_auto_since), soonest first. */
   briefAutoDue(): Promise<BriefAutoDue[]>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
@@ -1403,7 +1404,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   orders: OrderRow[];
   orderEvents: FakeOrderEvent[];
   stripeEvents: Map<string, { type: string; processed_at: string | null }>;
-  settings: { prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number; handover_extra: string };
+  settings: {
+    prices: unknown; paid_orders_count: number; founding_limit: number; auto_build_hours: number | null; handover_auto_hours: number;
+    handover_extra: string; brief_auto_since: string;
+  };
   objects: Set<string>;
   ownerAlerts: OwnerAlertRow[];
   /** The owner's settings, but for handoverAutoHours and handoverExtra (in `settings`). */
@@ -1438,6 +1442,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const settings = {
     prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 3 as number | null,
     handover_auto_hours: 3, handover_extra: '',
+    /** 0035: the brief auto-send lists only drafts finished at or after this (the deploy). The fake starts at the epoch. */
+    brief_auto_since: '1970-01-01T00:00:00.000Z',
   };
   const builds: BuildRow[] = [];
   const rounds: RoundRow[] = [];
@@ -2698,13 +2704,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
         .reduce((n, j) => n + hoursOf(j.quote), 0));
     },
-    // Mirrors SQL choose_full (0030, 'busy' from 0033; pgTAP tests the real one).
+    // Mirrors SQL choose_full (0030, 'busy' from 0033, plan 'basic' only from 0036; pgTAP tests the real one).
     chooseFull(orderId) {
       const o = orders.find((x) => x.id === orderId);
       const j = path2Jobs.find((x) => x.order_id === orderId);
       if (!o) return Promise.resolve('no_offer');
       if (o.stage === 'full_build') return Promise.resolve(j ? j.state : 'wrong_stage');
       if (o.stage !== 'brief') return Promise.resolve('wrong_stage');
+      if (o.plan !== 'basic') return Promise.resolve('no_offer');
       if (['capturing', 'captured', 'releasing'].includes(o.payment_state ?? '')) return Promise.resolve('busy');
       if (!j || j.state !== 'offered') return Promise.resolve('no_offer');
       const busy = path2Jobs.filter((x) => ['awaiting_first', 'in_progress', 'awaiting_second'].includes(x.state)).length;
@@ -2787,7 +2794,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     path2Busy() {
       return Promise.resolve(path2Jobs.filter((x) => (PATH2_BUSY as readonly string[]).includes(x.state)).length);
     },
-    // Mirrors SQL brief_auto_due (0031; pgTAP tests the real one).
+    // Mirrors SQL brief_auto_due (0031, the brief_auto_since cutoff from 0035; pgTAP tests the real one).
     briefAutoDue() {
       const out: BriefAutoDue[] = [];
       for (const o of orders) {
@@ -2795,6 +2802,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (o.add_preview && !o.sketch_url && !o.preview_refund) continue; // the owner chooses "Send without the preview?"
         const d = briefDrafts.filter((x) => x.order_id === o.id).sort((a, b) => b.n - a.n)[0];
         if (!d || d.status !== 'ready' || !d.finished_at) continue;
+        if (new Date(d.finished_at).getTime() < new Date(settings.brief_auto_since).getTime()) continue; // 0035: ready before the deploy
         if (briefs.some((b) => b.order_id === o.id && b.created_at >= d.created_at)) continue;
         const due = new Date(d.finished_at).getTime() + ownerSettings.briefAutoHours * HOUR;
         if (due - 2 * HOUR > now().getTime()) continue;

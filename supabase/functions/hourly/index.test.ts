@@ -1055,6 +1055,31 @@ Deno.test('briefAuto: an idea that fits offers the recommended version with the 
   assertEquals(autoAlerts(t).map((a) => a[2]), [`Brief sent by itself: #${p.number}`]);
 });
 
+Deno.test('briefAuto: an order on an old plan gets its brief with no Path 2 quote', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0);
+  o.plan = 'two_weeks';
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  const r = await runBriefAuto(s);
+  assertEquals(r.body.steps.briefAuto.sent, 1);
+  assertEquals([s.db.briefs.length, s.db.path2Jobs.length], [1, 0]);
+  assert(!s.mailText.some((t) => /full version|Total:|Estimated finish/.test(t)), 'no card in the client email');
+});
+
+Deno.test('briefAuto: a draft that was ready before settings brief_auto_since (the deploy) is never auto-sent or reminded', async () => {
+  const s = setup();
+  await autoOrder(s, T0);
+  s.db.settings.brief_auto_since = new Date(T0.getTime() + M).toISOString(); // deployed a minute after the draft was ready
+  for (const min of [60, 150, 180, 600]) {
+    s.setClock(new Date(T0.getTime() + min * M));
+    assertEquals((await runBriefAuto(s)).body.steps.briefAuto.due, 0, `+${min}m`);
+  }
+  assertEquals([s.db.briefs.length, autoAlerts(s).length], [0, 0]);
+  // a draft finished at the cutoff counts
+  s.db.settings.brief_auto_since = T0.toISOString();
+  assertEquals((await runBriefAuto(s)).body.steps.briefAuto.sent, 1);
+});
+
 Deno.test('briefAuto: a failed or running draft sends nothing and rings nothing', async () => {
   for (const status of ['failed', 'running'] as const) {
     const s = setup();
