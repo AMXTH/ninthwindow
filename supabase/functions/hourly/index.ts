@@ -6,7 +6,7 @@ import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
-import { draftFailedAlert, kickInBackground, laterItems } from '../_shared/briefDraft.ts';
+import { draftFailedAlert, kickInBackground, laterItems, oneLine } from '../_shared/briefDraft.ts';
 import { type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
 import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
@@ -83,7 +83,7 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               version with its "Later, if you want it" bullets, one that fits the recommended version with its
  *               suggestions. brief_auto_sent:<draft> rings "Brief sent by itself: #<n>", or "Sent without the full
  *               version (past our line): #<n>" / "Sent without the offer (quote invalid): #<n>" when the quote was
- *               dropped. A send the order refuses (the owner sent first: stale or wrong_stage) is skipped; one that
+ *               dropped. The auto-send is only the first brief (expectedVersion 0): an order no longer 'submitted', or one sendBrief refuses (stale, wrong_stage: the owner sent first) is skipped, with no send and no alert; one that
  *               throws is failed, rings stuck brief_auto_failed:<draft> "brief auto-send failed" once, and is tried
  *               again on the next run. A draft that is not ready (failed or running) is never auto-sent. Counts
  *               { due, reminded, sent, skipped, failed } (+ deferred past the budget).
@@ -536,21 +536,22 @@ async function briefAuto(deps: Deps, run: Run) {
     }
     try {
       const [o, d] = await Promise.all([deps.db.getOrder(row.orderId), deps.db.getBriefDraft(row.draftId)]);
-      if (!o || !d || d.order_id !== o.id || d.status !== 'ready' || !d.brief_md) {
+      // auto-send is only ever the first brief: an order past 'submitted' (the owner sent first) is skipped, never updated
+      if (!o || !d || d.order_id !== o.id || d.status !== 'ready' || !d.brief_md || o.stage !== 'submitted') {
         c.skipped++;
         continue;
       }
       const kind = d.fit === 'fits' ? 'recommended' as const : 'full' as const;
       const quote: QuoteBody | null = d.estimate_hours ? {
         hours: d.estimate_hours, claudeCents: AUTO_CLAUDE_CENTS, hostingCents: 0, kind,
-        items: kind === 'recommended' ? d.suggestions ?? [] : laterItems(d.brief_md),
+        items: kind === 'recommended' ? (d.suggestions ?? []).map(oneLine).filter(Boolean) : laterItems(d.brief_md),
       } : null;
       const r = await sendBrief(deps, {
-        orderId: o.id, expectedVersion: o.brief_version ?? 0, markdown: d.brief_md, draftId: d.id,
+        orderId: o.id, expectedVersion: 0, markdown: d.brief_md, draftId: d.id,
         ...(d.build_plan ? { buildPlan: d.build_plan } : {}), quote, auto: true,
       });
       if (!r.ok) {
-        c.skipped++; // the owner sent it first (stale, wrong_stage), or the order cannot take a brief now
+        c.skipped++; // the owner sent first (stale: version moved past 0; wrong_stage), or the order cannot take a brief now
         continue;
       }
       c.sent++;

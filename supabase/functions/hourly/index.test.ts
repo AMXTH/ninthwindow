@@ -993,6 +993,26 @@ Deno.test('briefAuto: an owner send at 13:30 stops the 14:30 reminder and the au
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_sent').map((e) => e.detail.auto), [false]);
 });
 
+Deno.test('briefAuto: the owner sends after briefAutoDue was read: skipped, one brief, no "sent by itself" alert', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0);
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  const real = s.db.getOrder.bind(s.db);
+  let sent = false;
+  s.db.getOrder = async (id: string) => {
+    if (!sent) {
+      sent = true;
+      await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# By hand', pdfPath: `${o.id}/v1-x.pdf`, force: false, draftId: 1 });
+    }
+    return real(id);
+  };
+  const r = await runBriefAuto(s);
+  assertEquals([r.body.steps.briefAuto.due, r.body.steps.briefAuto.sent, r.body.steps.briefAuto.skipped], [1, 0, 1]);
+  assertEquals(s.db.briefs.length, 1);
+  assertEquals(s.db.briefs[0].markdown, '# By hand');
+  assertEquals(autoAlerts(s).filter((a) => a[0] === 'brief_auto_sent'), []);
+});
+
 Deno.test('briefAuto: a 30-hour estimate sends with no Path 2 card and rings "past our line"', async () => {
   const s = setup();
   const F = T0;

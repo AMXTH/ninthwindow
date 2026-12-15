@@ -7,6 +7,7 @@ import { sendText, textBody } from './sms.ts';
 import { raiseAlert, RESOLVED_BY } from './alerts.ts';
 import { hasTokenSecret, orderToken } from './orderToken.ts';
 import { dayLine, deadline, orderLink } from './orders.ts';
+import { oneLine } from './briefDraft.ts';
 
 /** The owner's Path 2 quote for a brief (owner-brief checks its shape; the auto-send builds it from the draft). */
 export type QuoteBody = { hours: number; claudeCents: number; hostingCents: number; kind?: QuoteKind; items?: string[] };
@@ -167,7 +168,7 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
       const mine = draft && draft.order_id === o.id ? draft : null;
       const kind: QuoteKind = b.quote.kind ?? (mine?.fit === 'fits' ? 'recommended' : 'full');
       quoteKind = kind;
-      const items = b.quote.items ?? (kind === 'recommended' ? mine?.suggestions ?? [] : []);
+      const items = b.quote.items ?? (kind === 'recommended' ? (mine?.suggestions ?? []).map(oneLine).filter(Boolean) : []);
       const priced = priceQuote({
         claudeCents: b.quote.claudeCents, hostingCents: b.quote.hostingCents, hours: b.quote.hours,
         rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct, creditCents: START_CREDIT_CENTS,
