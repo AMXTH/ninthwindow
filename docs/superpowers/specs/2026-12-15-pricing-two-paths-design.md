@@ -45,6 +45,7 @@ The handover is today's (installable app, handover zip with `Start here.html` an
 - The quote shows each line ("Review and setup, 6 hours"), then the $24 credit, then the total.
 - Underneath, a **comparison** with doing it yourself (an AI subscription's monthly cost and a rough count of hours), so the client sees the saving.
 - **Who builds it (owner decision):** the owner, with Claude Code in the cloud, driven from the phone. The client creates their own Supabase account and invites the owner, so it is theirs from day one. This plan covers the quote, the payments and the Path 2 order stage; teaching the robot backend builds is a later plan.
+- **Protecting the owner's time (owner decision):** a Floor switch "Quotes open / paused" and a limit on open Path 2 jobs (a Floor setting, starting at 2, can be raised to 3 once real hours are known). When quotes are paused or full, the brief still offers Path 1 and the quote offer reads "back soon".
 - Scope and inclusions start from the earlier "bigger-project tier" proposal: sign-in and data synced across devices, sharing with a small group, up to about 10 screens and 2-3 main jobs, the client's own Supabase project in their name. Not included: payments, app-store publishing, public launch, sensitive data.
 - Owner-approved: Path 2 includes **2 weeks of changes** (bigger builds need a settling-in period that Path 1 does not); payment is **half up front, half when the client is happy** (a card hold lasts about 7 days, too short for a bigger build); jobs quoting over about $1,000 are past our line and we say so.
 - Worked example: $15 Claude + $0 hosting (client's own free Supabase) + 6 h × $40 = $255; × 1.15 = $293; less $24 = **$269**. At 12 hours: about $570. So typical quotes land around **$300-600**.
@@ -86,7 +87,7 @@ From the earlier tier proposal, carried over:
 
 - Prices: settings and checkout move to one $15 fee + $24 hold; the plan dial screen becomes a single price; the three plans and founding tier leave the client site.
 - Brief and order page: the brief carries the two paths; the order page gets "Build it ($24)", "Get a quote" and "No thanks" in place of approve/decline. Revision rounds are switched off for Path 1.
-- Floor: a quote builder (Claude use estimate, hours, rate, margin, credit) and sending the quote; a Path 2 order stage with the half-up-front payment.
+- Floor: the Quotes open / paused switch and the open-jobs limit; a quote builder (Claude use estimate, hours, rate, margin, credit) and sending the quote; a Path 2 order stage with the half-up-front payment.
 - Studio: the starter app; Sonnet pinned for builds with an Opus rescue; the handover adds the notes harness, Send to my AI and the Claude Code mod.
 - Clickable preview: removed from the client site and Floor.
 - Questionnaire changes above.
