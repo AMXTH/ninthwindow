@@ -46,7 +46,7 @@ The brief (field "brief", Markdown, for the client):
 - When the idea is bigger than the scope cap allows, shape a first version that fits and end the brief with a section whose heading is exactly "## ${LATER_HEADING}", listing what was left out.
 
 The build plan (field "buildPlan", Markdown, for the robot only):
-- The screens (at most 5 main ones; settings and about do not count), the data kept on the phone, the hero gadget, the second layer, the reusable pieces, the tests (every screen has one), and the 0 to 2 mints on the pillow from the house style that suit this app.
+- A first line that starts "Look:" and names the visual style that suits this client (see "The look" in the house style; tactile-gadget-ui only when it says so), then the screens (at most 5 main ones; settings and about do not count), the data kept on the phone, the hero gadget, the second layer, the reusable pieces, the tests (every screen has one), and the 0 to 2 mints on the pillow from the house style that suit this app.
 
 The other fields:
 - "fit": "fits" when the whole idea fits the scope cap, "trimmed" when something moved to "${LATER_HEADING}".

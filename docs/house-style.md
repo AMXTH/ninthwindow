@@ -4,7 +4,7 @@ Every NinthWindow app is different: its subject, colours, words and gadgets come
 
 Two readers use it:
 
-- **The draft writer** (Claude, writing the brief and the build plan for an order). Use it to shape the idea, keep it inside the scope cap, and name the hero gadget, the second layer and the mints in the build plan.
+- **The draft writer** (Claude, writing the brief and the build plan for an order). Use it to shape the idea, keep it inside the scope cap, and name the look, the hero gadget, the second layer and the mints in the build plan.
 - **The studio robot** (Claude, building the app). Use it for how the app looks, feels and is made.
 
 For the robot, the studio's `CLAUDE.md` comes first. Where this page and `CLAUDE.md` disagree, `CLAUDE.md` wins. Where this page and the build plan disagree on what to build, the build plan wins; this page decides how it is built.
@@ -33,14 +33,23 @@ The app does not end with us. A developer, or the client's own AI, should be gla
 - Plain TypeScript types for the app's data, in one place.
 - A beginner should be able to read any one file in a few minutes and know what it does.
 
+## The look: the client's, not ours
+
+Every app gets the visual style that suits its client and subject. NinthWindow's care shows in the craft, not in one look stamped on every app. Working in many styles is part of the job.
+
+- Pick the style from what the client said they like, their references and the subject: clean and calm, bold and graphic, soft and friendly, editorial, playful and illustrated, dark and focused, and so on.
+- **The tactile hardware look (`## tactile-gadget-ui` below) is one style among many, and a rare one.** Use it only when the client asks for a physical, device-like, skeuomorphic or retro-gear feel, or the subject is itself hardware (music gear, cameras, instruments, toys). Expect it on roughly 1 client app in 10 to 20. When in doubt, choose another style.
+- The draft writer states the look in the build plan in one line that starts `Look:`, for example `Look: clean and calm, white with soft blues, flat cards, rounded type`. It names tactile-gadget-ui on that line only when the rule above calls for it.
+- The robot builds the look the `Look:` line names, and uses tactile-gadget-ui only when that line names it. With no `Look:` line, it picks a clean style that suits the subject, not the tactile one.
+
 ## One hero gadget
 
-Every app has at least one out-of-the-ordinary device at its heart: the thing people remember and want to show a friend. It is not a form or a list with a nicer font. It is an object you could imagine picking up.
+Every app has at least one out-of-the-ordinary control at its heart: the thing people remember and want to show a friend. It is not a form or a list with a nicer font. It is made in the app's own look: a physical-feeling device in a tactile app, a bold animated dial in a graphic one, a calm sliding card in a minimal one.
 
 - It comes from the client's subject. A plant app might have a moisture gauge you tap to "water"; a practice timer might have a latching key and a rolling counter; a recipe app might have a deck of index cards. Never bring in a gadget from another app's world.
 - It uses the client's colours and fonts, not NinthWindow's.
 - It does the app's main job. The hero gadget is how you use the app, not decoration beside it.
-- It has depth: light, shadow, material and a satisfying response to touch (see `## tactile-gadget-ui` below).
+- It answers a touch in a way that feels good, in the app's look (light, shadow and material only when the look is tactile; see `## tactile-gadget-ui` below).
 - The owner's own apps (Ear Candy, Idea Deck, Stem-Spitter, Eight Windows) show the spirit: playful, solid, made with care. Take the spirit only. Never copy their gadgets, layouts or names.
 
 The draft writer names the hero gadget in the brief in one or two sentences, so the owner can critique it before anything is built.
@@ -106,6 +115,8 @@ Rules, with no exceptions:
 - Any maths shown is true and stated as maths. No claims of luck, meaning or mystery.
 
 ## tactile-gadget-ui
+
+**Only when the build plan's `Look:` line names it** (see `## The look` above): mainly for the owner's own product suite, and rare in client work.
 
 The owner's skill for making controls look and behave like well-made physical gadgets. It sets how things are lit, what they seem made of, how deep they sit and how they answer a touch. It carries no subject of its own: what the gadgets are comes from the client's app, and the colours and fonts stay the client's. The robot has the full skill and its CSS recipes; this is the short version.
 
