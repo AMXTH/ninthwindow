@@ -284,12 +284,15 @@ async function emailPath2(deps: Deps, o: OrderRow, template: 'path2_started' | '
  */
 async function path2Action(deps: Deps, o: OrderRow, action: string, origin: string | null): Promise<Response> {
   if (action === 'path2_cancel') {
-    const before = await deps.db.path2Job(o.id);
     const out = await deps.db.path2Cancel(o.id);
     if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
-    if (out === 'cancelled' && before?.state === 'awaiting_first' && before.firstSession) {
-      await createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch).expireCheckoutSession(before.firstSession)
-        .catch(() => console.warn('path2_expire_failed'));
+    if (out === 'cancelled') {
+      // Read after the cancel (a cancelled job takes no new session), so a session order-full made meanwhile is still expired.
+      const after = await deps.db.path2Job(o.id);
+      const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
+      for (const sid of new Set([after?.firstSession, after?.secondSession])) {
+        if (sid) await stripe.expireCheckoutSession(sid).catch(() => console.warn('path2_expire_failed'));
+      }
     }
     return json({ state: 'cancelled' }, 200, origin);
   }

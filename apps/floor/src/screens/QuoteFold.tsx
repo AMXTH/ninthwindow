@@ -44,9 +44,8 @@ export type QuoteFields = { hours: string; claude: string; hosting: string; item
 /** What owner-brief takes as `quote`. */
 export type QuoteBody = { hours: number; claudeCents: number; hostingCents: number; kind: 'full' | 'recommended'; items: string[] };
 
-/** The quote's kind follows the draft: an idea that fits (or one with suggestions) gets the recommended version. */
-export const kindOf = (d: BriefDraft | null | undefined): 'full' | 'recommended' =>
-  d && (d.fit === 'fits' || (d.suggestions?.length ?? 0) > 0) ? 'recommended' : 'full';
+/** The quote's kind follows the draft's fit, as owner-brief's server default does: 'fits' gets the recommended version, else full. */
+export const kindOf = (d: BriefDraft | null | undefined): 'full' | 'recommended' => (d?.fit === 'fits' ? 'recommended' : 'full');
 
 /**
  * The fields prefilled from a draft: its hours estimate (else 6), $15 Claude use, no hosting, and its items by kind. A
@@ -102,9 +101,9 @@ export const foldMode = (settings: Path2Settings | undefined, job: OwnerPath2 | 
  * $1,000 it says "Past our line" (the composer turns Send off). Paused: "Full-version offers are paused", nothing to fill
  * in. A job the client already chose keeps its frozen quote.
  */
-export function QuoteFold({ mode, kind, fields, onFields, include, onInclude, settings }: {
+export function QuoteFold({ mode, kind, fields, onFields, settings }: {
   mode: FoldMode; kind: 'full' | 'recommended'; fields: QuoteFields; onFields: (f: QuoteFields) => void;
-  include: boolean; onInclude: (on: boolean) => void; settings: Path2Settings | undefined;
+  settings: Path2Settings | undefined;
 }) {
   const ids = { hours: useId(), claude: useId(), hosting: useId(), items: useId() };
   if (mode === 'none' || !settings) return null;
@@ -118,12 +117,6 @@ export function QuoteFold({ mode, kind, fields, onFields, include, onInclude, se
       {mode === 'kept' && <p className="nw-sm">The client chose the full version: its quote is kept as it was sent.</p>}
       {mode === 'quote' && (
         <>
-          <label className="fl-check">
-            <input type="checkbox" checked={include} onChange={(e) => onInclude(e.target.checked)} />
-            <span>Send the quote with the brief</span>
-          </label>
-          {include && (
-            <>
               <div className="fl-quote__row">
                 <div>
                   <label className="nw-label" htmlFor={ids.hours}>Hours</label>
@@ -150,8 +143,6 @@ export function QuoteFold({ mode, kind, fields, onFields, include, onInclude, se
               )}
               <p className="nw-sm">At ${settings.rateCents / 100} an hour and {settings.marginPct}% margin, less the $24 start.</p>
               {read.problem && <p className="nw-error" role="alert">{read.problem}</p>}
-            </>
-          )}
         </>
       )}
     </details>

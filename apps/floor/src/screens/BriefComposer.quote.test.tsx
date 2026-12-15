@@ -86,6 +86,23 @@ describe('BriefComposer: the full version quote', () => {
     expect(sentQuote()).toEqual({ hours: 6, claudeCents: 1500, hostingCents: 0, kind: 'recommended', items: ['One', 'Two'] });
   });
 
+  it('there is no tick box to leave the quote out: the quote is always sent unless paused', async () => {
+    render(view());
+    expect(host.textContent).not.toContain('Send the quote with the brief');
+    expect(host.querySelector('.fl-quote input[type="checkbox"]')).toBeNull();
+    act(() => sendKey().click());
+    await flush();
+    expect(sentQuote()).toMatchObject({ kind: 'full' });
+  });
+
+  it('a draft with suggestions that does not fit is a full quote; only "fits" is recommended', async () => {
+    render(view({ drafts: [draft({ fit: 'trimmed', suggestions: ['Streaks'] })] }));
+    expect(host.textContent).toContain('Full version quote');
+    act(() => sendKey().click());
+    await flush();
+    expect(sentQuote().kind).toBe('full');
+  });
+
   it('paused: "Full-version offers are paused" and no quote is sent', async () => {
     render(view({ path2Settings: { ...SETTINGS, paused: true } }));
     expect(host.textContent).toContain('Full-version offers are paused');

@@ -139,11 +139,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   /** The draft the quote follows: the one the box's text came from, else the newest ready one. */
   const src = drafts.find((d) => d.id === box.from) ?? offered;
   const [qFields, setQFields] = useState<QuoteFields>(() => fieldsFrom(src, view.path2));
-  const [qInclude, setQInclude] = useState(true);
   useEffect(() => { setQFields(fieldsFrom(src, view.path2)); }, [src?.id]); // a new draft brings its own hours and items
   const qMode = foldMode(view.path2Settings, view.path2);
   const qKind = kindOf(src);
-  const quote = qMode === 'quote' && qInclude && view.path2Settings ? readFields(qFields, qKind, view.path2Settings) : null;
+  const quote = qMode === 'quote' && view.path2Settings ? readFields(qFields, qKind, view.path2Settings) : null;
 
   // A draft that lands while the screen is open (the 10 s look-again) meets the box as on arrival.
   useEffect(() => {
@@ -314,7 +313,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           onChange={(e) => { const p = e.target.value; setBox((b) => ({ ...b, plan: p })); setDone(null); }} />
       </div>
 
-      <QuoteFold mode={qMode} kind={qKind} fields={qFields} onFields={setQFields} include={qInclude} onInclude={setQInclude}
+      <QuoteFold mode={qMode} kind={qKind} fields={qFields} onFields={setQFields}
         settings={view.path2Settings} />
 
       <div className="fl-keys">

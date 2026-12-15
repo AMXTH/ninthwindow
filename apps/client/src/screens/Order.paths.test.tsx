@@ -132,6 +132,24 @@ describe('the order page at full_build', () => {
   });
 });
 
+describe('the order page once both halves are paid (stage complete)', () => {
+  const done = { ...VIEW, stage: 'complete', paymentState: 'released', path2: { ...P2, state: 'complete' as const } } as OrderView;
+  it('shows the full-build view and headline, not the Path 1 app cards, download news or plan card', async () => {
+    await show(done);
+    expect(host.querySelector('h1')?.textContent).toBe('Your app is finished');
+    const text = host.textContent ?? '';
+    expect(text).toContain('Thanks! Both halves are paid.');
+    expect(text).not.toContain('You can download it');
+    expect(text).not.toContain('Your plan and payment');
+    expect(host.querySelector('.nw-ac')).toBeNull();
+    expect(text).not.toContain('Connect');
+  });
+  it('a Path 1 complete order still shows its app cards and plan card', async () => {
+    await show({ ...VIEW, stage: 'complete', paymentState: 'captured', path2: null } as OrderView);
+    expect(host.textContent).toContain('Your plan and payment');
+  });
+});
+
 describe('etaDay', () => {
   it('reads a stored Eastern date as itself', () => {
     expect(etaDay('2026-12-19')).toBe('Sat Dec 19');

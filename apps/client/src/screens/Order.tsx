@@ -36,6 +36,9 @@ type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
 /** Past Approved: the brief is a one-line preview, and the order may have an app. */
+/** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete after the second half. */
+const isPath2 = (v: OrderView) => !!v.path2 && v.path2.state !== 'offered';
+const inFullBuild = (v: OrderView) => v.stage === 'full_build' || (v.stage === 'complete' && isPath2(v));
 const isPast = (stage: string) => isBuilding(stage) || stage === 'delivered' || stage === 'complete';
 /** Opened from the delivery email's How it works link (`/?how=1#order-<token>`). */
 const wantsHow = () => new URLSearchParams(window.location.search).get('how') === '1';
@@ -62,8 +65,8 @@ export function headline(v: OrderView): string {
   if (v.stage === 'brief') return 'Your brief is ready';
   if (v.stage === 'declined') return v.closedBriefOnly ? 'Your order is closed' : 'Brief declined';
   if (v.stage === 'delivered') return 'Your app is ready';
-  if (v.stage === 'complete') return 'Your app is finished';
-  if (v.stage === 'full_build') {
+  if (v.stage === 'complete' && !inFullBuild(v)) return 'Your app is finished';
+  if (inFullBuild(v)) {
     const st = v.path2?.state;
     if (st === 'queued') return "You're in line";
     if (st === 'awaiting_first') return 'Your build is ready to start';
@@ -78,8 +81,8 @@ function news(v: OrderView): string {
   const hold = dollars(v.holdCents);
   if (v.stage === 'declined') return v.closedBriefOnly ? 'This order is closed. Your brief is yours to keep.' : 'Brief declined. You keep your brief.';
   if (v.stage === 'delivered') return 'Your app is ready.';
-  if (v.stage === 'complete') return 'Your app is finished. You can download it.';
-  if (v.stage === 'full_build') {
+  if (v.stage === 'complete' && !inFullBuild(v)) return 'Your app is finished. You can download it.';
+  if (inFullBuild(v)) {
     if (v.path2?.state === 'queued') return `You're in the queue.${v.path2.eta ? ` Estimated finish: ${etaDay(v.path2.eta)}.` : ''}`;
     if (v.path2?.state === 'awaiting_first') return 'Your build is ready to start. Pay the first half to begin.';
     return headline(v);
@@ -488,7 +491,7 @@ export function Order({ token }: { token: string }) {
         </p>
       )}
 
-      {view.stage !== 'full_build' && <Belt stage={view.stage} />}
+      {!inFullBuild(view) && <Belt stage={view.stage} />}
 
       {isHttps(view.sketchUrl) && (
         <Card className="nw-order__preview" tone="mint">
@@ -551,9 +554,9 @@ export function Order({ token }: { token: string }) {
           onDecline={() => { setDeclineError(null); setDeclineOpen(true); }} />
       )}
 
-      {view.stage === 'full_build' && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} />}
+      {inFullBuild(view) && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} />}
 
-      {(view.stage === 'delivered' || view.stage === 'complete') && (
+      {(view.stage === 'delivered' || view.stage === 'complete') && !inFullBuild(view) && (
         <AppCards view={view} token={token} howOpen={wantsHow()} onChanged={() => { void refresh(); }} />
       )}
 
@@ -735,7 +738,7 @@ function OrderDetails({ view }: { view: OrderView }) {
           )}
         </Part>
       )}
-      {view.stage !== 'full_build' && <Part title="Your plan and payment">
+      {!inFullBuild(view) && <Part title="Your plan and payment">
         <p className="nw-body"><b>{PLAN_NAME[view.plan] ?? view.plan}</b> — {PLAN_LINE[view.plan] ?? ''}</p>
         <p className="nw-sm">{dollars(view.feeCents)} brief fee paid, credited to your total.</p>
         {previewPaid > 0 && (

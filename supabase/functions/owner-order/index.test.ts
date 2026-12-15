@@ -922,6 +922,22 @@ Deno.test('owner-order path2_cancel: before in_progress -> cancelled (stage decl
   assertEquals(await p2Call(s, { orderId: none.id, action: 'path2_cancel' }), [409, { error: 'no_job' }]);
 });
 
+Deno.test('owner-order path2_cancel: a session made after the cancel began (order-full replaced it) is the one expired', async () => {
+  const s = setupPath2();
+  const a = await p2Order(s, 'awaiting_first');
+  jobOf(s, a.id).first_session = 'cs_old';
+  const racing = Object.create(s.deps.db);
+  racing.path2Cancel = (id: string) => {
+    jobOf(s, id).first_session = 'cs_new';
+    return s.deps.db.path2Cancel(id);
+  };
+  const deps = { ...s.deps, db: racing };
+  const res = await makeHandler(deps)(ownerReq({ orderId: a.id, action: 'path2_cancel' }));
+  assertEquals(res.status, 200);
+  const expired = s.calls.filter((c) => c.path.endsWith('/expire')).map((c) => c.path);
+  assertEquals(expired, ['/checkout/sessions/cs_new/expire']);
+});
+
 Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings; the list takes stage full_build', async () => {
   const s = setupPath2();
   const o = await p2Order(s, 'queued');
