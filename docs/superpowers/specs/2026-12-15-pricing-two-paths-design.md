@@ -41,6 +41,8 @@ The handover is today's (installable app, handover zip with `Start here.html` an
 
 ## Path 2 quote
 
+- **Every brief carries a quoted option** (owner decision, 2026-12-15). A bigger idea gets "The full version" (their whole idea). An idea that fits Path 1 gets "The recommended version": their brief plus 2-3 ideas of our own that would make it great, at a moderate, enticing price, shown as the middle option with an "Our pick" badge. Same quote formula, same payments, same queue. Mockup: `/mnt/project-files/plan-4a/three-options-mockup-v2.png`.
+
 - **The quote comes with the brief** (owner decision). Every brief whose idea goes past Path 1 carries the estimated Path 2 price, its line-by-line breakdown and the expected finish date. There is no "Get a quote" step (it reads as expensive). The order page then offers three buttons: **Build the full version ($X)**, **Build the $39 version**, or **No thanks** (keep the brief). Choosing the full version releases the $24 hold, takes $24 off the price, and charges the first half.
 - Claude drafts the quote with the brief (hours estimated from the build plan, Claude use estimated from measured builds); the owner checks it before Send brief, as with the brief itself.
 

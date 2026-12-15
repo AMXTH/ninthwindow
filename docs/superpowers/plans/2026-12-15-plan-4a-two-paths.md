@@ -17,13 +17,14 @@
 - One start price: **$39** = **$15** brief fee (charged) + **$24** card hold. Same in both tiers (`founding` and `standard` keep their shape; both get these numbers).
 - Brief promise: **24 hours** everywhere a client or the owner reads it (was 72).
 - Brief auto-send: **3 hours** after a draft is ready (Floor setting `brief_auto_hours`, 1 to 23, default 3), with owner reminders at **2 hours left** and **30 minutes left**. Auto-build and auto-handover defaults drop from 6 to **3** hours.
-- The order page follows the approved mockup `/mnt/project-files/plan-4a/three-options-mockup.png` (screens 1-3).
+- The order page follows the approved mockup `/mnt/project-files/plan-4a/three-options-mockup-v2.png` (screens 1-3), with the real NinthWindow logo (`Cube` line art + `Wordmark`).
+- Every brief offers a quoted option: **"The full version"** for a trimmed idea (top card, then the $39 card), **"The recommended version"** for an idea that fits (the $39 card first, the recommended card in the middle with an **"Our pick"** badge). Its button: **"Build the recommended version ($X)"**.
 - Path 2 price = (Claude use + hosting + hours × rate) × (1 + margin), less the **$24** credit. Defaults: rate **$40/h** (4000 cents), margin **15%**. The total is rounded to the nearest whole dollar; the first half is rounded up to the whole dollar.
 - Path 2 payment: **half when the job starts, half when the client is happy**. A client who says yes while slots are full joins the queue; nothing is charged until their job starts.
 - Path 2 jobs in progress limit: Floor setting, default **2**, allowed 1 to 5. Owner weekly hours: default **15**, allowed 1 to 60. A pause switch hides Path 2 from new briefs.
 - Quotes over **$1,000** are refused by the Floor ("past our line").
 - Path 1: no revision rounds; one "Something's broken" fix round (`roundsMax: 1`), then the handover.
-- The order page's three buttons, exact copy: **"Build the full version ($X)"**, **"Build the $39 version"**, **"No thanks"**. No "Get a quote" anywhere.
+- The order page's three buttons, exact copy: **"Build the full version ($X)"** or **"Build the recommended version ($X)"**, **"Build the $39 version"**, **"No thanks, I'll keep my brief"**. No "Get a quote" anywhere.
 - The Clickable preview leaves the client site (no tick box, checkout refuses `preview: true` with 400 `no_preview`). The Floor's sketch tool stays as an owner-only tool (Claude's call: it costs nothing to keep and helps the owner check a plan).
 - Old plans (`starter`, `two_weeks`, `thirty_days`) stay valid in SQL checks and `PLAN_RULES` so existing orders keep working; only checkout stops selling them.
 - Every date a person reads is Eastern time, labelled ET (existing `deadline`/`dayLine`).
@@ -35,7 +36,7 @@
 2. **Two taps on "Build the full version" (double tap or two tabs).** Expect: one `path2_jobs` row, one Checkout session; the second call answers 200 with the same state. Test in Task 6.
 3. **The owner changes rate, margin or hours after a brief went out.** Expect: the client's price stays what the brief said (the quote is frozen on the job row at Send brief). Test in Task 5.
 4. **A queued client's job starts weeks later.** Expect: the first-half link email goes out at Start, and the order page shows "Pay the first half" only then. Test in Task 8.
-5. **A brief for an idea that fits Path 1 (`fit: 'fits'`).** Expect: no quote, the order page shows only "Build the $39 version" and "No thanks". Test in Task 7.
+5. **A brief for an idea that fits Path 1 (`fit: 'fits'`).** Expect: a "recommended version" quote with the draft's suggestions, shown in the middle with "Our pick"; with the pause switch on, only "Build the $39 version" and "No thanks". Test in Task 7.
 
 ---
 
@@ -130,7 +131,8 @@
 **Interfaces:**
 - Consumes: `priceQuote`, `etaDate`, `quoteLines` (Task 5); `OwnerSettings.path2` (Task 2); `path2_jobs` (Task 1).
 - Produces:
-  - Draft output gains `estimateHours: number` (0 when `fit: 'fits'`, 1 to 60 when `trimmed`); prompt line: "estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked), 1 to 60".
+  - Draft output gains `estimateHours: number` (1 to 60) and `suggestions: string[]` (exactly 2 or 3 items, each at most 120 characters; empty array when `trimmed`). Prompt lines: "estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. 1 to 60." and "suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed."
+  - The quote stored on the job row carries `kind: 'full' | 'recommended'` and `items: string[]` (the full version's headline features or the suggestions).
   - `owner-brief` body gains `quote?: { hours: number; claudeCents: number; hostingCents: number }`. With it, and `path2.paused` false: compute `priceQuote` with today's rate, margin and `creditCents: 2400`; refuse 400 `past_line` when `pastLine`; save `db.offerPath2(orderId, briefId, quote, eta)` (upsert: a later brief update replaces an `offered` row, never a row past `offered`); the brief email and PDF add a "The full version" card with `quoteLines` and "Estimated finish: <dayLine(eta)>". Without it, or when paused: no Path 2 card, and any `offered` row is set `cancelled`.
   - `Db.offerPath2(orderId: string, briefId: number, quote: Quote, eta: string): Promise<void>`; `Db.path2Job(orderId: string): Promise<Path2Job | null>`; `Db.path2HoursAhead(): Promise<number>`; `type Path2Job = { id: number; orderId: string; state: string; quote: Quote; eta: string | null; firstSession: string | null; secondSession: string | null }`.
 - [ ] **Step 1: Tests**: `checkDraft` accepts `estimateHours` and rejects 0 with `trimmed`, 61, and a missing key; owner-brief with a quote stores `totalCents: 26900` for the worked example; owner-brief after the owner changes the rate to 5000 keeps an already-sent job's quote (Review Focus 3: second send on a job in `queued` leaves it untouched); `past_line` at 30 hours; paused → no card in the email and the row `cancelled`; PDF text contains `Total: $269.00`.
@@ -172,7 +174,7 @@
 - Produces:
   - `order-view` adds `path2: { state, totalCents, halfCents, lines: string[], eta: string | null, payUrl: string | null } | null` (null when no job row or `cancelled`).
   - `order-full` POST `{ orderToken }` → `choose_full`; on a new `awaiting_first` or `queued`: cancel the hold (as `order-decline` does; an expired or missing hold is fine, Review Focus 1), set `payment_state 'released'`, raise alert `full_chosen` "Full version chosen: #<n>" (new kind, priority 0, Needs you; add to the Floor mirror). On `awaiting_first`: create a Checkout session for `halfCents` with metadata `{ kind: 'path2_half', half: 'first', orderId }`, save it in `first_session`, answer `{ state, payUrl }`. On `queued`: answer `{ state, eta }`. A repeat call answers the same, creating no second session (Review Focus 2). 409 `wrong_stage` / `no_offer`.
-  - Order page, stage `brief` with `path2`: three buttons, top to bottom, "Build the full version ($X)" (hold to confirm, like approve), "Build the $39 version" (the existing approve), "No thanks" (the existing decline); the quote lines and estimated finish above them. Without `path2`: only the latter two (Review Focus 5). Stage `full_build`: "Pay the first half ($H)" when `payUrl`, else "You're in the queue. Estimated finish: <date>".
+  - Order page, stage `brief` with `path2`: three buttons, top to bottom, "Build the full version ($X)" (hold to confirm, like approve), "Build the $39 version" (the existing approve), "No thanks" (the existing decline); the quote lines and estimated finish above them. With `path2.kind === 'recommended'` the order is: "Build the $39 version" card, then the recommended card with the "Our pick" badge and the suggestions, then "No thanks". Without `path2`: only the $39 card and "No thanks" (Review Focus 5). `order-full` works the same for both kinds. Stage `full_build`: "Pay the first half ($H)" when `payUrl`, else "You're in the queue. Estimated finish: <date>".
 - [ ] **Step 1: Tests**: order-full on a held order → hold cancelled, one session, state `awaiting_first`; with two jobs in progress → `queued`, no session; twice → one session; expired hold → 200; wrong stage → 409. Client: three buttons with the exact copy when `path2` is set; two when null; queue copy on `full_build` without `payUrl`.
 - [ ] **Step 2: Run** `deno test order-full/ order-view/` and `npm test -w apps/client -- Order`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Deploy note for the final task: new function `order-full` (client-facing JWT setting like `order-approve`).
