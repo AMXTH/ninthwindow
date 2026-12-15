@@ -470,6 +470,8 @@ test('while the intro is open the page behind is inert; closing it puts focus on
   await expect(intro(page)).toBeVisible();
   await expect(page.locator('main')).toHaveAttribute('inert', '');
   await expect(page.locator('header')).toHaveAttribute('inert', '');
+  // the intro moves focus to "Let's go" on the next frame; Enter before then lands nowhere
+  await expect(intro(page).getByRole('button', { name: "Let's go" })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(intro(page)).toHaveCount(0);
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
