@@ -89,7 +89,7 @@ export function quoteLines(q: Quote): string[] {
     ...items,
     `Margin (${q.marginPct}%): ${usd(q.marginCents)}`,
     `Your ${usd(q.creditCents).replace('.00', '')} start, credited: −${usd(q.creditCents)}`,
-    `Total: ${usd(q.totalCents)} (half to start, half when you're happy)`,
+    `Total: ${usd(q.totalCents)} (half to start, half at the halfway check)`,
   ];
 }
 

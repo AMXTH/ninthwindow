@@ -56,3 +56,12 @@ Deno.test('timelineText (3a-3): drafts, examples, the preview refund and sketche
   assertEquals(timelineText('build_stopped', { kind: 'sketch' }), 'Preview stopped');
   assertEquals(timelineText('build_dropped', {}), 'Build dropped: the order moved on');
 });
+
+Deno.test('timelineText: the halfway check, a stop at halfway and the finished app (0038)', () => {
+  assertEquals(timelineText('path2_halfway', { job: 1 }), 'Halfway check sent: second half asked for');
+  assertEquals(timelineText('path2_stopped', { job: 1, by: 'client' }), 'Client stopped at halfway: hand over the halfway build');
+  assertEquals(timelineText('path2_second_paid', { job: 1 }), 'Second half paid: finish the build');
+  assertEquals(timelineText('path2_delivered', { job: 1 }), 'Finished app delivered');
+  // an older event from before the halfway check still reads
+  assertEquals(timelineText('path2_ready', { job: 1 }), 'Full build ready: second half asked for');
+});

@@ -80,7 +80,12 @@ async function previewPaid(deps: Deps, orderId: string): Promise<number | null> 
  * The brief's quoted option (Plan 4a): the quote frozen on the order's path2_jobs row, as the page shows it. Null when
  * there is no job or it was cancelled. payUrl: the half now due, while its Checkout session is open (awaiting_first:
  * the first; awaiting_second: the second); null otherwise or when Stripe cannot be read (only the button hides).
+ * halfway (0038): the owner's halfway check { previewUrl, done, left } from awaiting_second on (awaiting_second,
+ * finishing, complete, stopped), null before it or when none was stored; appUrl: the finished app's link, once complete.
  */
+/** The job states that show the halfway check to the client. */
+const HALFWAY_SHOWN = ['awaiting_second', 'finishing', 'complete', 'stopped'];
+
 async function path2View(deps: Deps, orderId: string) {
   const job = await deps.db.path2Job(orderId).catch(() => {
     console.warn('path2_job_failed');
@@ -101,6 +106,9 @@ async function path2View(deps: Deps, orderId: string) {
     kind: q.kind === 'recommended' ? 'recommended' : 'full', state: job.state, totalCents: q.totalCents, halfCents: q.halfCents,
     items: Array.isArray(q.items) ? q.items.filter((i) => typeof i === 'string') : [], lines: quoteLines(q), diy: diyLines(q.hours),
     eta: job.eta, payUrl,
+    halfway: HALFWAY_SHOWN.includes(job.state) && job.halfway
+      ? { previewUrl: job.halfway.previewUrl, done: job.halfway.done, left: job.halfway.left } : null,
+    appUrl: job.state === 'complete' ? job.appUrl : null,
   };
 }
 

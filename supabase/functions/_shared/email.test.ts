@@ -331,21 +331,57 @@ Deno.test('path2_started: "Your full build is starting" with the pay link and th
   assert(!none.text.includes('checkout.stripe.com'));
 });
 
-Deno.test('path2_ready: "Your app is ready: pay the second half when you\'re happy" with the second link and amount', () => {
-  const v = { link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_2', amount: '$134.00', number: '1007' };
-  const r = renderEmail('path2_ready', v);
-  assertEquals(r.subject, "Your app is ready: pay the second half when you're happy");
+Deno.test('path2_started: the second half is due at the halfway check, never "when you\'re happy"', () => {
+  const r = renderEmail('path2_started', { link: 'https://ninthwindow.app/#order-t', pay: 'https://x.test/p', amount: '$135.00', number: '7' });
   for (const part of [r.text, r.html]) {
-    assertStringIncludes(part, '$134.00');
-    assertStringIncludes(part, 'Pay the second half');
+    assertStringIncludes(part, 'The second half is due at the halfway check');
+    assert(!part.includes("when you're happy") && !part.includes('when you&#39;re happy'), part);
+  }
+});
+
+const HALFWAY = {
+  link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_2', amount: '$134.00', number: '1007',
+  preview: 'https://preview.example.com/b1', done: 'Home screen\nLog a plant', left: 'Reminders\nShare with family',
+};
+
+Deno.test('path2_halfway: "Your halfway check is ready": the preview, what is built, what is left, pay or stop, both links', () => {
+  const r = renderEmail('path2_halfway', HALFWAY);
+  assertEquals(r.subject, 'Your halfway check is ready');
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, 'order #1007');
+    assertStringIncludes(part, 'Try the halfway build');
+    assertStringIncludes(part, 'https://preview.example.com/b1');
+    assertStringIncludes(part, 'Built so far');
+    assertStringIncludes(part, 'Log a plant');
+    assertStringIncludes(part, 'Still to build');
+    assertStringIncludes(part, 'Share with family');
+    assertStringIncludes(part, 'To finish, pay the second half ($134.00). Or stop here and keep the halfway build.');
+    assertStringIncludes(part, 'The payment link works for 24 hours');
   }
   assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
-  assertStringIncludes(renderEmail('path2_ready', { ...v, pay: '' }).text, 'Pay the second half: https://ninthwindow.app/#order-t');
-  // no link to try it is in this email: it says the link comes separately, never "ready to try"
+  assertStringIncludes(r.text, 'Open your order page: https://ninthwindow.app/#order-t');
+  // the order: preview, built, left, the pay line, then the button
+  const t = r.text;
+  assert(t.indexOf('Try the halfway build') < t.indexOf('Built so far') && t.indexOf('Built so far') < t.indexOf('Still to build')
+    && t.indexOf('Still to build') < t.indexOf('To finish') && t.indexOf('To finish') < t.indexOf('Pay the second half:'), t);
+  assertStringIncludes(r.html, '<li>Home screen</li>');
+  // no Checkout page just now: the button goes to the order page, and no 24-hour line
+  const none = renderEmail('path2_halfway', { ...HALFWAY, pay: '' });
+  assertStringIncludes(none.text, 'Pay the second half: https://ninthwindow.app/#order-t');
+  assert(!none.text.includes('checkout.stripe.com') && !none.text.includes('24 hours'));
+  // the owner's lines are escaped
+  assertStringIncludes(renderEmail('path2_halfway', { ...HALFWAY, done: '<b>x</b>' }).html, '&lt;b&gt;x&lt;/b&gt;');
+});
+
+Deno.test('path2_delivered: "Your app is finished" with the app link and the order page', () => {
+  const r = renderEmail('path2_delivered', { link: 'https://ninthwindow.app/#order-t', app: 'https://app.example.com/b1', number: '1007' });
+  assertEquals(r.subject, 'Your app is finished');
   for (const part of [r.text, r.html]) {
-    assertStringIncludes(part, "We'll send you the link to try it");
-    assert(!part.includes('ready to try'), 'no "ready to try" without a link');
+    assertStringIncludes(part, 'order #1007');
+    assertStringIncludes(part, 'https://app.example.com/b1');
   }
+  assertStringIncludes(r.text, 'Open your app: https://app.example.com/b1');
+  assertStringIncludes(r.text, 'Open your order page: https://ninthwindow.app/#order-t');
 });
 
 Deno.test('basic: the delivery email asks for one check and one fix, with no rounds wording', () => {

@@ -59,8 +59,11 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'full_chosen': return detail.state === 'queued' ? 'Client chose the full version: queued' : 'Client chose the full version';
     case 'path2_started': return 'Full build started: first half asked for';
     case 'path2_first_paid': return 'First half paid';
-    case 'path2_ready': return 'Full build ready: second half asked for';
-    case 'path2_second_paid': return 'Second half paid';
+    case 'path2_ready': return 'Full build ready: second half asked for'; // before the halfway check (0038)
+    case 'path2_halfway': return 'Halfway check sent: second half asked for';
+    case 'path2_stopped': return 'Client stopped at halfway: hand over the halfway build';
+    case 'path2_second_paid': return 'Second half paid: finish the build';
+    case 'path2_delivered': return 'Finished app delivered';
     case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
     case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
     default:

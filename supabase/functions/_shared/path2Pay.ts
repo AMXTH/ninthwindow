@@ -1,9 +1,29 @@
-import type { Deps, OrderRow, Path2Job } from './db.ts';
+import { type Deps, type OrderRow, type Path2Job, path2LinesOk, path2LinkOk } from './db.ts';
 import { createStripe, StripeError } from './stripe.ts';
 import { hasTokenSecret, orderToken } from './orderToken.ts';
 import { orderLink, SITE } from './orders.ts';
 
 export type Half = 'first' | 'second';
+
+/** The owner's link (the halfway preview, the finished app), trimmed: https, at most 500 characters, no spaces (SQL
+ * path2_link_ok, 0038). Null when it is not one. */
+export function readLink(raw: unknown): string | null {
+  const u = typeof raw === 'string' ? raw.trim() : '';
+  if (!path2LinkOk(u)) return null;
+  try {
+    return new URL(u).protocol === 'https:' ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The owner's plain-text list (the halfway check's built and left), one item a line: each line trimmed, blank lines
+ * dropped; 1 to 10 lines of at most 160 characters (SQL path2_lines_ok, 0038). Null when it is not one. */
+export function readLines(raw: unknown): string[] | null {
+  if (typeof raw !== 'string') return null;
+  const items = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return path2LinesOk(items) ? items : null;
+}
 
 /** What a half costs: the first is the quote's half (rounded up to the dollar), the second the rest of the total. */
 export const halfDue = (job: Pick<Path2Job, 'quote'>, half: Half) =>

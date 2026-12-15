@@ -370,7 +370,7 @@ Deno.test('order-view: path2 carries the frozen quote for the page (kind, items,
   await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
   assertEquals(await p2(), {
     kind: 'recommended', state: 'offered', totalCents: 14900, halfCents: 7500, items: ['**Streaks** and a weekly chart'],
-    lines: quoteLines(q6), diy: diyLines(6), eta: '2026-12-19', payUrl: null,
+    lines: quoteLines(q6), diy: diyLines(6), eta: '2026-12-19', payUrl: null, halfway: null, appUrl: null,
   });
   assertEquals((await p2()).lines.slice(0, 3), ['Build, first 3 hours: $75.00', 'Extra hours, 3 at $25: $75.00', 'AI use: $15.00']);
   assertEquals(s.calls, [], 'no Stripe call without a session');
@@ -390,7 +390,7 @@ Deno.test('order-view: a quote frozen before the base price shows its old wordin
   assertEquals([p2.totalCents, p2.halfCents], [26900, 13500]);
   assertEquals(p2.lines, [
     'Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25', 'Your $24 start, credited: −$24.00',
-    "Total: $269.00 (half to start, half when you're happy)",
+    "Total: $269.00 (half to start, half at the halfway check)",
   ]);
 });
 
@@ -415,4 +415,29 @@ Deno.test('order-view: payUrl is the open first-half (or second-half) session, e
   reply = (id) => ({ status: 200, body: { id, status: 'open', url: `https://checkout.stripe.com/c/pay/${id}` } });
   Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', second_session: 'cs_b' });
   assertEquals((await p2()).payUrl, 'https://checkout.stripe.com/c/pay/cs_b');
+});
+
+Deno.test('order-view: the halfway check (preview, built, left) from awaiting_second on; appUrl once complete; never before', async () => {
+  const s = setupOrder();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, q6, '2026-12-19');
+  const p2 = async () => (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).path2;
+  const check = { previewUrl: 'https://preview.example.com/b1', done: ['Home', 'Log a plant'], left: ['Reminders'] };
+  Object.assign(s.db.path2Jobs[0]!, {
+    state: 'in_progress', halfway_preview: check.previewUrl, halfway_done: check.done, halfway_left: check.left,
+    halfway_at: '2026-12-10T10:00:00.000Z', app_url: 'https://app.example.com/b1',
+  });
+  assertEquals([(await p2()).halfway, (await p2()).appUrl], [null, null], 'in_progress: not yet');
+  for (const state of ['awaiting_second', 'finishing', 'stopped']) {
+    s.db.path2Jobs[0]!.state = state;
+    const v = await p2();
+    assertEquals([v.state, v.halfway, v.appUrl], [state, check, null], state);
+  }
+  s.db.path2Jobs[0]!.state = 'complete';
+  o.stage = 'complete';
+  const done = await p2();
+  assertEquals([done.halfway, done.appUrl], [check, 'https://app.example.com/b1']);
+  // a job from before the halfway check (no check stored): null, the page copes
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', halfway_preview: null });
+  assertEquals((await p2()).halfway, null);
 });

@@ -58,7 +58,7 @@ Deno.test('quoteLines: the base, the extra hours, AI use, margin, credit and tot
     'AI use: $30.00',
     'Margin (5%): $17.75',
     'Your $24 start, credited: −$24.00',
-    "Total: $349.00 (half to start, half when you're happy)",
+    "Total: $349.00 (half to start, half at the halfway check)",
   ]);
 });
 
@@ -87,7 +87,7 @@ Deno.test('quoteLines: an older frozen quote (no base) keeps its old wording and
     'Review and setup, 6 hours: $240.00',
     'Margin (15%): $38.25',
     'Your $24 start, credited: −$24.00',
-    "Total: $269.00 (half to start, half when you're happy)",
+    "Total: $269.00 (half to start, half at the halfway check)",
   ]);
 });
 

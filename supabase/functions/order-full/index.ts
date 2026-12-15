@@ -1,8 +1,9 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
-import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { payUrlOrNull } from '../_shared/path2Pay.ts';
 import { releaseHold } from '../_shared/release.ts';
-import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
+import { alertForOrder, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
+import { createStripe } from '../_shared/stripe.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
 import { orderLink } from '../_shared/orders.ts';
 
@@ -34,6 +35,36 @@ async function releaseForFull(deps: Deps, orderId: string): Promise<void> {
 }
 
 /**
+ * The client stops at the halfway check (0038) and keeps the halfway build: path2_stop moves an awaiting_second job to
+ * stopped and the order to stage complete. The second half's Checkout page is then expired (read after the stop, so a
+ * page made meanwhile is the one expired; setPath2Session saves no new page on a stopped job), and the owner is alerted
+ * (path2_stopped, "Client stopped at halfway: #n — hand over the halfway build", once per order). A payment that lands
+ * anyway finds the job stopped: the webhook's path2_paid_unexpected and refund_needed. 200 { state: 'stopped' } (also on
+ * a repeat); 409 wrong_state (before the halfway check, or the second half already paid), no_job.
+ */
+async function stopAtHalfway(deps: Deps, o: OrderRow, origin: string | null): Promise<Response> {
+  const out = await deps.db.path2Stop(o.id);
+  if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
+  if (out === 'stopped') {
+    const after = await deps.db.path2Job(o.id);
+    if (after?.secondSession) {
+      await createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch).expireCheckoutSession(after.secondSession)
+        .catch(() => console.warn('path2_expire_failed'));
+    }
+    try {
+      await raiseAlert(deps, {
+        orderId: o.id, kind: 'path2_stopped', dedupeKey: `path2_stopped:${o.id}`, order: { number: o.number, plan: o.plan },
+        title: `Client stopped at halfway: #${o.number} — hand over the halfway build`,
+      });
+    } catch {
+      console.warn('alert_failed', 'path2_stopped');
+    }
+  }
+  return json({ state: 'stopped' }, 200, origin);
+}
+
+/**
+ * POST { orderToken, action: 'stop' }: stop at the halfway check (stopAtHalfway). Any other action: 400 bad_request.
  * POST { orderToken }: the client picks the full (or recommended) version from the brief's quote.
  *   1. choose_full (SQL, row locks): stage brief + an offered job -> stage full_build, job 'awaiting_first' while a slot
  *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer (also on
@@ -50,7 +81,12 @@ export function makeHandler(deps: Deps) {
     const copy = req.clone();
     const o = await orderFromRequest(deps, req, origin);
     if (o instanceof Response) return o;
-    const token = String((await readJson(copy))?.orderToken ?? '');
+    const b = await readJson(copy);
+    const token = String(b?.orderToken ?? '');
+    if (b?.action !== undefined) {
+      if (b.action !== 'stop') return json({ error: 'bad_request' }, 400, origin);
+      return stopAtHalfway(deps, o, origin);
+    }
     const state = await deps.db.chooseFull(o.id);
     if (state === 'wrong_stage' || state === 'no_offer' || state === 'busy') return json({ error: state }, 409, origin);
 

@@ -232,3 +232,10 @@ Deno.test('brief auto-send alert kinds: reminders and the auto-send only ring th
   assert(PUSH_ONLY.has('brief_auto_soon') && PUSH_ONLY.has('brief_auto_sent'));
   assertEquals(alertTitle('brief_auto_sent', { number: 7, plan: null }), 'Brief sent by itself · #7');
 });
+
+Deno.test('path2_stopped: the client stopped at halfway is work for the owner (Needs you), with its own title', () => {
+  assertEquals(ALERT_STYLE.path2_stopped.priority, 0);
+  assert(!PUSH_ONLY.has('path2_stopped'));
+  assert(PUSH_ONLY.has('path2_paid'));
+  assertEquals(alertTitle('path2_stopped', { number: 7, plan: 'basic' }), 'Client stopped at halfway · #7 · basic');
+});

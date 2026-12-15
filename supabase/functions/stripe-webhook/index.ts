@@ -208,9 +208,10 @@ async function startDraft(deps: Deps, orderId: string): Promise<void> {
 /**
  * Plan 4a Path 2: a half of the full build was paid (a Checkout session from _shared/path2Pay.ts, metadata.kind
  * path2_half). path2_paid (SQL, row lock) records it only when the job waits on that half and the amount is the half on
- * the row: first -> in_progress, second -> complete and stage complete, each with a path2_paid alert ("First half paid:
- * #n", "Second half paid: #n"). A wrong amount (path2_amount_mismatch) or a payment the job does not wait on
- * (path2_paid_unexpected, e.g. a cancelled job) changes nothing and rings refund_needed for the owner to look at. A
+ * the row: first -> in_progress, second -> finishing (0038: the stage stays full_build until the owner delivers), each with
+ * a path2_paid alert ("First half paid: #n", "Second half paid: #n — finish the build"). A wrong amount
+ * (path2_amount_mismatch) or a payment the job does not wait on (path2_paid_unexpected, e.g. a cancelled job, or one the
+ * client stopped at the halfway check) changes nothing and rings refund_needed for the owner to look at. A
  * retried event is 'already': nothing. A session that is not paid, or names no order, is a checkout_rejected event. A
  * paid session for an order with no job (path2_paid no_job or bad_half) is a checkout_rejected event and rings
  * refund_needed too (on the order when it exists; deduped per session).
@@ -241,7 +242,8 @@ async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
         extra: 'full build payment with no job',
       });
     } else if (out === 'paid') {
-      const title = `${half === 'first' ? 'First' : 'Second'} half paid: #${o?.number ?? '?'}`;
+      const n = o?.number ?? '?';
+      const title = half === 'first' ? `First half paid: #${n}` : `Second half paid: #${n} — finish the build`;
       await raiseAlert(deps, { orderId, kind: 'path2_paid', dedupeKey: `path2_paid:${half}:${orderId}`, order, title });
     } else {
       await raiseAlert(deps, {
