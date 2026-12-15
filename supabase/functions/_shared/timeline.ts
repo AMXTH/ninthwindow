@@ -53,6 +53,26 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'sketch_ok': return 'Preview ready';
     case 'sketch_failed': return 'Preview failed';
     case 'preview_refund': return detail.state === 'refunded' ? 'Preview $20 refunded' : 'Sent without the preview: $20 refund owed';
+    // Plan 4a: the full (Path 2) build
+    case 'path2_offered': return 'Full-version quote sent with the brief';
+    case 'path2_cancelled': return detail.by === 'owner' ? 'You cancelled the full build' : 'Full-version quote withdrawn';
+    case 'full_chosen': return detail.state === 'queued' ? 'Client chose the full version: queued' : 'Client chose the full version';
+    case 'path2_started': return 'Full build started: first half asked for';
+    case 'path2_first_paid': return 'First half paid';
+    case 'path2_ready': return 'Full build ready: second half asked for';
+    case 'path2_second_paid': return 'Second half paid';
+    case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
+    case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
+    // Plan 4a: the full (Path 2) build
+    case 'path2_offered': return 'Full-version quote sent with the brief';
+    case 'path2_cancelled': return detail.by === 'owner' ? 'You cancelled the full build' : 'Full-version quote withdrawn';
+    case 'full_chosen': return detail.state === 'queued' ? 'Client chose the full version: queued' : 'Client chose the full version';
+    case 'path2_started': return 'Full build started: first half asked for';
+    case 'path2_first_paid': return 'First half paid';
+    case 'path2_ready': return 'Full build ready: second half asked for';
+    case 'path2_second_paid': return 'Second half paid';
+    case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
+    case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
     default:
       if (kind.startsWith('sms_')) return 'Text update';
       if (kind.startsWith('stuck_')) return 'Stuck: needs a look';

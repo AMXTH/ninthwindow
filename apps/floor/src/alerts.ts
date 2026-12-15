@@ -11,7 +11,7 @@ export const PUSHOVER_SOUNDS = [
 export const ALERT_KINDS = ['new_order', 'approved', 'declined', 'brief_due', 'hold_ending', 'hold_lapsed', 'stuck', 'refund_needed',
   'build_ready', 'build_failed', 'build_auto', 'handover_ready', 'round_received', 'handover_soon', 'handover_auto_sent', 'promise_missed',
   'cleanup_failed', 'client_happy', 'draft_ready', 'draft_failed', 'preview_refund', 'brief_auto_soon', 'brief_auto_sent',
-  'full_chosen'] as const;
+  'full_chosen', 'path2_paid'] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
 /** Each kind's sound when the owner hasn't picked one (ALERT_STYLE). */
@@ -20,7 +20,7 @@ export const DEFAULT_SOUND: Record<AlertKind, string> = {
   stuck: 'siren', refund_needed: 'siren', build_ready: 'bugle', build_failed: 'falling', build_auto: 'tugboat',
   handover_ready: 'intermission', round_received: 'incoming', handover_soon: 'echo', handover_auto_sent: 'cosmic', promise_missed: 'siren',
   cleanup_failed: 'falling', client_happy: 'magic', draft_ready: 'pianobar', draft_failed: 'falling', preview_refund: 'mechanical',
-  brief_auto_soon: 'echo', brief_auto_sent: 'cosmic', full_chosen: 'cashregister',
+  brief_auto_soon: 'echo', brief_auto_sent: 'cosmic', full_chosen: 'cashregister', path2_paid: 'cashregister',
 };
 
 /** The kinds in plain words, for Settings. */
@@ -32,4 +32,5 @@ export const ALERT_LABEL: Record<AlertKind, string> = {
   promise_missed: 'Promise missed', cleanup_failed: 'Clean-up failed', client_happy: 'Client is happy',
   draft_ready: 'Draft brief ready', draft_failed: 'Draft failed', preview_refund: 'Preview refund owed',
   brief_auto_soon: 'Brief goes out soon', brief_auto_sent: 'Brief sent by itself', full_chosen: 'Full version chosen',
+  path2_paid: 'Full build paid',
 };

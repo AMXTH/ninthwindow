@@ -85,6 +85,7 @@ Deno.test('createDb: offer_path2 and cancel_path2_offer rpc; path2_jobs reads', 
   assertEquals(await db.cancelPath2Offer('o1'), true);
   assertEquals(await db.path2Job('o1'), {
     id: 9, orderId: 'o1', state: 'queued', quote: quote(26900), eta: '2026-12-18', firstSession: null, secondSession: 'cs_2',
+    firstPaidAt: null, secondPaidAt: null,
   });
   assertEquals(await db.path2HoursAhead(), 8.5);
   const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
@@ -165,4 +166,59 @@ Deno.test('createDb: choose_full rpc; setPath2Session updates where the column s
   assert(patch.search.includes('order_id=eq.o1') && patch.search.includes('first_session=is.null'), patch.search);
   assertEquals(await db.setPath2Session('o1', 'second', 'cs_new', 'cs_old'), false);
   assert(calls.at(-1)!.search.includes('second_session=eq.cs_old'), calls.at(-1)!.search);
+});
+
+// Plan 4a Task 8: the owner moves the job along (0034) and the webhook records the halves
+Deno.test('createDb: path2_start, path2_ready, path2_cancel, path2_paid rpc; path2Busy counts the slots in use; paid times read', async () => {
+  const calls: { path: string; search: string; body: unknown; method: string; prefer: string | null }[] = [];
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    calls.push({ path: u.pathname, search: decodeURIComponent(u.search), method: r.method, prefer: r.headers.get('prefer'),
+      body: r.method === 'POST' ? await r.json() : null });
+    const answers: Record<string, string> = {
+      '/rest/v1/rpc/path2_start': 'full', '/rest/v1/rpc/path2_ready': 'ready', '/rest/v1/rpc/path2_cancel': 'cancelled', '/rest/v1/rpc/path2_paid': 'mismatch',
+    };
+    if (answers[u.pathname]) return Response.json(answers[u.pathname]);
+    if (u.pathname === '/rest/v1/path2_jobs' && r.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-range': '*/3' } });
+    if (u.pathname === '/rest/v1/path2_jobs') {
+      return Response.json([{ id: 9, order_id: 'o1', state: 'in_progress', quote: quote(26900), eta: null, first_session: 'cs_1', second_session: null,
+        first_paid_at: '2026-12-10T10:00:00+00:00', second_paid_at: null }]);
+    }
+    return Response.json(null);
+  }) as unknown as typeof fetch;
+  const db = createDb('https://proj.supabase.co', 'service-key', f);
+  assertEquals(await db.path2Start('o1'), 'full');
+  assertEquals(await db.path2Ready('o1'), 'ready');
+  assertEquals(await db.path2Cancel('o1'), 'cancelled');
+  assertEquals(await db.path2Paid('o1', 'first', 13500, 'cs_1'), 'mismatch');
+  assertEquals(await db.path2Busy(), 3);
+  assertEquals((await db.path2Job('o1'))!.firstPaidAt, '2026-12-10T10:00:00+00:00');
+  const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
+  assertEquals([bodies('path2_start'), bodies('path2_ready'), bodies('path2_cancel')], [[{ p_order: 'o1' }], [{ p_order: 'o1' }], [{ p_order: 'o1' }]]);
+  assertEquals(bodies('path2_paid'), [{ p_order: 'o1', p_half: 'first', p_amount: 13500, p_session: 'cs_1' }]);
+  const busy = calls.find((c) => c.method === 'HEAD')!;
+  assert(busy.search.includes('state=in.(awaiting_first,in_progress,awaiting_second)'), busy.search);
+  const read = calls.find((c) => c.path === '/rest/v1/path2_jobs' && c.method === 'GET')!;
+  assert(read.search.includes('first_paid_at') && read.search.includes('second_paid_at'), read.search);
+});
+
+Deno.test('fake path2Start mirrors path2_start: started under the slots, full at them, already, wrong_state, no_job', async () => {
+  const db = createFakeDb(() => T0);
+  const job = async (state: string, n: number) => {
+    const o = await seedOrder(db, { number: n, stage: 'full_build' });
+    await db.offerPath2(o.id, n, quote(26900), '2026-12-20');
+    db.path2Jobs.at(-1)!.state = state;
+    return o;
+  };
+  const a = await job('in_progress', 1);
+  const b = await job('queued', 2);
+  const c = await job('queued', 3);
+  assertEquals(await db.path2Start(b.id), 'started');
+  assertEquals(await db.path2Busy(), 2);
+  assertEquals(await db.path2Start(c.id), 'full');
+  assertEquals(await db.path2Start(b.id), 'already');
+  assertEquals(await db.path2Start(a.id), 'wrong_state');
+  assertEquals(await db.path2Start('nope'), 'no_job');
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'path2_started').length, 1);
 });

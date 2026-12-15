@@ -198,7 +198,7 @@ export type Path2View = {
   kind: 'full' | 'recommended'; state: Path2State; totalCents: number; halfCents: number; items: string[]; lines: string[];
   diy: string; eta: string | null; payUrl: string | null;
 };
-/** order-full: awaiting_first comes with the first half's Checkout page (null when it cannot be made just now); queued with the eta. */
+/** order-full: awaiting_first comes with the first half's Checkout page, awaiting_second with the second half's (null when it cannot be made just now); queued with the eta. */
 export type FullChoice = { state: Path2State; payUrl?: string | null; eta?: string | null };
 export type PaymentState =
   | 'fee_paid' | 'held' | 'hold_failed' | 'capturing' | 'captured' | 'releasing' | 'released' | 'hold_expired';

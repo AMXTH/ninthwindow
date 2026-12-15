@@ -153,8 +153,8 @@ export function BriefPaths({ view, canApprove, canChoose, canDecline, busy, onAp
 /**
  * Stage full_build (mockup screen 3): the client chose the quoted version. Queued: their spot is saved, with the
  * estimated finish and nothing to pay yet. Awaiting the first half: Pay the first half, a link to the Checkout page
- * (or, when the page has none yet, a button that asks order-full for one). Later states: what was paid and, when the
- * second half's page is open, Pay the second half.
+ * (or, when the page has none yet, a button that asks order-full for one). Later states: what was paid and, awaiting the
+ * second half, Pay the second half (a link to its page, or the same button when the emailed page expired).
  */
 export function FullBuild({ view, onPayFirst, paying, error }: {
   view: OrderView; onPayFirst: () => void; paying: boolean; error: string | null;
@@ -202,7 +202,7 @@ export function FullBuild({ view, onPayFirst, paying, error }: {
         </div>
         {p.payUrl && (p.state === 'awaiting_first' || p.state === 'awaiting_second') ? (
           <a className="nw-key nw-key--dark nw-pill nw-pill--wide nw-full__pay" href={p.payUrl}>{payLabel}</a>
-        ) : p.state === 'awaiting_first' && (
+        ) : (p.state === 'awaiting_first' || p.state === 'awaiting_second') && (
           <Pill tone="dark" wide className="nw-full__pay" disabled={paying} onPress={onPayFirst}>{paying ? 'Opening…' : payLabel}</Pill>
         )}
         {error && <p className="nw-error" role="alert">{error}</p>}

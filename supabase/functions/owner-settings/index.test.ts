@@ -124,3 +124,20 @@ Deno.test('owner-settings: briefAutoHours is a whole number from 1 to 23', async
   for (const n of [0, 24, 2.5, '3', null]) assertEquals((await post(s, { briefAutoHours: n })).status, 400, String(n));
   assertEquals(s.db.ownerSettings.briefAutoHours, 5);
 });
+
+Deno.test('owner-settings: path2 is the whole object (rate, margin, slots 1-5, weekly hours 1-60, paused); out of range is 400', async () => {
+  const s = setupOwner();
+  const ok = { rateCents: 5000, marginPct: 20, slots: 3, weeklyHours: 20, paused: true };
+  const res = await post(s, { path2: ok });
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).path2, ok);
+  assertEquals(s.db.ownerSettings.path2, ok);
+  for (const bad of [
+    { ...ok, slots: 0 }, { ...ok, slots: 6 }, { ...ok, slots: 2.5 }, { ...ok, weeklyHours: 0 }, { ...ok, weeklyHours: 61 },
+    { ...ok, rateCents: 999 }, { ...ok, rateCents: 50001 }, { ...ok, rateCents: 4000.5 }, { ...ok, marginPct: -1 }, { ...ok, marginPct: 101 },
+    { ...ok, paused: 'yes' }, { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15 }, { ...ok, extra: 1 }, null, [], 'x',
+  ]) {
+    assertEquals((await post(s, { path2: bad })).status, 400, JSON.stringify(bad));
+  }
+  assertEquals(s.db.ownerSettings.path2, ok, 'nothing written on a refusal');
+});

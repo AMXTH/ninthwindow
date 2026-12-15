@@ -121,6 +121,15 @@ describe('the order page at full_build', () => {
     await act(async () => { btn.click(); });
     expect(choose).toHaveBeenCalledWith('tok');
   });
+
+  it('awaiting the second half with its page expired: the Pay button asks order-full for a new one', async () => {
+    await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_second' } });
+    expect(actions()).toEqual(['Pay the second half ($134)']);
+    const choose = vi.spyOn(api, 'chooseFull').mockResolvedValue({ state: 'awaiting_second', payUrl: null });
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the second half ($134)')!;
+    await act(async () => { btn.click(); });
+    expect(choose).toHaveBeenCalledWith('tok');
+  });
 });
 
 describe('etaDay', () => {

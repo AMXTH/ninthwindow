@@ -171,3 +171,20 @@ Deno.test('order-full: a bad token is 404, a bad body 400', async () => {
   assertEquals((await full(s.deps)(post({ orderToken: 'nope' }))).status, 404);
   assertEquals((await full(s.deps)(post({}))).status, 400);
 });
+
+Deno.test('order-full at awaiting_second: the second half\'s page (an expired one replaced), never the first', async () => {
+  let status: 'open' | 'expired' = 'expired';
+  const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' },
+    { sessionGet: (id) => ({ status: 200, body: { id, status, url: status === 'open' ? `https://checkout.stripe.com/c/pay/${id}` : null } }) });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', first_session: 'cs_paid', second_session: 'cs_old' });
+  const [st, body] = await call(s);
+  assertEquals([st, body], [200, { state: 'awaiting_second', payUrl: 'https://checkout.stripe.com/c/pay/cs_p2_0' }]);
+  assertEquals(s.sessions.length, 1);
+  assertEquals(s.sessions[0]!.get('line_items[0][price_data][unit_amount]'), '13400');
+  assertEquals(s.sessions[0]!.get('metadata[half]'), 'second');
+  assertEquals(s.calls.find((c) => c.path === '/checkout/sessions')!.key, `path2-second-${s.db.path2Jobs[0]!.id}-cs_old`);
+  assertEquals((await s.db.path2Job(o.id))!.secondSession, 'cs_p2_0');
+  status = 'open';
+  assertEquals((await call(s))[1].payUrl, 'https://checkout.stripe.com/c/pay/cs_p2_0');
+  assertEquals(s.sessions.length, 1);
+});

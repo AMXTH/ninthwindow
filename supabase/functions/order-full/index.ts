@@ -1,6 +1,6 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
-import { dbFromEnv, type Deps, type OrderRow, type Path2Job } from '../_shared/db.ts';
-import { createStripe, StripeError } from '../_shared/stripe.ts';
+import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { payUrlOrNull } from '../_shared/path2Pay.ts';
 import { releaseHold } from '../_shared/release.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
@@ -34,65 +34,15 @@ async function releaseForFull(deps: Deps, orderId: string): Promise<void> {
 }
 
 /**
- * The first half's Checkout page. The job's saved session while it is open; none once it is paid (the webhook moves the
- * job on); a new one when there is none yet or it expired. The Idempotency-Key path2-first-<job>-<previous session>
- * makes two calls at once create the same session, and setPath2Session saves it only over the session the call saw, so
- * a double tap never makes a second session (Review Focus 2).
- */
-async function firstHalfUrl(deps: Deps, o: OrderRow, job: Path2Job, token: string): Promise<string | null> {
-  const stripe = createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch);
-  if (job.firstSession) {
-    const s = await stripe.retrieveCheckoutSession(job.firstSession);
-    if (s.status === 'open' && s.url) return s.url;
-    if (s.status !== 'expired') return null; // complete: paid, the webhook moves the job on
-  }
-  const meta = { kind: 'path2_half', half: 'first', orderId: o.id };
-  const title = job.quote.kind === 'recommended' ? 'The recommended version' : 'The full version';
-  const session = await stripe.createCheckoutSession({
-    mode: 'payment',
-    payment_method_types: ['card'],
-    ...(o.stripe_customer ? { customer: o.stripe_customer } : { customer_email: o.client_email }),
-    line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: job.quote.halfCents, product_data: { name: `${title}: first half` } } }],
-    payment_intent_data: { metadata: meta },
-    metadata: meta,
-    success_url: orderLink(token),
-    cancel_url: orderLink(token),
-  }, `path2-first-${job.id}-${job.firstSession ?? 'new'}`);
-  if (typeof session?.url !== 'string' || !session.url.startsWith('https://')) throw new Error('stripe_no_url');
-  if (await deps.db.setPath2Session(o.id, 'first', session.id, job.firstSession)) return session.url;
-  // another call saved first: with the same key it saved this same session; otherwise show the one it saved
-  const saved = (await deps.db.path2Job(o.id))?.firstSession;
-  if (saved === session.id) return session.url;
-  if (!saved) return null;
-  const s = await stripe.retrieveCheckoutSession(saved);
-  return s.status === 'open' ? s.url ?? null : null;
-}
-
-/**
- * firstHalfUrl, but never throwing: the choice is already made (choose_full committed), so a page that cannot be made
- * just now (Stripe down, no url, or 409 idempotency_key_in_use while a call at once is still creating it) answers null and
- * the order page offers Pay the first half, which asks again. Logs a reason code, never the error message.
- */
-async function payUrlOrNull(deps: Deps, o: OrderRow, job: Path2Job, token: string): Promise<string | null> {
-  try {
-    return await firstHalfUrl(deps, o, job, token);
-  } catch (e) {
-    const reason = e instanceof StripeError ? (e.code === 'idempotency_key_in_use' ? 'in_flight' : `stripe_${e.status}`)
-      : e instanceof Error && e.message === 'stripe_no_url' ? 'no_url' : 'error';
-    console.warn('first_session_failed', reason);
-    return null;
-  }
-}
-
-/**
  * POST { orderToken }: the client picks the full (or recommended) version from the brief's quote.
  *   1. choose_full (SQL, row locks): stage brief + an offered job -> stage full_build, job 'awaiting_first' while a slot
  *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer, or 409 busy
  *      while the $39 approval's capture (or a release) is in flight (0033), so a choice never strands a capture.
  *   2. The $24 hold is released (releaseForFull); the owner hears of it (alert full_chosen, deduped per order).
- *   3. awaiting_first: { state, payUrl } with the first half's Checkout page (firstHalfUrl). queued: { state, eta }
- *      (nothing is charged until the owner starts the job). Any later state: { state }. payUrl is null when the page cannot
- *      be made just now (payUrlOrNull).
+ *   3. awaiting_first: { state, payUrl } with the first half's Checkout page (halfUrl, _shared/path2Pay.ts). queued:
+ *      { state, eta } (nothing is charged until the owner starts the job). awaiting_second (the owner's "ready", Task 8):
+ *      { state, payUrl } with the second half's page, a new one when the emailed one expired. Any other state: { state }.
+ *      payUrl is null when the page cannot be made just now (payUrlOrNull).
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-full', async (req, origin) => {
@@ -108,7 +58,10 @@ export function makeHandler(deps: Deps) {
 
     const job = await deps.db.path2Job(o.id);
     if (!job) throw new Error('no_job');
-    if (state === 'awaiting_first') return json({ state, payUrl: await payUrlOrNull(deps, o, job, token) }, 200, origin);
+    if (state === 'awaiting_first' || state === 'awaiting_second') {
+      const half = state === 'awaiting_first' ? 'first' : 'second';
+      return json({ state, payUrl: await payUrlOrNull(deps, o, job, half, orderLink(token)) }, 200, origin);
+    }
     if (state === 'queued') return json({ state, eta: job.eta }, 200, origin);
     return json({ state }, 200, origin);
   });

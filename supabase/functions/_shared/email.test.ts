@@ -311,3 +311,32 @@ Deno.test('brief emails: the Path 2 card with its title, items, quote lines and 
   assertStringIncludes(renderEmail('brief_ready', { ...BRIEF_VARS, ...offerVars({ ...card, title: 'The full version', items: [] }) }).text,
     'The full version');
 });
+
+Deno.test('path2_started: "Your full build is starting" with the pay link and the half amount; the order page as a fallback', () => {
+  const v = { link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_1', amount: '$135.00', number: '1007' };
+  const r = renderEmail('path2_started', v);
+  assertEquals(r.subject, 'Your full build is starting');
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, '$135.00');
+    assertStringIncludes(part, 'order #1007');
+    assertStringIncludes(part, 'Pay the first half');
+  }
+  assertStringIncludes(r.text, 'Pay the first half: https://checkout.stripe.com/c/pay/cs_1');
+  assertStringIncludes(r.text, 'Open your order page: https://ninthwindow.app/#order-t');
+  // no Checkout page just now: the button goes to the order page (its Pay the first half makes one)
+  const none = renderEmail('path2_started', { ...v, pay: '' });
+  assertStringIncludes(none.text, 'Pay the first half: https://ninthwindow.app/#order-t');
+  assert(!none.text.includes('checkout.stripe.com'));
+});
+
+Deno.test('path2_ready: "Your app is ready: pay the second half when you\'re happy" with the second link and amount', () => {
+  const v = { link: 'https://ninthwindow.app/#order-t', pay: 'https://checkout.stripe.com/c/pay/cs_2', amount: '$134.00', number: '1007' };
+  const r = renderEmail('path2_ready', v);
+  assertEquals(r.subject, "Your app is ready: pay the second half when you're happy");
+  for (const part of [r.text, r.html]) {
+    assertStringIncludes(part, '$134.00');
+    assertStringIncludes(part, 'Pay the second half');
+  }
+  assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
+  assertStringIncludes(renderEmail('path2_ready', { ...v, pay: '' }).text, 'Pay the second half: https://ninthwindow.app/#order-t');
+});

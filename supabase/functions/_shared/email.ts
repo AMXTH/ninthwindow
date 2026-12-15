@@ -1,7 +1,9 @@
 export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' | 'order_moved' | 'hold_confirm' | 'owner_alert' | 'owner_alert_one'
   | 'brief_ready' | 'brief_updated' | 'hold_lapsed' | 'brief_only_closed'
   // Plan 3a-2: the order path
-  | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded';
+  | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded'
+  // Plan 4a: the full (Path 2) build's two halves
+  | 'path2_started' | 'path2_ready';
 import type { OfferCard } from './offer.ts';
 
 /** A file sent with the email (Resend takes the content as base64). */
@@ -162,6 +164,35 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     ],
     cta: { label: 'View your order', urlVar: 'link' },
     after: ["We're sorry we couldn't build this one. Questions? Just reply to this email."],
+  }),
+  // Plan 4a Path 2 (owner-order path2_start, path2_ready). Vars: link (the order page), pay (the half's Checkout page; ''
+  // when it could not be made just now: the button goes to the order page, whose Pay button makes one), amount (that
+  // half), number.
+  path2_started: (v) => ({
+    subject: 'Your full build is starting',
+    lines: [
+      `Good news: your full build for order #${v.number ?? ''} is starting.`,
+      `Pay the first half (${v.amount ?? ''}) and we begin. The second half is due when you're happy with your app.`,
+    ],
+    cta: { label: 'Pay the first half', urlVar: v.pay ? 'pay' : 'link' },
+    after: [
+      ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),
+      'Questions? Just reply to this email.',
+    ],
+    links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
+  }),
+  path2_ready: (v) => ({
+    subject: "Your app is ready: pay the second half when you're happy",
+    lines: [
+      `Your app for order #${v.number ?? ''} is ready to try.`,
+      `Try it, and pay the second half (${v.amount ?? ''}) when you're happy with it.`,
+    ],
+    cta: { label: 'Pay the second half', urlVar: v.pay ? 'pay' : 'link' },
+    after: [
+      ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),
+      'Something not right? Just reply to this email.',
+    ],
+    links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
   }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',

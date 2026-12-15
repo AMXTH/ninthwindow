@@ -86,6 +86,9 @@ export function createStripe(secretKey: string, fetchFn: typeof fetch = fetch) {
     /** A Checkout Session's state: url is set only while it is open (null once complete or expired). */
     retrieveCheckoutSession: (id: string) =>
       call<{ id: string; url: string | null; status: 'open' | 'complete' | 'expired' | null }>('GET', `/checkout/sessions/${checkId(id)}`),
+    /** Expires an open Checkout Session, so it can no longer be paid (a cancelled Path 2 job). */
+    expireCheckoutSession: (id: string) =>
+      call<{ id: string; status: string | null }>('POST', `/checkout/sessions/${checkId(id)}/expire`, {}),
     /** `expand` (e.g. ['latest_charge']) goes in the query string as expand[]=…. */
     retrievePaymentIntent: async (id: string, expand: string[] = []) => await call<PaymentIntent>('GET',
       `/payment_intents/${checkId(id)}${expand.map((e, i) => `${i ? '&' : '?'}expand[]=${encodeURIComponent(e)}`).join('')}`),

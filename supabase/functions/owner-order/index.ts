@@ -10,9 +10,11 @@ import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink, readPrices, usd } from '../_shared/orders.ts';
 import { kickInBackground } from '../_shared/briefDraft.ts';
+import { clientLink, halfDue, payUrlOrNull } from '../_shared/path2Pay.ts';
+import { quoteLines } from '../_shared/quote.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const STAGES = ['submitted', 'brief', 'approved', 'building', 'testing', 'delivered', 'complete', 'declined'];
+const STAGES = ['submitted', 'brief', 'approved', 'full_build', 'building', 'testing', 'delivered', 'complete', 'declined'];
 const MAX_LIST = 200;
 const HOUR = 3_600_000;
 /** The drafts shown with an order (at most 5 are ever made) and a Redraft note's limit (brief_drafts.owner_note). */
@@ -253,6 +255,58 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
   return json({ deleted: true, cleanup: await cleanUp(deps, slug) }, 200, origin);
 }
 
+/** A Path 2 email to the client (path2_started, path2_ready). Never throws; logs reason codes only. True when sent. */
+async function emailPath2(deps: Deps, o: OrderRow, template: 'path2_started' | 'path2_ready', vars: Record<string, string>): Promise<boolean> {
+  if (!o.client_email) return false;
+  try {
+    const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
+    await sendEmail(o.client_email, template, { number: String(o.number), ...vars },
+      { apiKey: deps.env('RESEND_API_KEY') ?? '', from: deps.env('EMAIL_FROM') ?? '' }, timed);
+    return true;
+  } catch (e) {
+    console.warn('client_email_failed', template, e instanceof Error && /^email_failed_\d+$/.test(e.message) ? e.message : 'error');
+    return false;
+  }
+}
+
+/**
+ * Plan 4a Path 2, the owner's three actions on the order's job (SQL 0034, row locks):
+ *   path2_start   a queued job -> awaiting_first while a slot is free (409 full when every slot is taken): the first
+ *                 half's Checkout page is made and the client gets "Your full build is starting" with it and the half's
+ *                 amount (the order page when the page cannot be made just now: its Pay button makes one). A repeat
+ *                 (already awaiting_first) answers 200 and emails nothing.
+ *   path2_ready   a job in progress -> awaiting_second: the second half's page (total - half) and "Your app is ready: pay
+ *                 the second half when you're happy". A repeat answers 200 and emails nothing.
+ *   path2_cancel  offered, queued or awaiting_first -> cancelled (stage full_build -> declined; an offer not chosen yet
+ *                 leaves the stage). An open first-half page is expired so it cannot be paid (a payment that lands
+ *                 anyway rings refund_needed in the webhook). The client is not emailed: the owner tells them.
+ * 200 { state, emailed? }; 409 full, wrong_state, no_job.
+ */
+async function path2Action(deps: Deps, o: OrderRow, action: string, origin: string | null): Promise<Response> {
+  if (action === 'path2_cancel') {
+    const before = await deps.db.path2Job(o.id);
+    const out = await deps.db.path2Cancel(o.id);
+    if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
+    if (out === 'cancelled' && before?.state === 'awaiting_first' && before.firstSession) {
+      await createStripe(deps.env('STRIPE_SECRET_KEY') ?? '', deps.fetch).expireCheckoutSession(before.firstSession)
+        .catch(() => console.warn('path2_expire_failed'));
+    }
+    return json({ state: 'cancelled' }, 200, origin);
+  }
+  const start = action === 'path2_start';
+  const out = start ? await deps.db.path2Start(o.id) : await deps.db.path2Ready(o.id);
+  if (out === 'full' || out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
+  const state = start ? 'awaiting_first' : 'awaiting_second';
+  if (out === 'already') return json({ state, emailed: false }, 200, origin);
+  const job = await deps.db.path2Job(o.id);
+  if (!job) throw new Error('no_job');
+  const half = start ? 'first' : 'second';
+  const link = await clientLink(deps, o);
+  const pay = await payUrlOrNull(deps, o, job, half, link);
+  const emailed = await emailPath2(deps, o, start ? 'path2_started' : 'path2_ready', { link, pay: pay ?? '', amount: usd(halfDue(job, half)) });
+  return json({ state, emailed }, 200, origin);
+}
+
 /**
  * POST (owner only), one of:
  *   { list: true, stage? }     the order list, newest first, at most 200: id, number, firstName, plan, stage,
@@ -289,6 +343,10 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
  *                              404 not_found; 409 pdf_only.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
  *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
+ *   { orderId, action: 'path2_start' | 'path2_ready' | 'path2_cancel' }   Plan 4a: the full build's job (path2Action).
+ * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
+ * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt; null when none) and path2Settings (rateCents, marginPct,
+ * paused, slots, busy: what the brief's quote is priced with, and the slots in use).
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
  */
 export function makeHandler(deps: Deps) {
@@ -333,6 +391,12 @@ export function makeHandler(deps: Deps) {
       if (b.reveal !== undefined || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || typeof b.on !== 'boolean') return bad();
       return example(deps, b.orderId, v, b.on, origin);
     }
+    if (b.action === 'path2_start' || b.action === 'path2_ready' || b.action === 'path2_cancel') {
+      if (b.reveal !== undefined) return bad();
+      const o = await deps.db.getOrder(b.orderId);
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      return path2Action(deps, o, b.action, origin);
+    }
     if (b.action !== undefined) {
       if (b.reveal !== undefined || (b.action !== 'cancel_refund' && b.action !== 'delete_test')) return bad();
       if (b.action === 'cancel_refund' && typeof b.feeToo !== 'boolean') return bad();
@@ -346,7 +410,7 @@ export function makeHandler(deps: Deps) {
     if (!o) return json({ error: 'not_found' }, 404, origin);
     if (b.reveal === true) await deps.db.addOrderEvent(o.id, 'contact_revealed', {});
 
-    const [photos, briefRows, events, autoBuildHours, roundRows, roundsLeft, keysActive, builds, draftRows] = await Promise.all([
+    const [photos, briefRows, events, autoBuildHours, roundRows, roundsLeft, keysActive, builds, draftRows, job, busy] = await Promise.all([
       Promise.all(photoPaths(o).map((p) => deps.db.createUploadUrl(p).then((url) => ({ url }), () => null))),
       deps.db.listBriefs(o.id),
       deps.db.listOrderEvents(o.id),
@@ -356,6 +420,8 @@ export function makeHandler(deps: Deps) {
       deps.db.activeNotesKeys(o.id),
       deps.db.listBuilds(o.id),
       deps.db.latestBriefDrafts(o.id, MAX_DRAFTS),
+      deps.db.path2Job(o.id),
+      deps.db.path2Busy(),
     ]);
     // the latest build that is not a sketch (sketches have their own list below); listBuilds is oldest first
     const build = builds.filter((x) => x.kind !== 'sketch').at(-1) ?? null;
@@ -446,6 +512,18 @@ export function makeHandler(deps: Deps) {
       sketches: builds.filter((x) => x.kind === 'sketch').sort((x, y) => y.id - x.id)
         .map((x) => ({ id: x.id, status: x.status, createdAt: x.started_at })),
       previewRefund: o.preview_refund ?? null,
+      // Plan 4a: the full build's job, and what a new quote is priced with
+      path2: job && {
+        state: job.state, kind: job.quote.kind === 'recommended' ? 'recommended' : 'full',
+        items: Array.isArray(job.quote.items) ? job.quote.items.filter((i) => typeof i === 'string') : [],
+        hours: job.quote.hours, claudeCents: job.quote.claudeCents, hostingCents: job.quote.hostingCents,
+        totalCents: job.quote.totalCents, halfCents: job.quote.halfCents, lines: quoteLines(job.quote), eta: job.eta,
+        firstPaidAt: job.firstPaidAt, secondPaidAt: job.secondPaidAt,
+      },
+      path2Settings: {
+        rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct, paused: settings.path2.paused,
+        slots: settings.path2.slots, busy,
+      },
     };
     if (b.reveal === true) body.contact = { email: o.client_email, phone: o.phone ?? null };
     return json(body, 200, origin);

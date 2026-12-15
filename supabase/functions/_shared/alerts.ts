@@ -29,6 +29,7 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   brief_auto_soon: { sound: 'echo', priority: 0 },
   brief_auto_sent: { sound: 'cosmic', priority: 0 },
   full_chosen: { sound: 'cashregister', priority: 0 },
+  path2_paid: { sound: 'cashregister', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -43,7 +44,7 @@ export const PUSHOVER_SOUNDS = [
  * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
  */
 export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'client_happy',
-  'brief_auto_soon', 'brief_auto_sent', 'test']);
+  'brief_auto_soon', 'brief_auto_sent', 'path2_paid', 'test']);
 
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
@@ -83,6 +84,7 @@ const LABEL: Record<AlertKind, string> = {
   brief_auto_soon: 'Brief goes out soon',
   brief_auto_sent: 'Brief sent by itself',
   full_chosen: 'Full version chosen',
+  path2_paid: 'Full build paid',
   test: 'Test alert',
 };
 
