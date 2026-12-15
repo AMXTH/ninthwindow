@@ -322,7 +322,8 @@ export const api = {
   viewOrder: (orderToken: string) => call<OrderView>('order-view', { orderToken }),
   approveOrder: (orderToken: string) => call<OrderAction>('order-approve', { orderToken }),
   declineOrder: (orderToken: string) => call<OrderAction>('order-decline', { orderToken }),
-  /** Build the full (or recommended) version: 409 wrong_stage / no_offer. Also asks again for the first half's page. */
+  /** Build the full (or recommended) version: 409 wrong_stage / no_offer, or busy while the $39 approval is being
+   * charged. Also asks again for the first half's page. */
   chooseFull: (orderToken: string) => call<FullChoice>('order-full', { orderToken }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
   /** Connect my app, and Install: a fresh pairing code. */

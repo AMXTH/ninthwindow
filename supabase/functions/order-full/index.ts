@@ -1,6 +1,6 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
 import { dbFromEnv, type Deps, type OrderRow, type Path2Job } from '../_shared/db.ts';
-import { createStripe } from '../_shared/stripe.ts';
+import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { releaseHold } from '../_shared/release.ts';
 import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
@@ -69,12 +69,30 @@ async function firstHalfUrl(deps: Deps, o: OrderRow, job: Path2Job, token: strin
 }
 
 /**
+ * firstHalfUrl, but never throwing: the choice is already made (choose_full committed), so a page that cannot be made
+ * just now (Stripe down, no url, or 409 idempotency_key_in_use while a call at once is still creating it) answers null and
+ * the order page offers Pay the first half, which asks again. Logs a reason code, never the error message.
+ */
+async function payUrlOrNull(deps: Deps, o: OrderRow, job: Path2Job, token: string): Promise<string | null> {
+  try {
+    return await firstHalfUrl(deps, o, job, token);
+  } catch (e) {
+    const reason = e instanceof StripeError ? (e.code === 'idempotency_key_in_use' ? 'in_flight' : `stripe_${e.status}`)
+      : e instanceof Error && e.message === 'stripe_no_url' ? 'no_url' : 'error';
+    console.warn('first_session_failed', reason);
+    return null;
+  }
+}
+
+/**
  * POST { orderToken }: the client picks the full (or recommended) version from the brief's quote.
  *   1. choose_full (SQL, row locks): stage brief + an offered job -> stage full_build, job 'awaiting_first' while a slot
- *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer.
+ *      is free, else 'queued'. A repeat answers the current state; otherwise 409 wrong_stage / no_offer, or 409 busy
+ *      while the $39 approval's capture (or a release) is in flight (0033), so a choice never strands a capture.
  *   2. The $24 hold is released (releaseForFull); the owner hears of it (alert full_chosen, deduped per order).
  *   3. awaiting_first: { state, payUrl } with the first half's Checkout page (firstHalfUrl). queued: { state, eta }
- *      (nothing is charged until the owner starts the job). Any later state: { state }.
+ *      (nothing is charged until the owner starts the job). Any later state: { state }. payUrl is null when the page cannot
+ *      be made just now (payUrlOrNull).
  */
 export function makeHandler(deps: Deps) {
   return endpoint('order-full', async (req, origin) => {
@@ -83,14 +101,14 @@ export function makeHandler(deps: Deps) {
     if (o instanceof Response) return o;
     const token = String((await readJson(copy))?.orderToken ?? '');
     const state = await deps.db.chooseFull(o.id);
-    if (state === 'wrong_stage' || state === 'no_offer') return json({ error: state }, 409, origin);
+    if (state === 'wrong_stage' || state === 'no_offer' || state === 'busy') return json({ error: state }, 409, origin);
 
     await releaseForFull(deps, o.id);
     if (state === 'awaiting_first' || state === 'queued') await alertForOrder(deps, o.id, 'full_chosen', RESOLVED_BY.full_chosen);
 
     const job = await deps.db.path2Job(o.id);
     if (!job) throw new Error('no_job');
-    if (state === 'awaiting_first') return json({ state, payUrl: await firstHalfUrl(deps, o, job, token) }, 200, origin);
+    if (state === 'awaiting_first') return json({ state, payUrl: await payUrlOrNull(deps, o, job, token) }, 200, origin);
     if (state === 'queued') return json({ state, eta: job.eta }, 200, origin);
     return json({ state }, 200, origin);
   });

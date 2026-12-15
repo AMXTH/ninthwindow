@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Order, etaDay } from './Order.tsx';
-import { api, type OrderView, type Path2View } from '../api.ts';
+import { api, ApiError, type OrderView, type Path2View } from '../api.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,6 +69,21 @@ describe('the order page at brief: build the full version, the $39 version, or n
     await show({ ...VIEW, path2: null });
     expect(actions()).toEqual(['Build the $39 version', "No thanks, I'll keep my brief"]);
     expect(host.textContent).not.toContain("Pick how you'd like it built");
+  });
+
+  it('holding Build the full version while the $39 approval is going through (409 busy): says so and refreshes', async () => {
+    await show(VIEW);
+    const choose = vi.spyOn(api, 'chooseFull').mockRejectedValue(new ApiError(409, 'busy'));
+    const views = vi.mocked(api.viewOrder).mock.calls.length;
+    const btn = host.querySelector('[aria-label="Build the full version ($269)"]')!;
+    await act(async () => {
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await new Promise((ok) => setTimeout(ok, 1000));
+    });
+    expect(choose).toHaveBeenCalledWith('tok');
+    expect(host.textContent).toContain('Your $39 version is going through just now. This page updates by itself.');
+    expect(host.textContent).not.toContain("This option isn't open any more.");
+    expect(vi.mocked(api.viewOrder).mock.calls.length).toBeGreaterThan(views);
   });
 
   it('an older plan keeps Decline and Hold to approve', async () => {

@@ -68,12 +68,38 @@ Deno.test('order-full twice (one after the other, and at once) makes one session
   assertEquals([s.sessions.length, cancels(s).length], [1, 1]);
   assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'full_chosen').length, 1);
 
+  // at once: both send the same Idempotency-Key, and Stripe answers the second 409 idempotency_key_in_use while the
+  // first is in flight. Both answer 200; the second without a page yet (the order page's refresh finds it).
   const b = await offered();
   const both = await Promise.all([call(b.s), call(b.s)]);
-  assertEquals(both[0], both[1]);
-  assertEquals(both[0][0], 200);
+  assertEquals(both.map(([status, body]) => [status, body.state]), [[200, 'awaiting_first'], [200, 'awaiting_first']]);
+  const urls = both.map(([, body]) => body.payUrl).sort();
+  assertEquals(urls, ['https://checkout.stripe.com/c/pay/cs_p2_0', null].sort());
+  assertEquals(b.s.calls.filter((c) => c.path === '/checkout/sessions').length, 2, 'the second call really met the in-flight key');
   assertEquals(b.s.sessions.length, 1);
   assertEquals((await b.s.db.path2Job(b.o.id))!.firstSession, 'cs_p2_0');
+});
+
+Deno.test('order-full: a Checkout session that cannot be made keeps the choice: 200 with payUrl null, never a 500', async () => {
+  const { s, o } = await offered({}, { session: () => ({ status: 500, body: { error: { type: 'api_error' } } }) });
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }]);
+  assertEquals([o.stage, o.payment_state], ['full_build', 'released']);
+  assertEquals((await s.db.path2Job(o.id))!.firstSession, null);
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }], 'a repeat (the Pay button) too');
+});
+
+Deno.test('order-full: a session with no https url answers 200 with payUrl null', async () => {
+  const { s } = await offered({}, { session: () => ({ status: 200, body: { id: 'cs_p2_x', url: null } }) });
+  assertEquals(await call(s), [200, { state: 'awaiting_first', payUrl: null }]);
+});
+
+Deno.test('order-full while the $39 approval is being captured (or captured, or a release is in flight): 409 busy, nothing touched', async () => {
+  for (const payment_state of ['capturing', 'captured', 'releasing']) {
+    const { s, o } = await offered({ payment_state });
+    assertEquals(await call(s), [409, { error: 'busy' }], payment_state);
+    assertEquals([s.calls, o.stage, o.payment_state, (await s.db.path2Job(o.id))!.state], [[], 'brief', payment_state, 'offered']);
+    assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'full_chosen').length, 0);
+  }
 });
 
 Deno.test('order-full after the hold expired (day 7+): 200, nothing to release, stage full_build', async () => {

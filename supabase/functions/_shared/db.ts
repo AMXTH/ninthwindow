@@ -573,8 +573,9 @@ export interface Db {
   path2Job(orderId: string): Promise<Path2Job | null>;
   /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
   path2HoursAhead(): Promise<number>;
-  /** SQL choose_full (0030, row locks): the client picks the full version. Answers the job's new state ('awaiting_first'
-   * or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer'. Leaves payment_state alone. */
+  /** SQL choose_full (0030, 0033; row locks): the client picks the full version. Answers the job's new state
+   * ('awaiting_first' or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer', or 'busy' while the $39
+   * approval's capture (or a release) is in flight at stage brief. Leaves payment_state alone. */
   chooseFull(orderId: string): Promise<string>;
   /** Saves a half's Checkout session on the order's job, only while the column still holds `prev` (null: none yet), so
    * two calls never save two sessions. True when saved. */
@@ -2662,13 +2663,14 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
         .reduce((n, j) => n + hoursOf(j.quote), 0));
     },
-    // Mirrors SQL choose_full (0030; pgTAP tests the real one).
+    // Mirrors SQL choose_full (0030, 'busy' from 0033; pgTAP tests the real one).
     chooseFull(orderId) {
       const o = orders.find((x) => x.id === orderId);
       const j = path2Jobs.find((x) => x.order_id === orderId);
       if (!o) return Promise.resolve('no_offer');
       if (o.stage === 'full_build') return Promise.resolve(j ? j.state : 'wrong_stage');
       if (o.stage !== 'brief') return Promise.resolve('wrong_stage');
+      if (['capturing', 'captured', 'releasing'].includes(o.payment_state ?? '')) return Promise.resolve('busy');
       if (!j || j.state !== 'offered') return Promise.resolve('no_offer');
       const busy = path2Jobs.filter((x) => ['awaiting_first', 'in_progress', 'awaiting_second'].includes(x.state)).length;
       j.state = busy >= ownerSettings.path2.slots ? 'queued' : 'awaiting_first';

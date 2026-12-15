@@ -116,6 +116,23 @@ Deno.test('fake chooseFull mirrors choose_full: awaiting_first while a slot is f
   assertEquals(await db.chooseFull(d.id), 'wrong_stage');
 });
 
+Deno.test('fake chooseFull mirrors choose_full (0033): busy while the $39 capture (or a release) is in flight, nothing written', async () => {
+  const db = createFakeDb(() => T0);
+  for (const [i, ps] of ['capturing', 'captured', 'releasing'].entries()) {
+    const o = await seedOrder(db, { number: 1100 + i, payment_state: ps });
+    await db.offerPath2(o.id, 10 + i, quote(26900), '2026-12-18');
+    assertEquals(await db.chooseFull(o.id), 'busy', ps);
+    assertEquals([o.stage, db.path2Jobs.at(-1)!.state], ['brief', 'offered']);
+  }
+  assertEquals(db.orderEvents.filter((e) => e.kind === 'full_chosen').length, 0);
+  // a repeat after the choice went through still answers the job's state, whatever the release is doing
+  const r = await seedOrder(db, { number: 1200 });
+  await db.offerPath2(r.id, 20, quote(26900), '2026-12-18');
+  assertEquals(await db.chooseFull(r.id), 'awaiting_first');
+  r.payment_state = 'releasing';
+  assertEquals(await db.chooseFull(r.id), 'awaiting_first');
+});
+
 Deno.test('fake setPath2Session: saves only over the session the caller saw', async () => {
   const db = createFakeDb(() => T0);
   const a = await seedOrder(db);

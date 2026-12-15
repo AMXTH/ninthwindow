@@ -311,7 +311,11 @@ export function Order({ token }: { token: string }) {
       void refresh();
     } catch (e) {
       const err = asApiError(e);
-      if (err.status === 409) {
+      if (err.status === 409 && err.code === 'busy') {
+        // the $39 approval is being charged (another tab, or an approve still settling): the fresh view shows it
+        say('Your $39 version is going through just now. This page updates by itself.', { forViews: 1 });
+        void refresh();
+      } else if (err.status === 409) {
         say("This option isn't open any more.", { forViews: 1 });
         void refresh();
       } else if (err.status === 429) say('Lots of tries just now. Wait a minute, then try again.');
