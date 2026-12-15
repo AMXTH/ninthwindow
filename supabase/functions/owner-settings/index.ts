@@ -27,14 +27,15 @@ function keyDates(v: unknown): KeyDate[] | null {
 }
 
 const int = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
-const PATH2_KEYS = ['rateCents', 'marginPct', 'slots', 'weeklyHours', 'paused'];
+const PATH2_KEYS = ['rateCents', 'marginPct', 'baseCents', 'baseHours', 'recBaseCents', 'recBaseHours', 'slots', 'weeklyHours', 'paused'];
 
-/** The whole Path 2 object, in the ranges of the settings checks (0030); null when any part is missing, extra or out of range. */
+/** The whole Path 2 object, in the ranges of the settings checks (0030, 0037); null when any part is missing, extra or out of range. */
 function path2(v: unknown): OwnerSettings['path2'] | null {
   if (!isObj(v) || Object.keys(v).length !== PATH2_KEYS.length || !PATH2_KEYS.every((k) => Object.hasOwn(v, k))) return null;
-  const { rateCents, marginPct, slots, weeklyHours, paused } = v;
+  const { rateCents, marginPct, baseCents, baseHours, recBaseCents, recBaseHours, slots, weeklyHours, paused } = v;
   if (!int(rateCents, 1000, 50000) || !int(marginPct, 0, 100) || !int(slots, 1, 5) || !int(weeklyHours, 1, 60) || typeof paused !== 'boolean') return null;
-  return { rateCents, marginPct, slots, weeklyHours, paused };
+  if (!int(baseCents, 0, 100000) || !int(baseHours, 0, 20) || !int(recBaseCents, 0, 100000) || !int(recBaseHours, 0, 20)) return null;
+  return { rateCents, marginPct, baseCents, baseHours, recBaseCents, recBaseHours, slots, weeklyHours, paused };
 }
 
 function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
@@ -59,7 +60,9 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
  *   handoverAutoHours  a whole number, 1 to 47: hours after Handover ready before the handover sends by itself
  *   handoverExtra      the handover email's optional block, trimmed, at most 2,000 characters ('' removes it)
  *   smsEnabled   boolean; switching it on needs the TWILIO_* secrets (else 409 sms_not_configured)
- *   path2        the whole Path 2 object: rateCents 1000 to 50000 (cents an hour), marginPct 0 to 100, slots (jobs in
+ *   path2        the whole Path 2 object: rateCents 1000 to 50000 (cents an hour past the base), marginPct 0 to 100,
+ *                baseCents and recBaseCents 0 to 100000 (the full and recommended versions' base price), baseHours and
+ *                recBaseHours 0 to 20 (the hours each base covers), slots (jobs in
  *                progress at once) 1 to 5, weeklyHours 1 to 60, paused (no quote with new briefs); all whole numbers
  * 400 bad_request (an unknown field counts) writes nothing.
  */

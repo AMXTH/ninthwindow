@@ -349,7 +349,8 @@ async function path2Action(deps: Deps, o: OrderRow, action: string, origin: stri
  *   { orderId, action: 'path2_start' | 'path2_ready' | 'path2_cancel' }   Plan 4a: the full build's job (path2Action).
  * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
  * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt; null when none) and path2Settings (rateCents, marginPct,
- * paused, slots, busy: what the brief's quote is priced with, and the slots in use).
+ * baseCents, baseHours, recBaseCents, recBaseHours, paused, slots, busy: what the brief's quote is priced with, and the
+ * slots in use).
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
  */
 export function makeHandler(deps: Deps) {
@@ -524,8 +525,10 @@ export function makeHandler(deps: Deps) {
         firstPaidAt: job.firstPaidAt, secondPaidAt: job.secondPaidAt,
       },
       path2Settings: {
-        rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct, paused: settings.path2.paused,
-        slots: settings.path2.slots, busy,
+        rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct,
+        baseCents: settings.path2.baseCents, baseHours: settings.path2.baseHours,
+        recBaseCents: settings.path2.recBaseCents, recBaseHours: settings.path2.recBaseHours,
+        paused: settings.path2.paused, slots: settings.path2.slots, busy,
       },
     };
     if (b.reveal === true) body.contact = { email: o.client_email, phone: o.phone ?? null };

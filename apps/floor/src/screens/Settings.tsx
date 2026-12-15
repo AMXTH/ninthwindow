@@ -225,21 +225,35 @@ type Path2 = NonNullable<OwnerSettings['path2']>;
 const whole = (v: string, lo: number, hi: number) => { const n = Number(v); return v.trim() !== '' && Number.isInteger(n) && n >= lo && n <= hi; };
 
 /**
- * The full version (Path 2): the hourly rate in whole dollars ($10 to $500), the margin (0 to 100%), jobs in progress at
- * once (1 to 5), the owner's hours a week (1 to 60), saved together; and "Pause full-version offers", which saves at once.
- * owner-settings takes the whole object each time.
+ * The full version (Path 2): the full version's base in whole dollars ($0 to $1,000) and the hours it covers (0 to 20),
+ * the recommended version's base and hours (the same ranges), the hourly rate past the base in whole dollars ($10 to
+ * $500), the margin (0 to 100%), jobs in progress at once (1 to 5), the owner's hours a week (1 to 60), saved together;
+ * and "Pause full-version offers", which saves at once. owner-settings takes the whole object each time.
  */
 function FullVersion({ p, save }: { p: Path2; save: Save }) {
-  const init = () => ({ rate: String(p.rateCents / 100), margin: String(p.marginPct), slots: String(p.slots), weekly: String(p.weeklyHours) });
+  const init = () => ({
+    base: String(p.baseCents / 100), baseHours: String(p.baseHours), recBase: String(p.recBaseCents / 100), recBaseHours: String(p.recBaseHours),
+    rate: String(p.rateCents / 100), margin: String(p.marginPct), slots: String(p.slots), weekly: String(p.weeklyHours),
+  });
   const [f, setF] = useState(init);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
-  const ids = { rate: useId(), margin: useId(), slots: useId(), weekly: useId(), pause: useId() };
-  useEffect(() => setF(init()), [p.rateCents, p.marginPct, p.slots, p.weeklyHours]);
-  const ok = { rate: whole(f.rate, 10, 500), margin: whole(f.margin, 0, 100), slots: whole(f.slots, 1, 5), weekly: whole(f.weekly, 1, 60) };
-  const valid = ok.rate && ok.margin && ok.slots && ok.weekly;
-  const next: Path2 = { rateCents: Number(f.rate) * 100, marginPct: Number(f.margin), slots: Number(f.slots), weeklyHours: Number(f.weekly), paused: p.paused };
-  const changed = valid && (next.rateCents !== p.rateCents || next.marginPct !== p.marginPct || next.slots !== p.slots || next.weeklyHours !== p.weeklyHours);
+  const ids = {
+    base: useId(), baseHours: useId(), recBase: useId(), recBaseHours: useId(), rate: useId(), margin: useId(), slots: useId(), weekly: useId(),
+    pause: useId(),
+  };
+  useEffect(() => setF(init()), [p.baseCents, p.baseHours, p.recBaseCents, p.recBaseHours, p.rateCents, p.marginPct, p.slots, p.weeklyHours]);
+  const ok = {
+    base: whole(f.base, 0, 1000), baseHours: whole(f.baseHours, 0, 20), recBase: whole(f.recBase, 0, 1000), recBaseHours: whole(f.recBaseHours, 0, 20),
+    rate: whole(f.rate, 10, 500), margin: whole(f.margin, 0, 100), slots: whole(f.slots, 1, 5), weekly: whole(f.weekly, 1, 60),
+  };
+  const valid = Object.values(ok).every(Boolean);
+  const next: Path2 = {
+    rateCents: Number(f.rate) * 100, marginPct: Number(f.margin), baseCents: Number(f.base) * 100, baseHours: Number(f.baseHours),
+    recBaseCents: Number(f.recBase) * 100, recBaseHours: Number(f.recBaseHours), slots: Number(f.slots), weeklyHours: Number(f.weekly),
+    paused: p.paused,
+  };
+  const changed = valid && (Object.keys(next) as (keyof Path2)[]).some((k) => next[k] !== p[k]);
   const commit = async (patch: Path2) => {
     setBusy(true);
     setNote(null);
@@ -247,14 +261,22 @@ function FullVersion({ p, save }: { p: Path2; save: Save }) {
     setBusy(false);
   };
   const input = (k: keyof typeof f, min: number, max: number) => ({
-    id: ids[k === 'weekly' ? 'weekly' : k], className: 'nw-field fl-hours', type: 'number', inputMode: 'numeric' as const, min, max, step: 1, value: f[k],
+    id: ids[k], className: 'nw-field fl-hours', type: 'number', inputMode: 'numeric' as const, min, max, step: 1, value: f[k],
     onChange: (e: { target: { value: string } }) => { setF((x) => ({ ...x, [k]: e.target.value })); setNote(null); },
   });
   return (
     <Card className="fl-set">
       <h2>Full version</h2>
       <p className="nw-sm">How the quote sent with each brief is priced, and how many full builds you take on.</p>
-      <label className="nw-label" htmlFor={ids.rate}>Rate ($ an hour, 10 to 500)</label>
+      <label className="nw-label" htmlFor={ids.base}>Full version base ($, 0 to 1,000)</label>
+      <input {...input('base', 0, 1000)} />
+      <label className="nw-label" htmlFor={ids.baseHours}>Hours the base covers (0 to 20)</label>
+      <input {...input('baseHours', 0, 20)} />
+      <label className="nw-label" htmlFor={ids.recBase}>Recommended version base ($, 0 to 1,000)</label>
+      <input {...input('recBase', 0, 1000)} />
+      <label className="nw-label" htmlFor={ids.recBaseHours}>Hours the recommended base covers (0 to 20)</label>
+      <input {...input('recBaseHours', 0, 20)} />
+      <label className="nw-label" htmlFor={ids.rate}>Rate ($ an hour past the base, 10 to 500)</label>
       <input {...input('rate', 10, 500)} />
       <label className="nw-label" htmlFor={ids.margin}>Margin (%, 0 to 100)</label>
       <input {...input('margin', 0, 100)} />

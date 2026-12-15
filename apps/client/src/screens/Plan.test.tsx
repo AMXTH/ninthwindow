@@ -45,11 +45,18 @@ const pay = async () => {
 describe('Plan: the $39 start', () => {
   it('has no dial and no preview box; the readout reads $39 and the line under it is exact', async () => {
     await show(PRICES);
+    expect(host.querySelector('h1')!.textContent).toBe('Your $39 start');
     expect(host.querySelector('[role=slider]')).toBeNull();
     expect(host.querySelector('input[type=checkbox]')).toBeNull();
     expect(host.textContent).not.toContain('Clickable preview');
     expect(host.querySelector('[data-testid=plan-total]')!.textContent).toBe('$39');
     expect(today()).toBe(TODAY);
+  });
+
+  it('the heading names the start price only once the prices are in; never a guess', async () => {
+    vi.spyOn(api, 'prices').mockRejectedValue(new ApiError(500, 'server_error'));
+    await act(async () => { root.render(<Plan />); });
+    expect(host.querySelector('h1')!.textContent).toBe('Your start');
   });
 
   it('Continue sends plan basic with the quote and no preview, whatever plan or preview tick was stored', async () => {

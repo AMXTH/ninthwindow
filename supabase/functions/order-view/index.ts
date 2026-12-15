@@ -3,7 +3,7 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
-import { diyLine, quoteLines } from '../_shared/quote.ts';
+import { diyLines, quoteLines } from '../_shared/quote.ts';
 import { createStripe } from '../_shared/stripe.ts';
 
 /** The stored summary's cards, field by field (never answersHash or anything else stored beside them). */
@@ -99,7 +99,7 @@ async function path2View(deps: Deps, orderId: string) {
     : null;
   return {
     kind: q.kind === 'recommended' ? 'recommended' : 'full', state: job.state, totalCents: q.totalCents, halfCents: q.halfCents,
-    items: Array.isArray(q.items) ? q.items.filter((i) => typeof i === 'string') : [], lines: quoteLines(q), diy: diyLine(q.hours),
+    items: Array.isArray(q.items) ? q.items.filter((i) => typeof i === 'string') : [], lines: quoteLines(q), diy: diyLines(q.hours),
     eta: job.eta, payUrl,
   };
 }

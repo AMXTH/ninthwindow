@@ -492,7 +492,8 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
 3. Only then place a test order.
 
 **Database changes, applied in this order** (the workflow does it): `0030_two_paths`, `0031_brief_auto`,
-`0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`, `0035_brief_auto_since`, `0036_choose_full_basic`.
+`0032_offer_path2`, `0033_choose_full_busy`, `0034_path2_payments`, `0035_brief_auto_since`, `0036_choose_full_basic`,
+`0037_path2_base`.
 
 - `0031` adds a job that runs every 10 minutes (`ninthwindow-brief-auto`) and calls the hourly function with
   `{"job":"brief-auto"}`. It uses the Vault entries `hourly_url` and `cron_secret` you already set for the hourly job,
@@ -503,6 +504,9 @@ Briefs now go out **within 24 hours**, and a brief **sends itself 3 hours** afte
   hand from the Floor as before. Only drafts finished after the deploy send themselves after 3 hours.
 - `0036`: only `basic` orders (the $39 start) can choose the full version. Orders on the old plans get no quote with
   their brief, and the Floor shows no quote box for them.
+- `0037`: the quote gets a base price. It sets your rate to **$25 an hour** and your margin to **5%**, and adds the full
+  version's base (**$150 for the first 5 hours**) and the recommended version's (**$75 for the first 3 hours**).
+  Quotes already sent keep the price they were sent with.
 
 **What you will notice around the deploy:**
 
@@ -530,7 +534,7 @@ you ever deploy by hand, deploy every function.
 - **Secrets: none.** **Stripe events: none new.** The first and second halves are ordinary Checkout payments (marked
   `path2_half`), and they finish on `checkout.session.completed`, which the webhook already receives. The four events
   in setup.md step 4 stay exactly as they are. Do not add more.
-- **Floor → Settings** gains the Path 2 numbers: **Rate ($ an hour, 10 to 500)** ($40), **Margin (%, 0 to 100)** (15%), **Jobs at once (1 to 5)** (default 2), **Your hours a week (1 to 60)** (default 15), the **Pause full-version offers** switch (hides the bigger option from new
+- **Floor → Settings** gains the Path 2 numbers: **Full version base ($, 0 to 1,000)** ($150), **Hours the base covers (0 to 20)** (5), **Recommended version base ($, 0 to 1,000)** ($75), **Hours the recommended base covers (0 to 20)** (3), **Rate ($ an hour past the base, 10 to 500)** ($25), **Margin (%, 0 to 100)** (5%), **Jobs at once (1 to 5)** (default 2), **Your hours a week (1 to 60)** (default 15), the **Pause full-version offers** switch (hides the bigger option from new
   briefs), and **Brief wait (hours)** (default 3, from 1 to 23). Auto-build and auto-handover now default to 3 hours.
   Your saved auto-build and handover hours were reset to 3 by the database change.
 
@@ -561,8 +565,9 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
 **2. A bigger idea, trimmed (test order B)**
 
 - [ ] Place a test order with a big idea (several jobs, sign-in, many screens). Wait for the draft: it says **Trimmed**.
-- [ ] On the Floor, open the quote: Claude's work, hosting, your hours at $40 and the 15% margin, the $24 credit, the
-      total, and the finish date. The total is a whole number of dollars. Change a number if you like, then **Send
+- [ ] On the Floor, open the quote: **Build, first 5 hours** ($150), the **Extra hours** at $25 (when the job is over
+      5 hours), **AI use**, hosting, the 5% margin, the $24 credit, the total, and the finish date. Under it: "$150
+      covers the first 5 hours, then $25 an hour; 5% margin, less the $24 start. The total is a whole number of dollars. Change a number if you like, then **Send
       brief**.
 - [ ] The brief **email and the PDF** both show **The full version** with the quote. The order page shows **Build the
       full version ($X)** on top, then the $39 version, then **No thanks**.
@@ -572,7 +577,7 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
       moves to the full build and the Floor shows the Path 2 panel.
 - [ ] Stop here for now: order B is paid for the first half and its build has started. Do not finish it yet. Check 3
       needs it still in progress.
-- [ ] Rate check: in Settings, change **Rate ($ an hour, 10 to 500)**. Reload the client's order page for order B. The
+- [ ] Rate check: in Settings, change **Rate ($ an hour past the base, 10 to 500)**. Reload the client's order page for order B. The
       price is **unchanged** (it was frozen when you tapped Send brief). Put the rate back.
 
 **3. The queue (test order C)**

@@ -143,7 +143,7 @@ export function Plan() {
         <Key label="Back" onPress={() => go({ name: 'summary' })}><Chevron dir="left" /></Key>
       </div>
       <div className="nw-question__head">
-        <h1 tabIndex={-1}>Pick your plan</h1>
+        <h1 tabIndex={-1}>{q ? `Your ${dollars(q.totalCents)} start` : 'Your start'}</h1>
         <p className="nw-sm">You pay the brief fee today; the rest is held until you approve your brief.</p>
       </div>
 

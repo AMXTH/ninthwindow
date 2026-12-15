@@ -121,8 +121,14 @@ export type OwnerPath2 = {
   state: Path2State; kind: 'full' | 'recommended'; items: string[]; hours: number; claudeCents: number; hostingCents: number;
   totalCents: number; halfCents: number; lines: string[]; eta: string | null; firstPaidAt: string | null; secondPaidAt: string | null;
 };
-/** What a new quote is priced with (owner settings), and the jobs in progress against the slots. */
-export type Path2Settings = { rateCents: number; marginPct: number; paused: boolean; slots: number; busy: number };
+/**
+ * What a new quote is priced with (owner settings: the rate past the base, the margin, and each version's base price and
+ * the hours it covers), and the jobs in progress against the slots.
+ */
+export type Path2Settings = {
+  rateCents: number; marginPct: number; baseCents: number; baseHours: number; recBaseCents: number; recBaseHours: number;
+  paused: boolean; slots: number; busy: number;
+};
 
 /** owner-order { orderId } */
 export type OwnerOrder = {
@@ -205,8 +211,14 @@ export type OwnerSettings = {
   handoverAutoHours?: number; handoverExtra?: string;
   /** Plan 4a: hours after a draft is ready before its brief goes out by itself (1-23, default 3). */
   briefAutoHours?: number;
-  /** Plan 4a: the full version's rate (cents an hour), margin %, jobs at once (1-5), the owner's hours a week (1-60), pause. */
-  path2?: { rateCents: number; marginPct: number; slots: number; weeklyHours: number; paused: boolean };
+  /**
+   * Plan 4a: the full version's rate (cents an hour past the base), margin %, the full and recommended versions' base
+   * (cents, 0-100000) and the hours each covers (0-20), jobs at once (1-5), the owner's hours a week (1-60), pause.
+   */
+  path2?: {
+    rateCents: number; marginPct: number; baseCents: number; baseHours: number; recBaseCents: number; recBaseHours: number;
+    slots: number; weeklyHours: number; paused: boolean;
+  };
 };
 /** owner-build { action: 'sketch' } (Make preview, plan 3a-3 §5) */
 export type SketchAnswer = { buildId: number };

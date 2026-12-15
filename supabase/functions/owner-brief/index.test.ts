@@ -441,7 +441,7 @@ const QUOTE = { hours: 6, claudeCents: 1500, hostingCents: 0 };
 const send = (s: ReturnType<typeof setup>, o: OrderRow, extra: Record<string, unknown> = {}, v = 0) =>
   s.handler(req({ orderId: o.id, expectedVersion: v, markdown: '# Plant pal', ...extra }));
 
-Deno.test('owner-brief: with a quote: the worked example frozen on the job row (26900), the full version card in the email', async () => {
+Deno.test('owner-brief: with a quote: the full version base and hours frozen on the job row (17600), the full version card in the email', async () => {
   const s = setup();
   const o = await seed(s.db, { plan: 'basic' });
   const draftId = await readyDraft(s.db, o.id, { fit: 'trimmed', brief: '# P\n\n## Later, if you want it\n\n- Sharing', suggestions: [] });
@@ -449,15 +449,16 @@ Deno.test('owner-brief: with a quote: the worked example frozen on the job row (
   assertEquals(res.status, 200);
   const job = (await s.db.path2Job(o.id))!;
   assertEquals(job.state, 'offered');
-  assertEquals([job.quote.totalCents, job.quote.halfCents, job.quote.rateCents, job.quote.marginPct, job.quote.creditCents, job.quote.hours],
-    [26900, 13500, 4000, 15, 2400, 6]);
+  // $150 covers 5 hours, 1 more at $25, $15 AI use: (15000 + 2500 + 1500) x 1.05 - 2400 = 17550 -> $176, half $88
+  assertEquals([job.quote.totalCents, job.quote.halfCents, job.quote.rateCents, job.quote.marginPct, job.quote.creditCents, job.quote.hours,
+    job.quote.baseCents, job.quote.baseHours], [17600, 8800, 2500, 5, 2400, 6, 15000, 5]);
   assertEquals([job.quote.kind, job.quote.items], ['full', ['Sign-in on every phone', 'Lists shared with your group']]);
   // 6 hours at 15 a week, nothing ahead: 3 days after Sun 6 Dec (ET)
   assertEquals(job.eta, '2026-12-09');
   assertEquals(s.db.path2Jobs[0]!.brief_id, s.db.briefs[0]!.id);
   const [mail] = emails(s.calls);
   for (const part of [mail.text, mail.html]) {
-    for (const want of ['The full version', 'Sign-in on every phone', 'Total: $269.00', 'Estimated finish: Wed 9 Dec 2026']) {
+    for (const want of ['The full version', 'Sign-in on every phone', 'Total: $176.00', 'Build, first 5 hours: $150.00', 'Estimated finish: Wed 9 Dec 2026']) {
       assert(String(part).includes(want), want);
     }
   }
@@ -488,7 +489,7 @@ Deno.test('owner-brief: an idea that fits gives the recommended version with the
 Deno.test('owner-brief: the queue ahead pushes the finish date out', async () => {
   const s = setup();
   const ahead = await seed(s.db, { plan: 'basic', number: 1002 });
-  const q24 = priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 24, rateCents: 4000, marginPct: 15, creditCents: 2400 });
+  const q24 = priceQuote({ claudeCents: 1500, hostingCents: 0, hours: 24, baseCents: 15000, baseHours: 5, rateCents: 2500, marginPct: 5, creditCents: 2400 });
   await s.db.offerPath2(ahead.id, 1, { ...q24, kind: 'full', items: [] }, '2026-12-20');
   s.db.path2Jobs[0]!.state = 'in_progress';
   const o = await seed(s.db, { plan: 'basic' });
@@ -503,25 +504,27 @@ Deno.test('owner-brief: an update replaces an offered quote at the new rate; a j
   await send(s, o, { quote: QUOTE });
   s.db.ownerSettings.path2.rateCents = 5000;
   assertEquals((await send(s, o, { quote: QUOTE }, 1)).status, 200);
-  assertEquals((await s.db.path2Job(o.id))!.quote.totalCents, 33800, 'offered: replaced at $50/h');
+  // (15000 + 5000 + 1500) x 1.05 - 2400 = 20175 -> $202
+  assertEquals((await s.db.path2Job(o.id))!.quote.totalCents, 20200, 'offered: replaced at $50/h');
   // the client chose already (the row is queued): a later send leaves it alone
   s.db.path2Jobs[0]!.state = 'queued';
   s.db.ownerSettings.path2.rateCents = 9000;
   assertEquals((await send(s, o, { quote: QUOTE }, 2)).status, 200);
   const job = (await s.db.path2Job(o.id))!;
-  assertEquals([job.state, job.quote.totalCents, job.quote.rateCents], ['queued', 33800, 5000]);
-  assert(emails(s.calls)[2].text.includes('Total: $338.00'), 'the email shows the frozen quote');
+  assertEquals([job.state, job.quote.totalCents, job.quote.rateCents], ['queued', 20200, 5000]);
+  assert(emails(s.calls)[2].text.includes('Total: $202.00'), 'the email shows the frozen quote');
   // and a send without a quote never cancels it
   assertEquals((await send(s, o, {}, 3)).status, 200);
   assertEquals((await s.db.path2Job(o.id))!.state, 'queued');
 });
 
-Deno.test('owner-brief: past our line at 30 hours is 400 past_line; a total under $2 is 400 bad_quote; nothing sent', async () => {
+Deno.test('owner-brief: past our line at 40 hours is 400 past_line; a total under $2 is 400 bad_quote; nothing sent', async () => {
   const s = setup();
   const o = await seed(s.db, { plan: 'basic' });
-  const r = await send(s, o, { quote: { ...QUOTE, hours: 30 } });
+  const r = await send(s, o, { quote: { ...QUOTE, hours: 40 } });
   assertEquals(r.status, 400);
   assertEquals(await r.json(), { error: 'past_line' });
+  Object.assign(s.db.ownerSettings.path2, { baseCents: 0, baseHours: 0 });
   const z = await send(s, o, { quote: { hours: 0.1, claudeCents: 0, hostingCents: 0 } });
   assertEquals(z.status, 400);
   assertEquals(await z.json(), { error: 'bad_quote' });

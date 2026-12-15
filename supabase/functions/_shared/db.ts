@@ -666,8 +666,15 @@ export interface OwnerSettings {
   handoverAutoHours: number;
   /** The owner's optional block for the handover email, at most 2,000 characters ('' is none) (0023). */
   handoverExtra: string;
-  /** Path 2 (the full version) owner settings (0030): rate in cents per hour, margin %, jobs in progress at once, owner hours a week, pause switch. */
-  path2: { rateCents: number; marginPct: number; slots: number; weeklyHours: number; paused: boolean };
+  /**
+   * Path 2 (the full version) owner settings (0030, 0037): rate in cents per hour past the base, margin %, the full
+   * version's base price and the hours it covers, the recommended version's base and hours, jobs in progress at once,
+   * owner hours a week, pause switch.
+   */
+  path2: {
+    rateCents: number; marginPct: number; baseCents: number; baseHours: number; recBaseCents: number; recBaseHours: number;
+    slots: number; weeklyHours: number; paused: boolean;
+  };
 }
 
 const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_cents,total_cents,hold_cents,stage,payment_state,'
@@ -1047,16 +1054,21 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_slots,path2_weekly_hours,path2_paused')
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_base_cents,path2_base_hours,path2_rec_base_cents,path2_rec_base_hours,path2_slots,path2_weekly_hours,path2_paused')
         .eq('id', 1).single()) as {
           sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; brief_auto_hours: number; idle_minutes: number;
           handover_auto_hours: number; handover_extra: string | null;
-          path2_rate_cents: number; path2_margin_pct: number; path2_slots: number; path2_weekly_hours: number; path2_paused: boolean;
+          path2_rate_cents: number; path2_margin_pct: number; path2_base_cents: number; path2_base_hours: number;
+          path2_rec_base_cents: number; path2_rec_base_hours: number; path2_slots: number; path2_weekly_hours: number; path2_paused: boolean;
         };
       return {
         smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, briefAutoHours: r.brief_auto_hours, idleMinutes: r.idle_minutes,
         handoverAutoHours: r.handover_auto_hours, handoverExtra: r.handover_extra ?? '',
-        path2: { rateCents: r.path2_rate_cents, marginPct: r.path2_margin_pct, slots: r.path2_slots, weeklyHours: r.path2_weekly_hours, paused: r.path2_paused },
+        path2: {
+          rateCents: r.path2_rate_cents, marginPct: r.path2_margin_pct, baseCents: r.path2_base_cents, baseHours: r.path2_base_hours,
+          recBaseCents: r.path2_rec_base_cents, recBaseHours: r.path2_rec_base_hours, slots: r.path2_slots, weeklyHours: r.path2_weekly_hours,
+          paused: r.path2_paused,
+        },
       };
     },
     async updateOwnerSettings(p) {
@@ -1071,6 +1083,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.handoverExtra !== undefined) row.handover_extra = p.handoverExtra;
       if (p.path2 !== undefined) {
         row.path2_rate_cents = p.path2.rateCents; row.path2_margin_pct = p.path2.marginPct; row.path2_slots = p.path2.slots;
+        row.path2_base_cents = p.path2.baseCents; row.path2_base_hours = p.path2.baseHours;
+        row.path2_rec_base_cents = p.path2.recBaseCents; row.path2_rec_base_hours = p.path2.recBaseHours;
         row.path2_weekly_hours = p.path2.weeklyHours; row.path2_paused = p.path2.paused;
       }
       if (Object.keys(row).length === 0) return;
@@ -1465,7 +1479,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     briefHours: 24,
     briefAutoHours: 3,
     idleMinutes: 5,
-    path2: { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15, paused: false },
+    path2: {
+      rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, slots: 2, weeklyHours: 15, paused: false,
+    },
   };
   let alertSeq = 0;
   const briefs: FakeBrief[] = [];

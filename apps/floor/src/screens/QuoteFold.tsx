@@ -66,6 +66,19 @@ export function fieldsFrom(d: BriefDraft | null | undefined, offered?: OwnerPath
   return { hours: String(d?.estimateHours ?? DEFAULT_HOURS), claude: String(DEFAULT_CLAUDE_DOLLARS), hosting: '0', items: items.join('\n') };
 }
 
+type PriceSettings = Pick<Path2Settings, 'rateCents' | 'marginPct' | 'baseCents' | 'baseHours' | 'recBaseCents' | 'recBaseHours'>;
+
+/** The base price and the hours it covers for a quote of this kind (the full or the recommended version's pair). */
+export const baseOf = (kind: 'full' | 'recommended', s: PriceSettings) =>
+  kind === 'recommended' ? { baseCents: s.recBaseCents, baseHours: s.recBaseHours } : { baseCents: s.baseCents, baseHours: s.baseHours };
+
+/** "$150 covers the first 5 hours, then $25 an hour; 5% margin, less the $24 start." */
+function pricedAt(kind: 'full' | 'recommended', s: PriceSettings): string {
+  const { baseCents, baseHours } = baseOf(kind, s);
+  const covers = baseHours === 1 ? 'the first hour' : `the first ${baseHours} hours`;
+  return `$${baseCents / 100} covers ${covers}, then $${s.rateCents / 100} an hour; ${s.marginPct}% margin, less the $24 start.`;
+}
+
 const dollarsToCents = (s: string) => {
   const n = Number(s.trim());
   return s.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= MAX_COST_DOLLARS ? Math.round(n * 100) : null;
@@ -75,7 +88,7 @@ const dollarsToCents = (s: string) => {
  * The quote as it stands: the body to send, the priced quote, or why it can't go (`problem`, plain words; `pastLine` is
  * its own case: over $1,000 is refused).
  */
-export function readFields(f: QuoteFields, kind: 'full' | 'recommended', s: Pick<Path2Settings, 'rateCents' | 'marginPct'>):
+export function readFields(f: QuoteFields, kind: 'full' | 'recommended', s: PriceSettings):
   { body: QuoteBody | null; priced: Quote | null; problem: string | null } {
   const hours = Number(f.hours.trim());
   const claudeCents = dollarsToCents(f.claude);
@@ -85,7 +98,9 @@ export function readFields(f: QuoteFields, kind: 'full' | 'recommended', s: Pick
     return { body: null, priced: null, problem: `Hours: more than 0, at most ${MAX_HOURS}.` };
   }
   if (claudeCents === null || hostingCents === null) return { body: null, priced: null, problem: 'Costs: dollars from 0 to 10,000.' };
-  const priced = priceQuote({ claudeCents, hostingCents, hours, rateCents: s.rateCents, marginPct: s.marginPct, creditCents: START_CREDIT_CENTS });
+  const priced = priceQuote({
+    claudeCents, hostingCents, hours, ...baseOf(kind, s), rateCents: s.rateCents, marginPct: s.marginPct, creditCents: START_CREDIT_CENTS,
+  });
   if (items.length > MAX_ITEMS) return { body: null, priced, problem: `Items: at most ${MAX_ITEMS} lines (you have ${items.length}).` };
   const long = items.findIndex((i) => i.length > MAX_ITEM);
   if (long >= 0) {
@@ -107,7 +122,8 @@ export const foldMode = (settings: Path2Settings | undefined, job: OwnerPath2 | 
 
 /**
  * The brief composer's "Full version quote" fold (or "Recommended version quote" for an idea that fits): hours, Claude
- * use and hosting in dollars, the items one per line, and the live total at today's rate and margin (priceQuote). Past
+ * use and hosting in dollars, the items one per line, and the live total at today's base (by kind), rate and margin
+ * (priceQuote). Past
  * $1,000 it says "Past our line" (the composer turns Send off). Paused: "Full-version offers are paused", nothing to fill
  * in. A job the client already chose keeps its frozen quote.
  */
@@ -151,7 +167,7 @@ export function QuoteFold({ mode, kind, fields, onFields, settings }: {
                   {quoteLines(read.priced).map((l) => <li key={l} className={l.startsWith('Total:') ? 'fl-quote__total' : undefined}>{l}</li>)}
                 </ul>
               )}
-              <p className="nw-sm">At ${settings.rateCents / 100} an hour and {settings.marginPct}% margin, less the $24 start.</p>
+              <p className="nw-sm">{pricedAt(kind, settings)}</p>
               {read.problem && <p className="nw-error" role="alert">{read.problem}</p>}
         </>
       )}

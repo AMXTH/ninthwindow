@@ -36,7 +36,7 @@ const stuck = (s: ReturnType<typeof setup>) => s.db.ownerAlerts.filter((a) => a.
 Deno.test('sendBrief: a quote past our line is refused for the owner, but an auto-send goes out without the offer', async () => {
   const s = setup();
   const o = await seed(s.db);
-  const quote = { hours: 30, claudeCents: 1500, hostingCents: 0, kind: 'full' as const, items: [] };
+  const quote = { hours: 40, claudeCents: 1500, hostingCents: 0, kind: 'full' as const, items: [] };
   const refused = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote });
   assertEquals(refused, { ok: false, error: 'past_line' });
   assertEquals([s.db.briefs.length, client(s).length], [0, 0]);
@@ -52,7 +52,7 @@ Deno.test('sendBrief: a quote past our line is refused for the owner, but an aut
 
 Deno.test('sendBrief: an auto-send with a quote we would call invalid (under $2) goes out without the offer', async () => {
   const s = setup();
-  s.db.ownerSettings.path2.rateCents = 0;
+  Object.assign(s.db.ownerSettings.path2, { rateCents: 0, baseCents: 0, baseHours: 0 });
   const o = await seed(s.db);
   const quote = { hours: 1, claudeCents: 1500, hostingCents: 0 };
   assertEquals(await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote }), { ok: false, error: 'bad_quote' });
@@ -70,8 +70,29 @@ Deno.test('sendBrief: an owner send records no auto flag; a fitting quote is fro
   });
   assert(r.ok);
   assertEquals([r.dropped, r.offered], [null, true]);
-  assertEquals(s.db.path2Jobs.map((j) => [j.state, j.quote.totalCents, j.quote.items]), [['offered', 22300, ['Sync']]]);
+  // the full version's base: $150 covers the 5 hours; (15000 + 1500) x 1.05 - 2400 = 14925 -> $149
+  assertEquals(s.db.path2Jobs.map((j) => [j.state, j.quote.totalCents, j.quote.baseCents, j.quote.baseHours, j.quote.items]),
+    [['offered', 14900, 15000, 5, ['Sync']]]);
   assertEquals(s.db.orderEvents.find((e) => e.kind === 'brief_sent')?.detail.auto, false);
+});
+
+Deno.test('sendBrief: a recommended quote is priced on the recommended base; the full one on the full base (today\'s settings)', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  const r = await sendBrief(s.deps, {
+    orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote: { hours: 5, claudeCents: 1500, hostingCents: 0, kind: 'recommended', items: [] },
+  });
+  assert(r.ok);
+  // $75 covers 3 hours, 2 more at $25: (7500 + 5000 + 1500) x 1.05 - 2400 = 12300
+  assertEquals(s.db.path2Jobs.map((j) => [j.quote.kind, j.quote.totalCents, j.quote.baseCents, j.quote.baseHours, j.quote.rateCents, j.quote.marginPct]),
+    [['recommended', 12300, 7500, 3, 2500, 5]]);
+  Object.assign(s.db.ownerSettings.path2, { baseCents: 20000, baseHours: 4, recBaseCents: 1000, recBaseHours: 1 });
+  const r2 = await sendBrief(s.deps, {
+    orderId: o.id, expectedVersion: 1, markdown: '# Brief', quote: { hours: 5, claudeCents: 1500, hostingCents: 0, kind: 'full', items: [] },
+  });
+  assert(r2.ok);
+  // (20000 + 2500 + 1500) x 1.05 - 2400 = 22800
+  assertEquals(s.db.path2Jobs.map((j) => [j.quote.kind, j.quote.totalCents, j.quote.baseCents, j.quote.baseHours]), [['full', 22800, 20000, 4]]);
 });
 
 Deno.test('sendBrief: a failed cancel of an offered quote rings stuck (offer not cancelled), kind and number only', async () => {
@@ -128,9 +149,8 @@ Deno.test('sendBrief: an order on an old plan never gets a Path 2 quote: none fr
 
 Deno.test('sendBrief: a total under $2 is bad_quote (refused for the owner, dropped for an auto-send)', async () => {
   const s = setup();
-  // 1 hour at $22, no margin, $3 Claude use, less the $24 start: $1 total
-  s.db.ownerSettings.path2.rateCents = 2200;
-  s.db.ownerSettings.path2.marginPct = 0;
+  // no base, 1 hour at $22, no margin, $3 Claude use, less the $24 start: $1 total
+  Object.assign(s.db.ownerSettings.path2, { rateCents: 2200, marginPct: 0, baseCents: 0, baseHours: 0 });
   const o = await seed(s.db);
   const quote = { hours: 1, claudeCents: 300, hostingCents: 0 };
   assertEquals(await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: '# Brief', quote }), { ok: false, error: 'bad_quote' });

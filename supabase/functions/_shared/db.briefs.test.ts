@@ -20,7 +20,7 @@ Deno.test('uploadBriefPdf writes a new object to the private briefs bucket (no u
 
 // Plan 4a Task 6: the Path 2 offer (0032; pgTAP is the source of truth, the fake mirrors it)
 const quote = (totalCents: number, hours = 6) => ({
-  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours, rateCents: 4000, marginPct: 15, creditCents: 2400 }),
+  ...priceQuote({ claudeCents: 1500, hostingCents: 0, hours, baseCents: 15000, baseHours: 5, rateCents: 2500, marginPct: 5, creditCents: 2400 }),
   totalCents, kind: 'full' as const, items: [],
 });
 

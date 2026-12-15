@@ -16,7 +16,7 @@ const draft = (over: Partial<BriefDraft> = {}): BriefDraft => ({
   id: 7, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Cut sharing', title: 'Plants', brief: TRIMMED, buildPlan: 'plan', ownerNote: null,
   createdAt: '2026-12-10T10:00:00Z', estimateHours: 6, suggestions: [], ...over,
 });
-const SETTINGS = { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy: 0 };
+const SETTINGS = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 0 };
 const view = (x: Partial<OwnerOrder> = {}) =>
   orderView({ stage: 'submitted', paymentState: 'held', briefVersion: 0, plan: 'basic' }, { buildPlan: null, drafts: [draft()], path2: null, path2Settings: SETTINGS, ...x });
 
@@ -53,7 +53,11 @@ describe('BriefComposer: the full version quote', () => {
     expect(field('Claude use').value).toBe('15');
     expect(field('Hosting').value).toBe('0');
     expect(field('Items').value).toBe('Shared with your family\nReminders by text every morning');
-    expect(host.textContent).toContain("Total: $269.00 (half to start, half when you're happy)");
+    // $150 covers 5 hours, 1 more at $25, $15 AI use: (150 + 25 + 15) x 1.05 - 24 = 175.50 -> $176
+    expect(host.textContent).toContain('Build, first 5 hours: $150.00');
+    expect(host.textContent).toContain('1 extra hour at $25: $25.00');
+    expect(host.textContent).toContain("Total: $176.00 (half to start, half when you're happy)");
+    expect(host.textContent).toContain('$150 covers the first 5 hours, then $25 an hour; 5% margin, less the $24 start.');
     act(() => sendKey().click());
     await flush();
     expect(sentQuote()).toEqual({
@@ -61,13 +65,13 @@ describe('BriefComposer: the full version quote', () => {
     });
   });
 
-  it('the total follows the hours, and Send is off "Past our line" at 30 hours', async () => {
+  it('the total follows the hours, and Send is off "Past our line" at 40 hours', async () => {
     render(view());
     type(field('Hours'), '10');
-    // (15 + 400) x 1.15 - 24 = 453.25 -> $453
-    expect(host.textContent).toContain('Total: $453.00');
+    // (150 + 5 x 25 + 15) x 1.05 - 24 = 280.50 -> $281
+    expect(host.textContent).toContain('Total: $281.00');
     expect(sendKey().disabled).toBe(false);
-    type(field('Hours'), '30');
+    type(field('Hours'), '40');
     expect(host.textContent).toContain('Past our line');
     expect(sendKey().disabled).toBe(true);
     type(field('Hours'), '8');
@@ -80,6 +84,10 @@ describe('BriefComposer: the full version quote', () => {
     expect(host.textContent).toContain('Recommended version quote');
     expect(field('Hours').value).toBe('6');
     expect(field('Items').value).toBe('**Streaks**: a flame each day\nA weekly chart');
+    // the recommended base: $75 covers 3 hours, 3 more at $25: (75 + 75 + 15) x 1.05 - 24 = 149.25 -> $149
+    expect(host.textContent).toContain('Build, first 3 hours: $75.00');
+    expect(host.textContent).toContain('Total: $149.00');
+    expect(host.textContent).toContain('$75 covers the first 3 hours, then $25 an hour');
     type(field('Items'), 'One\n\n  Two  \n');
     act(() => sendKey().click());
     await flush();
@@ -135,8 +143,8 @@ describe('BriefComposer: no quote where it cannot go', () => {
   });
 
   it('a total under $2 turns Send off', async () => {
-    render(view({ path2Settings: { ...SETTINGS, rateCents: 2200, marginPct: 0 } }));
-    // 1 hour at $22 + $3 Claude use, no margin, less the $24 start: $1
+    render(view({ path2Settings: { ...SETTINGS, rateCents: 2200, marginPct: 0, baseCents: 0, baseHours: 0 } }));
+    // no base, 1 hour at $22 + $3 Claude use, no margin, less the $24 start: $1
     type(field('Hours'), '1');
     type(field('Claude use'), '3');
     expect(host.textContent).toContain('Total: $1.00');

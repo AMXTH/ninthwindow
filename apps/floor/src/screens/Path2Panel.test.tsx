@@ -16,7 +16,7 @@ const job = (state: OwnerPath2['state'], over: Partial<OwnerPath2> = {}): OwnerP
   state, kind: 'full', items: ['Sign-in, synced across devices'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900,
   halfCents: 13500, lines: LINES, eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null, ...over,
 });
-const SETTINGS = { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy: 1 };
+const SETTINGS = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 1 };
 
 let host: HTMLDivElement;
 let root: Root;

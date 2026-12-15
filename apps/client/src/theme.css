@@ -587,6 +587,9 @@ a.nw-order__read { text-decoration: none; }
 .nw-paths__total { border-top: 1px solid #e6e8eb; padding-top: 8px; font-weight: 700; }
 .nw-paths__total dt { color: var(--ink); }
 .nw-paths__diy { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: #f2f3f5; font-size: 13px; line-height: 1.45; color: #55595f; }
+.nw-paths__diyhead { margin: 0 0 4px; font-weight: 600; color: #3a3d42; }
+.nw-paths__diy ul { margin: 0; padding-left: 18px; }
+.nw-paths__diy li + li { margin-top: 2px; }
 .nw-paths__fine { text-align: center; margin: 0; }
 .nw-paths__card--pick { margin-top: 8px; }
 .nw-paths__badge { position: absolute; top: -12px; right: 16px; padding: 4px 10px; border-radius: 99px; background: var(--acc); color: #0d3b2a; font: 700 12px/1.2 var(--font); }

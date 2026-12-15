@@ -242,7 +242,7 @@ async function atPlan(page: Page) {
 test('Plan: shows the $39 start; Continue sends checkout with plan basic, email and first name and goes to Stripe', async ({ page }) => {
   const mock = await atPlan(page);
   mock.on('checkout', () => ({ json: { url: STRIPE_URL } }));
-  await expect(h1(page)).toHaveText('Pick your plan');
+  await expect(h1(page)).toHaveText('Your $39 start');
   await expect(page.getByText('Founding price')).toBeVisible();
   await expect(page.getByRole('slider')).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: /Clickable preview/ })).toHaveCount(0);
@@ -321,10 +321,12 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   await page.reload();
   await expect(page.getByText("We couldn't load the prices.")).toBeVisible();
   await expect(page.locator('main')).not.toContainText('$');
+  await expect(h1(page)).toHaveText('Your start');
   await expect(page.getByRole('button', { name: /Continue to secure payment/ })).toBeDisabled();
   fail = false;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByTestId('plan-total')).toHaveText('$39');
+  await expect(h1(page)).toHaveText('Your $39 start');
   await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $24 · Brief in up to 24 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
 });
@@ -450,7 +452,7 @@ test('Paid: a slow webhook leaves the payment marked on this phone; Plan then bl
 
   // back to the plan (e.g. Back from Stripe): no second checkout without a choice
   await page.evaluate(() => { location.hash = '#plan'; });
-  await expect(h1(page)).toHaveText('Pick your plan');
+  await expect(h1(page)).toHaveText('Your $39 start');
   await expect(page.getByText("You've already paid for a brief from this phone.")).toBeVisible();
   const cont = page.getByRole('button', { name: /Continue to secure payment/ });
   await expect(cont).toBeDisabled();

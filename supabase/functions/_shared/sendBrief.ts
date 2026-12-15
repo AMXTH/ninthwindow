@@ -134,7 +134,8 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
  *
  * The Path 2 quote is only for plan 'basic' (the $39 start): on an old plan the quote is ignored, as if absent.
  * The Path 2 quote: a job the client already chose keeps its frozen quote and the card shows it. Otherwise, with a quote
- * and Path 2 not paused, it is priced at today's rate and margin less the $24 start (priceQuote): bad_quote when the
+ * and Path 2 not paused, it is priced at today's base (the full or recommended version's, by kind), rate and margin
+ * less the $24 start (priceQuote): bad_quote when the
  * total is under $2, past_line over $1,000 (nothing sent), or with `auto` the quote is dropped (dropped says why) and
  * the brief goes out without it. Its finish date counts the hours of the jobs ahead (etaDate). kind defaults from the
  * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
@@ -174,9 +175,11 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
       const kind: QuoteKind = b.quote.kind ?? (mine?.fit === 'fits' ? 'recommended' : 'full');
       quoteKind = kind;
       const items = b.quote.items ?? (kind === 'recommended' ? (mine?.suggestions ?? []).map(oneLine).filter(Boolean) : []);
+      const p2 = settings.path2;
       const priced = priceQuote({
         claudeCents: b.quote.claudeCents, hostingCents: b.quote.hostingCents, hours: b.quote.hours,
-        rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct, creditCents: START_CREDIT_CENTS,
+        baseCents: kind === 'recommended' ? p2.recBaseCents : p2.baseCents, baseHours: kind === 'recommended' ? p2.recBaseHours : p2.baseHours,
+        rateCents: p2.rateCents, marginPct: p2.marginPct, creditCents: START_CREDIT_CENTS,
       });
       const refused = priced.totalCents < MIN_TOTAL_CENTS ? 'bad_quote' : priced.pastLine ? 'past_line' : null;
       if (refused && !b.auto) return { ok: false, error: refused };

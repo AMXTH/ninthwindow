@@ -947,7 +947,9 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
     state: 'queued', kind: 'full', items: ['Sign-in'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500,
     lines: quoteLines(P2), eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
   });
-  assertEquals(body.path2Settings, { rateCents: 4000, marginPct: 15, paused: false, slots: 2, busy: 0 });
+  assertEquals(body.path2Settings, {
+    rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 0,
+  });
   const none = await seedOrder(s.db, { number: 1998 });
   assertEquals((await p2Call(s, { orderId: none.id }))[1].path2, null);
   const [ls, list] = await p2Call(s, { list: true, stage: 'full_build' });

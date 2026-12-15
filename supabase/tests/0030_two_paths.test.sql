@@ -32,7 +32,7 @@ select is((select (prices #>> '{standard,plans,basic}') || ',' || (prices #>> '{
 select is((select prices #>> '{founding,plans,starter}' from settings where id = 1), '4900', 'the old plan prices are kept');
 select throws_ok($$update settings set prices = prices #- '{standard,plans,basic}' where id = 1$$, '23514', null, 'a missing basic price refused');
 select is((select path2_rate_cents || ',' || path2_margin_pct || ',' || path2_slots || ',' || path2_weekly_hours || ',' || path2_paused
-  from settings where id = 1), '4000,15,2,15,false', 'Path 2 settings defaults');
+  from settings where id = 1), '2500,5,2,15,false', 'Path 2 settings defaults (rate and margin as 0037 set them)');
 select throws_ok($$update settings set path2_rate_cents = 999 where id = 1$$, '23514', null, 'rate below 1000 refused');
 select throws_ok($$update settings set path2_rate_cents = 50001 where id = 1$$, '23514', null, 'rate above 50000 refused');
 select throws_ok($$update settings set path2_margin_pct = 101 where id = 1$$, '23514', null, 'margin above 100 refused');

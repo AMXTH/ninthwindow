@@ -6,12 +6,13 @@ import { api, ApiError, type OrderView, type Path2View } from '../api.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const LINES = ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25',
-  'Your $24 start, credited: −$24.00', "Total: $269.00 (half to start, half when you're happy)"];
+const LINES = ['Build, first 5 hours: $150.00', 'Extra hours, 7 at $25: $175.00', 'AI use: $30.00', 'Margin (5%): $17.75',
+  'Your $24 start, credited: −$24.00', "Total: $349.00 (half to start, half when you're happy)"];
+const DIY = ['AI plan: about $20 a month', "Extra AI usage when a build runs past a plan's limits: about $24–$60",
+  "Your time: about 36–60 hours, more if you're new to this", 'About $44–$80, plus your time. The brief and the plan are yours either way.'];
 const P2: Path2View = {
-  kind: 'full', state: 'offered', totalCents: 26900, halfCents: 13500, items: ['Shared with your family', 'Up to 10 screens'],
-  lines: LINES, diy: 'Doing it yourself: an AI plan at about $20 a month, plus an estimated 18–30 hours of your own time.',
-  eta: '2026-12-19', payUrl: null,
+  kind: 'full', state: 'offered', totalCents: 34900, halfCents: 17500, items: ['Shared with your family', 'Up to 10 screens'],
+  lines: LINES, diy: DIY, eta: '2026-12-19', payUrl: null,
 };
 const VIEW: OrderView = {
   number: 1042, firstName: 'Maria', stage: 'brief', paymentState: 'held', plan: 'basic', feeCents: 1500, holdCents: 2400,
@@ -45,14 +46,19 @@ const actions = () => [...host.querySelectorAll('button, a')]
 describe('the order page at brief: build the full version, the $39 version, or no thanks', () => {
   it('a full-version quote: the full card on top, then the $39 card, then No thanks', async () => {
     await show(VIEW);
-    expect(actions()).toEqual(['Build the full version ($269)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
+    expect(actions()).toEqual(['Build the full version ($349)', 'Build the $39 version', "No thanks, I'll keep my brief"]);
     const text = host.textContent ?? '';
     expect(text).toContain("Pick how you'd like it built");
     expect(text).toContain('Everything you asked for');
     expect(text).toContain('Shared with your family');
     expect(text).toContain('Estimated finish Sat Dec 19');
-    expect(text).toContain('Margin (15%)$38.25');
-    expect(text).toContain(P2.diy);
+    expect(text).toContain('Build, first 5 hours$150.00');
+    expect(text).toContain('Extra hours, 7 at $25$175.00');
+    expect(text).toContain('Margin (5%)$17.75');
+    // the do-it-yourself box: a heading, then one line each
+    const diy = host.querySelector('.nw-paths__diy')!;
+    expect(diy.querySelector('.nw-paths__diyhead')?.textContent).toBe('Doing it yourself');
+    expect([...diy.querySelectorAll('li')].map((l) => l.textContent)).toEqual(DIY);
     expect(text).not.toContain('Our pick');
     expect(text).not.toMatch(/Get a quote/i);
   });
@@ -75,7 +81,7 @@ describe('the order page at brief: build the full version, the $39 version, or n
     await show(VIEW);
     const choose = vi.spyOn(api, 'chooseFull').mockRejectedValue(new ApiError(409, 'busy'));
     const views = vi.mocked(api.viewOrder).mock.calls.length;
-    const btn = host.querySelector('[aria-label="Build the full version ($269)"]')!;
+    const btn = host.querySelector('[aria-label="Build the full version ($349)"]')!;
     await act(async () => {
       btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await new Promise((ok) => setTimeout(ok, 1000));
@@ -102,32 +108,32 @@ describe('the order page at full_build', () => {
     expect(text).toContain('Sat Dec 19');
     expect(text).toContain('Estimated finish');
     expect(text).not.toContain('updated as the line moves'); // the date is set once, at the brief
-    expect(text).toContain('Due at start$135');
-    expect(text).toContain('Due at the end$134');
+    expect(text).toContain('Due at start$175');
+    expect(text).toContain('Due at the end$174');
     expect(text).toContain('Changed your mind?');
     expect(actions()).toEqual([]);
   });
 
-  it('awaiting the first half: Pay the first half ($135) goes to the Checkout page', async () => {
+  it('awaiting the first half: Pay the first half ($175) goes to the Checkout page', async () => {
     await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_first', payUrl: 'https://checkout.stripe.com/c/pay/cs_1' } });
-    const pay = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Pay the first half ($135)');
+    const pay = [...host.querySelectorAll('a')].find((a) => a.textContent === 'Pay the first half ($175)');
     expect(pay?.getAttribute('href')).toBe('https://checkout.stripe.com/c/pay/cs_1');
   });
 
   it('awaiting the first half without a page yet: the Pay button asks order-full for one', async () => {
     await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_first' } });
-    expect(actions()).toEqual(['Pay the first half ($135)']);
+    expect(actions()).toEqual(['Pay the first half ($175)']);
     const choose = vi.spyOn(api, 'chooseFull').mockResolvedValue({ state: 'awaiting_first', payUrl: null });
-    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the first half ($135)')!;
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the first half ($175)')!;
     await act(async () => { btn.click(); });
     expect(choose).toHaveBeenCalledWith('tok');
   });
 
   it('awaiting the second half with its page expired: the Pay button asks order-full for a new one', async () => {
     await show({ ...VIEW, stage: 'full_build', paymentState: 'released', path2: { ...P2, state: 'awaiting_second' } });
-    expect(actions()).toEqual(['Pay the second half ($134)']);
+    expect(actions()).toEqual(['Pay the second half ($174)']);
     const choose = vi.spyOn(api, 'chooseFull').mockResolvedValue({ state: 'awaiting_second', payUrl: null });
-    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the second half ($134)')!;
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Pay the second half ($174)')!;
     await act(async () => { btn.click(); });
     expect(choose).toHaveBeenCalledWith('tok');
   });
