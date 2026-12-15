@@ -20,6 +20,10 @@ Most people will ask for more than today's scope cap allows (one app, one main j
    - The hold lasts about 7 days. Today's re-hold and "Confirm your card" paths stay as they are.
 4. **The $20 Clickable preview is dropped.** Path 1 already gives a working app.
 
+## How Path 1 ends
+
+Owner decision: the client gets the app and gives one check, "Works for me" or "Something's broken". Broken, or not matching the brief, gets one free fix; wanting changes is not broken and goes to their own AI. Then the handover. The rounds machinery is off for Path 1.
+
 ## Path 1 handover
 
 The handover is today's (installable app, handover zip with `Start here.html` and `HANDOVER.md`), plus:
@@ -40,8 +44,9 @@ The handover is today's (installable app, handover zip with `Start here.html` an
 - **Price = (Claude use + any hosting or service costs + the owner's hours at a set rate) × (1 + margin).** Starting values: **$40 an hour** and **15%** margin, both owner settings.
 - The quote shows each line ("Review and setup, 6 hours"), then the $24 credit, then the total.
 - Underneath, a **comparison** with doing it yourself (an AI subscription's monthly cost and a rough count of hours), so the client sees the saving.
+- **Who builds it (owner decision):** the owner, with Claude Code in the cloud, driven from the phone. The client creates their own Supabase account and invites the owner, so it is theirs from day one. This plan covers the quote, the payments and the Path 2 order stage; teaching the robot backend builds is a later plan.
 - Scope and inclusions start from the earlier "bigger-project tier" proposal: sign-in and data synced across devices, sharing with a small group, up to about 10 screens and 2-3 main jobs, the client's own Supabase project in their name. Not included: payments, app-store publishing, public launch, sensitive data.
-- Claude's calls, for the owner to check: Path 2 includes **2 weeks of changes** (bigger builds need a settling-in period that Path 1 does not); payment is **half up front, half when the client is happy** (a card hold lasts about 7 days, too short for a bigger build); jobs quoting over about $1,000 are past our line and we say so.
+- Owner-approved: Path 2 includes **2 weeks of changes** (bigger builds need a settling-in period that Path 1 does not); payment is **half up front, half when the client is happy** (a card hold lasts about 7 days, too short for a bigger build); jobs quoting over about $1,000 are past our line and we say so.
 - Worked example: $15 Claude + $0 hosting (client's own free Supabase) + 6 h × $40 = $255; × 1.15 = $293; less $24 = **$269**. At 12 hours: about $570. So typical quotes land around **$300-600**.
 - As the starter app (below) cuts the owner's hours, quotes go down: we get more competitive rather than pad the margin.
 
