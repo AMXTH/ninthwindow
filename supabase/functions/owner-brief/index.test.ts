@@ -558,3 +558,15 @@ Deno.test('owner-brief: paused, or no quote: no card in the email and an offered
   assertEquals((await s.db.path2Job(o.id))!.state, 'cancelled');
   assert(!emails(s.calls)[3].text.includes('Total:'));
 });
+
+Deno.test('owner-brief: quote items never carry a newline: internal whitespace collapses to single spaces (then the 120 limit)', async () => {
+  const s = setup();
+  const o = await seed(s.db);
+  const res = await send(s, o, { quote: { ...QUOTE, items: ['Sign-in\non every\r\n  phone', '\tLists  shared ', '   '] } });
+  assertEquals(res.status, 200);
+  assertEquals((await s.db.path2Job(o.id))!.quote.items, ['Sign-in on every phone', 'Lists shared']);
+  // 121 characters only because of a run of spaces is within the limit once collapsed
+  const t = setup();
+  const p = await seed(t.db);
+  assertEquals((await send(t, p, { quote: { ...QUOTE, items: [`${'x'.repeat(60)}   ${'y'.repeat(58)}`] } })).status, 200);
+});

@@ -13,7 +13,8 @@ const isLink = (s: string) => /^https:\/\//i.test(s);
 
 /**
  * The owner's settings (owner-settings): a sound and a Test key per alert kind, the key dates shown on the Floor
- * before they expire, the brief promise in hours, texts to clients, and Sign out. Each part saves on its own.
+ * before they expire, the brief promise in hours, the brief and handover auto-send waits, texts to clients, and Sign out.
+ * Each part saves on its own.
  */
 export function Settings() {
   const load = useOwner<OwnerSettings>('owner-settings', null, 'settings', { method: 'GET' });
@@ -47,7 +48,8 @@ export function Settings() {
           <Alerts settings={s} save={save} />
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
-          <HandoverHours hours={s.handoverAutoHours ?? 6} save={save} />
+          <BriefAutoHours hours={s.briefAutoHours ?? 3} save={save} />
+          <HandoverHours hours={s.handoverAutoHours ?? 3} save={save} />
           <HandoverExtra text={s.handoverExtra ?? ''} save={save} />
           <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
           <Texts on={s.smsEnabled} save={save} />
@@ -190,6 +192,28 @@ function BriefHours({ hours, save }: { hours: number; save: Save }) {
         <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ briefHours: n }))}>Save</Key>
       </div>
       {!valid && value !== '' && <p className="nw-error">A whole number from 24 to 168.</p>}
+      <Said note={note} />
+    </Card>
+  );
+}
+
+function BriefAutoHours({ hours, save }: { hours: number; save: Save }) {
+  const [value, setValue] = useState(String(hours));
+  const [note, setNote] = useState<Note>(null);
+  const id = useId();
+  useEffect(() => setValue(String(hours)), [hours]);
+  const n = Number(value);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 23;
+  return (
+    <Card className="fl-set">
+      <label htmlFor={id}><h2>Brief wait (hours)</h2></label>
+      <p className="nw-sm">After a draft brief is ready, it goes to the client by itself after this many hours: 1 to 23. You get reminders at 2 hours and 30 minutes left.</p>
+      <div className="nw-row">
+        <input id={id} className="nw-field fl-hours" type="number" inputMode="numeric" min={1} max={23} step={1} value={value}
+          onChange={(e) => { setValue(e.target.value); setNote(null); }} />
+        <Key tone="dark" disabled={!valid || n === hours} onPress={async () => setNote(await save({ briefAutoHours: n }))}>Save</Key>
+      </div>
+      {!valid && value !== '' && <p className="nw-error">A whole number from 1 to 23.</p>}
       <Said note={note} />
     </Card>
   );

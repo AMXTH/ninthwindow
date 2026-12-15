@@ -37,11 +37,13 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
 }
 
 /**
- * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, idleMinutes, handoverAutoHours, handoverExtra }.
+ * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, briefAutoHours, idleMinutes, handoverAutoHours,
+ * handoverExtra, path2 }.
  * POST a partial of those (owner only) changes the fields given and answers with all of them:
  *   keyDates     at most 10 of { key, label (1-60), expires (a real YYYY-MM-DD date), doc (at most 120) }
  *   alertSounds  { <alert kind>: <Pushover built-in sound> }, replacing the whole map
  *   briefHours   a whole number, 24 to 168
+ *   briefAutoHours  a whole number, 1 to 23: hours after a draft is ready before its brief goes out by itself
  *   idleMinutes  1, 5, 10, 15 or 30: minutes before the Floor signs the owner out when idle
  *   handoverAutoHours  a whole number, 1 to 47: hours after Handover ready before the handover sends by itself
  *   handoverExtra      the handover email's optional block, trimmed, at most 2,000 characters ('' removes it)
@@ -56,7 +58,7 @@ export function makeHandler(deps: Deps) {
 
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req);
-    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra'].includes(k))) return bad();
+    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'briefAutoHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra'].includes(k))) return bad();
     const patch: Partial<OwnerSettings> = {};
     if (b.smsEnabled !== undefined) {
       if (typeof b.smsEnabled !== 'boolean') return bad();
@@ -75,6 +77,11 @@ export function makeHandler(deps: Deps) {
     if (b.briefHours !== undefined) {
       if (typeof b.briefHours !== 'number' || !Number.isInteger(b.briefHours) || b.briefHours < 24 || b.briefHours > 168) return bad();
       patch.briefHours = b.briefHours;
+    }
+    if (b.briefAutoHours !== undefined) {
+      const h = b.briefAutoHours;
+      if (typeof h !== 'number' || !Number.isInteger(h) || h < 1 || h > 23) return bad();
+      patch.briefAutoHours = h;
     }
     if (b.idleMinutes !== undefined) {
       if (typeof b.idleMinutes !== 'number' || !IDLE_CHOICES.includes(b.idleMinutes)) return bad();

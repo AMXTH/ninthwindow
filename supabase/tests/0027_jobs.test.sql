@@ -9,6 +9,7 @@ select plan(34);
 -- refunding; p5 delivered, a round due an hour ago; p6 delivered, a round delivered after its due time
 -- hosting: h1 ends in 3 days; h2 in 10 days; h3 in 3 days, its email sent; h4 ended an hour ago (a zip); h5 ends
 -- tomorrow; h6 ends in 3 days, no client email
+update settings set auto_build_hours = 6 where id = 1; -- 3 since 0031; these timings were written for 6
 insert into orders(id, token_hash, stage, plan, approved_at, app_slug, delivered_at, client_email, payment_state, hosted_until, handover_zip_path) values
   ('00000000-0000-0000-0000-0000000027a1', 'h27a1', 'delivered', 'starter', now() - interval '3 days', 'nw-aaaaaaaaaa', now() - interval '2 days', 'a@x.test', 'captured', null, null),
   ('00000000-0000-0000-0000-0000000027a2', 'h27a2', 'delivered', 'starter', now() - interval '3 days', 'nw-aaaaaaaaab', now() - interval '2 days', 'a@x.test', 'captured', null, null),

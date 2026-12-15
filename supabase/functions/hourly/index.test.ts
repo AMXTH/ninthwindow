@@ -556,6 +556,7 @@ Deno.test('autoRounds: a queued round auto_build_hours old starts a round build 
 
 Deno.test('autoRounds: not too early, not with auto-build off, not while a round is in testing, not with a flagged note unruled', async () => {
   const s = setup();
+  s.db.settings.auto_build_hours = 6; // written for the 6-hour wait (the default is 3 since 0031)
   const young = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1001 }));
   addRound(s, young.id, { sent_at: ago(5) });
   const checking = await seedOrder(s.db, DELIVERED({ id: crypto.randomUUID(), number: 1002 }));
@@ -722,6 +723,7 @@ Deno.test('handoverSend: an owner Send to client that failed after the list was 
 
 Deno.test('handoverRemind: one hour before the auto-send, "Handover sends in 1 h" is raised once', async () => {
   const s = setup();
+  s.db.settings.handover_auto_hours = 6; // written for the 6-hour wait (the default is 3 since 0031)
   const o = await seedOrder(s.db, READY(5));
   await seedOrder(s.db, READY(4, { id: crypto.randomUUID(), number: 1002 })); // not yet
   const r = await run(s);
@@ -908,4 +910,190 @@ Deno.test('autoBuild: an approved order whose only builds are sketches is still 
   const r = await run(s);
   assertEquals(r.body.steps.autoBuild, { started: 1, failed: 0, noPlan: 0, skipped: 0 });
   assertEquals([o.stage, s.db.builds[1].kind, s.db.builds[1].started_by], ['building', 'build', 'auto']);
+});
+
+// ---- brief auto-send (Plan 4a Task 6b): the 10-minute cron posts { job: 'brief-auto' } to this function ----
+
+const M = 60_000;
+const briefAutoReq = () => new Request('https://x/hourly', {
+  method: 'POST', headers: { 'x-cron-secret': CRON, 'content-type': 'application/json' }, body: JSON.stringify({ job: 'brief-auto' }),
+});
+async function runBriefAuto(s: ReturnType<typeof setup>) {
+  let res!: Response;
+  const logs = await captureLogs(async () => void (res = await hourly(s.deps)(briefAutoReq())));
+  return { status: res.status, body: await res.json(), logs };
+}
+const TRIMMED_MD = '# Plant pal\n\nIt reminds you to water.\n\n## Later, if you want it\n\n- **Sharing** with friends\n- Sync across phones';
+/** A paid order waiting for its first brief, with draft 1 finished at `finished` (ready unless status says otherwise). */
+async function autoOrder(s: ReturnType<typeof setup>, finished: Date, over: Record<string, unknown> = {}) {
+  const o = await seedOrder(s.db, {
+    number: 1010, plan: 'basic', stage: 'submitted', payment_state: 'held', brief_version: 0, brief_changes: 0, created_at: ago(2),
+  });
+  s.db.briefDrafts.push({
+    id: s.db.briefDrafts.length + 1, order_id: o.id, n: 1, status: 'ready', brief_md: TRIMMED_MD, build_plan: 'Look: calm\n\n## Screens',
+    fit: 'trimmed', fit_note: 'Trimmed', title: 'Plant pal', owner_note: null, model: 'claude-opus-5-5', error_code: null, attempts: 1,
+    created_at: new Date(finished.getTime() - 5 * M).toISOString(), started_at: new Date(finished.getTime() - 4 * M).toISOString(),
+    finished_at: finished.toISOString(), estimate_hours: 5, suggestions: [], ...over,
+  });
+  return o;
+}
+const autoAlerts = (s: ReturnType<typeof setup>) =>
+  s.db.ownerAlerts.filter((a) => a.kind === 'brief_auto_soon' || a.kind === 'brief_auto_sent').map((a) => [a.kind, a.dedupe_key, a.title]);
+
+Deno.test('briefAuto: a draft finished at 12:00 rings at 13:00 and 14:30 and sends at 15:00, once each (10-minute runs)', async () => {
+  const s = setup();
+  const F = T0; // "12:00"
+  const o = await autoOrder(s, F);
+  const at = (min: number) => s.setClock(new Date(F.getTime() + min * M));
+  const seen: string[] = [];
+  for (let min = 0; min <= 200; min += 10) {
+    at(min);
+    const before = autoAlerts(s).length;
+    const r = await runBriefAuto(s);
+    assertEquals(r.status, 200, `run at +${min}m`);
+    assert(!('briefDue' in r.body.steps), 'the 10-minute run is the brief auto-send only');
+    for (const a of autoAlerts(s).slice(before)) seen.push(`+${min}m ${a[2]}`);
+  }
+  assertEquals(seen, [
+    `+60m Brief goes out in 2 hours: #${o.number}`,
+    `+150m Brief goes out in 30 minutes: #${o.number}`,
+    `+180m Brief sent by itself: #${o.number}`,
+  ]);
+  assertEquals(autoAlerts(s).map((a) => a[1]), ['brief_auto_soon:2h:1', 'brief_auto_soon:30m:1', 'brief_auto_sent:1']);
+  // one brief, the draft's Markdown, from the draft, and the build plan saved; the event says auto
+  assertEquals(s.db.briefs.map((b) => [b.version, b.markdown, b.draft_id]), [[1, TRIMMED_MD, 1]]);
+  assertEquals(o.stage, 'brief');
+  assertEquals(o.build_plan, 'Look: calm\n\n## Screens');
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_sent').map((e) => e.detail.auto), [true]);
+  // the quote: estimateHours, $15 Claude use, no hosting; a trimmed draft offers the full version with its Later bullets
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals([job.state, job.quote.hours, job.quote.claudeCents, job.quote.hostingCents, job.quote.kind, job.quote.items],
+    ['offered', 5, 1500, 0, 'full', ['**Sharing** with friends', 'Sync across phones']]);
+  assertEquals(job.quote.totalCents, 22300);
+  const clientMail = s.mailText.filter((t) => t.includes('Total:'));
+  assertEquals(clientMail.length, 1, 'the client email carries the card');
+  assert(clientMail[0].includes('The full version'));
+});
+
+Deno.test('briefAuto: an owner send at 13:30 stops the 14:30 reminder and the auto-send', async () => {
+  const s = setup();
+  const F = T0;
+  const o = await autoOrder(s, F);
+  s.setClock(new Date(F.getTime() + 60 * M));
+  await runBriefAuto(s);
+  s.setClock(new Date(F.getTime() + 90 * M));
+  await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# By hand', pdfPath: `${o.id}/v1-x.pdf`, force: false, draftId: 1 });
+  for (const min of [150, 180, 240]) {
+    s.setClock(new Date(F.getTime() + min * M));
+    const r = await runBriefAuto(s);
+    assertEquals(r.body.steps.briefAuto.due, 0);
+  }
+  assertEquals(autoAlerts(s).map((a) => a[1]), ['brief_auto_soon:2h:1']);
+  assertEquals(s.db.briefs.length, 1);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'brief_sent').map((e) => e.detail.auto), [false]);
+});
+
+Deno.test('briefAuto: a 30-hour estimate sends with no Path 2 card and rings "past our line"', async () => {
+  const s = setup();
+  const F = T0;
+  const o = await autoOrder(s, F, { estimate_hours: 30 });
+  s.setClock(new Date(F.getTime() + 180 * M));
+  const r = await runBriefAuto(s);
+  assertEquals(r.body.steps.briefAuto.sent, 1);
+  assertEquals(s.db.briefs.length, 1);
+  assertEquals(s.db.path2Jobs.length, 0, 'no quote frozen');
+  assert(!s.mailText.some((t) => /full version|Total:|Estimated finish/.test(t)), 'no card in the client email');
+  assertEquals(autoAlerts(s).map((a) => a[2]), [`Sent without the full version (past our line): #${o.number}`]);
+});
+
+Deno.test('briefAuto: a quote we would call invalid sends without the offer: "Sent without the offer (quote invalid)"', async () => {
+  const s = setup();
+  s.db.ownerSettings.path2.rateCents = 0;
+  const o = await autoOrder(s, T0, { estimate_hours: 1 });
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  await runBriefAuto(s);
+  assertEquals(s.db.path2Jobs.length, 0);
+  assertEquals(autoAlerts(s).map((a) => a[2]), [`Sent without the offer (quote invalid): #${o.number}`]);
+});
+
+Deno.test('briefAuto: an idea that fits offers the recommended version with the draft suggestions; paused sends with no card', async () => {
+  const s = setup();
+  const tips = ['**Streaks**: a flame for each day', '**Photos**: see it grow'];
+  const o = await autoOrder(s, T0, { fit: 'fits', brief_md: '# Plant pal', suggestions: tips });
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  await runBriefAuto(s);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals([job.quote.kind, job.quote.items], ['recommended', tips]);
+  assertEquals(autoAlerts(s).map((a) => a[2]), [`Brief sent by itself: #${o.number}`]);
+
+  const t = setup();
+  t.db.ownerSettings.path2.paused = true;
+  const p = await autoOrder(t, T0);
+  t.setClock(new Date(T0.getTime() + 180 * M));
+  await runBriefAuto(t);
+  assertEquals([t.db.briefs.length, t.db.path2Jobs.length], [1, 0]);
+  assertEquals(autoAlerts(t).map((a) => a[2]), [`Brief sent by itself: #${p.number}`]);
+});
+
+Deno.test('briefAuto: a failed or running draft sends nothing and rings nothing', async () => {
+  for (const status of ['failed', 'running'] as const) {
+    const s = setup();
+    await autoOrder(s, T0, { status, brief_md: status === 'failed' ? null : TRIMMED_MD });
+    for (const min of [60, 150, 180, 600]) {
+      s.setClock(new Date(T0.getTime() + min * M));
+      const r = await runBriefAuto(s);
+      assertEquals(r.body.steps.briefAuto.due, 0, status);
+    }
+    assertEquals([s.db.briefs.length, autoAlerts(s).length], [0, 0], status);
+  }
+  // a Redraft running over a ready draft 1: the newest draft decides, so nothing goes out either
+  const s = setup();
+  const o = await autoOrder(s, T0);
+  s.db.briefDrafts.push({ ...s.db.briefDrafts[0], id: 2, n: 2, status: 'running', owner_note: 'shorter', finished_at: null, order_id: o.id });
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  assertEquals((await runBriefAuto(s)).body.steps.briefAuto.due, 0);
+  assertEquals(s.db.briefs.length, 0);
+});
+
+Deno.test('briefAuto: follows settings.briefAutoHours; at 1 hour there is no 2-hour reminder, only the 30-minute one', async () => {
+  const s = setup();
+  s.db.ownerSettings.briefAutoHours = 1;
+  const o = await autoOrder(s, T0);
+  const seen: string[] = [];
+  for (let min = 0; min <= 70; min += 10) {
+    s.setClock(new Date(T0.getTime() + min * M));
+    const before = autoAlerts(s).length;
+    await runBriefAuto(s);
+    for (const a of autoAlerts(s).slice(before)) seen.push(`+${min}m ${a[2]}`);
+  }
+  assertEquals(seen, [`+30m Brief goes out in 30 minutes: #${o.number}`, `+60m Brief sent by itself: #${o.number}`]);
+});
+
+Deno.test('briefAuto: a send that throws is counted failed, rings stuck once, and is tried again on the next run', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0);
+  const upload = s.db.uploadBriefPdf;
+  s.db.uploadBriefPdf = () => Promise.reject(new Error('db_error'));
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  const r = await runBriefAuto(s);
+  assertEquals(r.status, 200);
+  assertEquals([r.body.ok, r.body.steps.briefAuto.failed], [false, 1]);
+  assert(r.logs.includes('brief_auto_failed'));
+  s.setClock(new Date(T0.getTime() + 190 * M));
+  await runBriefAuto(s);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'stuck').map((a) => a.title),
+    [`Order stuck · #${o.number} · basic · brief auto-send failed`]);
+  s.db.uploadBriefPdf = upload;
+  s.setClock(new Date(T0.getTime() + 200 * M));
+  assertEquals((await runBriefAuto(s)).body.steps.briefAuto.sent, 1);
+  assertEquals(s.db.briefs.length, 1);
+});
+
+Deno.test('briefAuto: the full hourly run does not auto-send briefs (the 10-minute job does)', async () => {
+  const s = setup();
+  await autoOrder(s, T0);
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  const r = await run(s);
+  assert(!('briefAuto' in r.body.steps));
+  assertEquals(s.db.briefs.length, 0);
 });

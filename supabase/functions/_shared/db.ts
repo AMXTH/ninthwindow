@@ -174,7 +174,11 @@ export type ExampleBrief = { markdown: string; build_plan: string; first_name: s
 /** SQL send_brief's outcomes; version and changes are the order's afterwards (null only for not_found). */
 export type BriefOutcome = 'sent' | 'updated' | 'stale' | 'limit' | 'wrong_stage' | 'not_paid' | 'not_found';
 /** draftId: the draft the brief came from (0029; recorded only when it is a draft of the same order). */
-export interface SendBrief { orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null }
+export interface SendBrief {
+  orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null;
+  /** Plan 4a (0031): the brief auto-send, recorded as auto: true on the brief_sent / brief_updated event. */
+  auto?: boolean;
+}
 
 /** The Clickable preview's $20 (0029): owed when the brief went out without a sketch, refunded once done by hand. */
 export type PreviewRefund = 'owed' | 'refunded';
@@ -199,6 +203,9 @@ export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
 /** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). alert is true
  * only for such a draft whose order still waits for a brief with none sent since the draft was created (finish_brief_draft's rule). */
 export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean; alert: boolean }
+/** SQL brief_auto_due (0031): an order still waiting for its first brief whose newest draft is ready, from 2 hours before
+ * its auto-send (dueAt = the draft's finishedAt + settings.brief_auto_hours). ISO times. */
+export interface BriefAutoDue { orderId: string; number: number; plan: string | null; draftId: number; finishedAt: string; dueAt: string }
 
 /** order-approve's atomic claim (SQL claim_approve). intent/attempt are set only when claimed. */
 export interface ApproveClaim {
@@ -558,14 +565,16 @@ export interface Db {
   /** SQL set_preview_refund (0029): owed (add-on, no sketch sent, not set yet) or refunded (from owed). */
   setPreviewRefund(orderId: string, state: PreviewRefund): Promise<boolean>;
   /** SQL offer_path2 (0032): the quote sent with a brief. Inserts the order's job in 'offered', or replaces an 'offered'
-   * or 'cancelled' one; a job past 'offered' (the client already chose) is never touched. */
-  offerPath2(orderId: string, briefId: number, quote: Path2Quote, eta: string): Promise<void>;
+   * or 'cancelled' one; a job past 'offered' (the client already chose) is never touched: false then. */
+  offerPath2(orderId: string, briefId: number, quote: Path2Quote, eta: string): Promise<boolean>;
   /** SQL cancel_path2_offer (0032): an 'offered' job becomes 'cancelled'. True when it moved. */
   cancelPath2Offer(orderId: string): Promise<boolean>;
   /** The order's Path 2 job, or null. */
   path2Job(orderId: string): Promise<Path2Job | null>;
   /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
   path2HoursAhead(): Promise<number>;
+  /** SQL brief_auto_due (0031), soonest first. */
+  briefAutoDue(): Promise<BriefAutoDue[]>;
   /** A cheap `select 1`, so the free project never sleeps. */
   ping(): Promise<void>;
 }
@@ -604,7 +613,7 @@ export interface AlertableEvent {
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
   | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
-  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'test';
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -623,6 +632,8 @@ export interface OwnerSettings {
   keyDates: KeyDate[];
   alertSounds: Partial<Record<AlertKind, string>>;
   briefHours: number;
+  /** Hours after a draft is ready before its brief goes out by itself: 1 to 23 (0031, default 3). */
+  briefAutoHours: number;
   /** Minutes without activity before the Floor signs the owner out: 1, 5, 10, 15 or 30 (0022). */
   idleMinutes: number;
   /** Hours after Handover ready before the hourly job sends the handover by itself: 1 to 47 (0023, default 6). */
@@ -855,7 +866,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
         p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
-        p_draft: b.draftId ?? null,
+        p_draft: b.draftId ?? null, p_auto: b.auto === true,
       })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return rows[0];
@@ -1010,14 +1021,14 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_slots,path2_weekly_hours,path2_paused')
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_slots,path2_weekly_hours,path2_paused')
         .eq('id', 1).single()) as {
-          sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; idle_minutes: number;
+          sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; brief_auto_hours: number; idle_minutes: number;
           handover_auto_hours: number; handover_extra: string | null;
           path2_rate_cents: number; path2_margin_pct: number; path2_slots: number; path2_weekly_hours: number; path2_paused: boolean;
         };
       return {
-        smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, idleMinutes: r.idle_minutes,
+        smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, briefAutoHours: r.brief_auto_hours, idleMinutes: r.idle_minutes,
         handoverAutoHours: r.handover_auto_hours, handoverExtra: r.handover_extra ?? '',
         path2: { rateCents: r.path2_rate_cents, marginPct: r.path2_margin_pct, slots: r.path2_slots, weeklyHours: r.path2_weekly_hours, paused: r.path2_paused },
       };
@@ -1028,6 +1039,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.keyDates !== undefined) row.key_dates = p.keyDates;
       if (p.alertSounds !== undefined) row.alert_sounds = p.alertSounds;
       if (p.briefHours !== undefined) row.brief_hours = p.briefHours;
+      if (p.briefAutoHours !== undefined) row.brief_auto_hours = p.briefAutoHours;
       if (p.idleMinutes !== undefined) row.idle_minutes = p.idleMinutes;
       if (p.handoverAutoHours !== undefined) row.handover_auto_hours = p.handoverAutoHours;
       if (p.handoverExtra !== undefined) row.handover_extra = p.handoverExtra;
@@ -1296,7 +1308,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('set_preview_refund', { p_order: orderId, p_state: state })) === true;
     },
     async offerPath2(orderId, briefId, quote, eta) {
-      must(await sb.rpc('offer_path2', { p_order: orderId, p_brief: briefId, p_quote: quote, p_eta: eta }));
+      return must(await sb.rpc('offer_path2', { p_order: orderId, p_brief: briefId, p_quote: quote, p_eta: eta })) === true;
     },
     async cancelPath2Offer(orderId) {
       return must(await sb.rpc('cancel_path2_offer', { p_order: orderId })) === true;
@@ -1309,6 +1321,15 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async path2HoursAhead() {
       const rows = (must(await sb.from('path2_jobs').select('quote').in('state', [...PATH2_AHEAD])) as { quote: unknown }[] | null) ?? [];
       return rows.reduce((n, r) => n + hoursOf(r.quote), 0);
+    },
+    async briefAutoDue() {
+      const rows = (must(await sb.rpc('brief_auto_due')) as {
+        order_id: string; number: number; plan: string | null; draft_id: number; finished_at: string; due_at: string;
+      }[] | null) ?? [];
+      return rows.map((r) => ({
+        orderId: r.order_id, number: r.number, plan: r.plan, draftId: r.draft_id,
+        finishedAt: new Date(r.finished_at).toISOString(), dueAt: new Date(r.due_at).toISOString(),
+      }));
     },
   };
 }
@@ -1362,8 +1383,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const orderEvents: FakeOrderEvent[] = [];
   const stripeEvents = new Map<string, { type: string; processed_at: string | null }>();
   const settings = {
-    prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 6 as number | null,
-    handover_auto_hours: 6, handover_extra: '',
+    prices: structuredClone(DEFAULT_PRICES) as unknown, paid_orders_count: 0, founding_limit: 20, auto_build_hours: 3 as number | null,
+    handover_auto_hours: 3, handover_extra: '',
   };
   const builds: BuildRow[] = [];
   const rounds: RoundRow[] = [];
@@ -1383,6 +1404,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     ],
     alertSounds: {},
     briefHours: 24,
+    briefAutoHours: 3,
     idleMinutes: 5,
     path2: { rateCents: 4000, marginPct: 15, slots: 2, weeklyHours: 15, paused: false },
   };
@@ -1831,10 +1853,10 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const fromStage = o.stage;
       Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
       if (version === 0) {
-        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null, draft });
+        ev(o.id, 'brief_sent', { version: next.version, from_stage: fromStage, pdf_only: b.markdown === null, draft, auto: b.auto === true });
         return Promise.resolve({ outcome: 'sent' as const, ...next });
       }
-      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null, draft });
+      ev(o.id, 'brief_updated', { version: next.version, changes: next.changes, counted, extra, pdf_only: b.markdown === null, draft, auto: b.auto === true });
       return Promise.resolve({ outcome: 'updated' as const, ...next });
     },
     listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
@@ -2598,7 +2620,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     offerPath2(orderId, briefId, quote, eta) {
       let j = path2Jobs.find((x) => x.order_id === orderId);
-      if (j && j.state !== 'offered' && j.state !== 'cancelled') return Promise.resolve();
+      if (j && j.state !== 'offered' && j.state !== 'cancelled') return Promise.resolve(false);
       if (!j) {
         j = { id: path2Jobs.reduce((m, x) => Math.max(m, x.id), 0) + 1, order_id: orderId, brief_id: null, state: 'offered', quote,
           eta, first_session: null, second_session: null };
@@ -2606,7 +2628,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       }
       Object.assign(j, { brief_id: briefId, quote: structuredClone(quote), state: 'offered', eta });
       ev(orderId, 'path2_offered', { job: j.id, total: quote.totalCents, eta });
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     cancelPath2Offer(orderId) {
       const j = path2Jobs.find((x) => x.order_id === orderId && x.state === 'offered');
@@ -2622,6 +2644,21 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     path2HoursAhead() {
       return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
         .reduce((n, j) => n + hoursOf(j.quote), 0));
+    },
+    // Mirrors SQL brief_auto_due (0031; pgTAP tests the real one).
+    briefAutoDue() {
+      const out: BriefAutoDue[] = [];
+      for (const o of orders) {
+        if (o.stage !== 'submitted' || !['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) continue;
+        if (o.add_preview && !o.sketch_url && !o.preview_refund) continue; // the owner chooses "Send without the preview?"
+        const d = briefDrafts.filter((x) => x.order_id === o.id).sort((a, b) => b.n - a.n)[0];
+        if (!d || d.status !== 'ready' || !d.finished_at) continue;
+        if (briefs.some((b) => b.order_id === o.id && b.created_at >= d.created_at)) continue;
+        const due = new Date(d.finished_at).getTime() + ownerSettings.briefAutoHours * HOUR;
+        if (due - 2 * HOUR > now().getTime()) continue;
+        out.push({ orderId: o.id, number: o.number, plan: o.plan, draftId: d.id, finishedAt: new Date(d.finished_at).toISOString(), dueAt: new Date(due).toISOString() });
+      }
+      return Promise.resolve(out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.number - b.number));
     },
   };
 }

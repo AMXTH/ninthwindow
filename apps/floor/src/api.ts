@@ -191,6 +191,8 @@ export type OwnerSettings = {
   smsEnabled: boolean; keyDates: KeyDate[]; alertSounds: Partial<Record<string, string>>; briefHours: number; idleMinutes?: number;
   /** Plan 3a-2: hours before a checked handover sends by itself (1-47), and the handover email's optional block. */
   handoverAutoHours?: number; handoverExtra?: string;
+  /** Plan 4a: hours after a draft is ready before its brief goes out by itself (1-23, default 3). */
+  briefAutoHours?: number;
 };
 /** owner-build { action: 'sketch' } (Make preview, plan 3a-3 §5) */
 export type SketchAnswer = { buildId: number };

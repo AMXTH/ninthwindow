@@ -151,6 +151,7 @@ Deno.test('a round in testing can be sent back', async () => {
 Deno.test('closeJob, handover candidates, ready, reminders, auto-send, final deliver', async () => {
   let t = new Date('2026-12-09T10:00:00Z');
   const db = createFakeDb(() => t);
+  db.settings.handover_auto_hours = 6; // written for the 6-hour wait (the default is 3 since 0031)
   const o = await seedOrder(db, { stage: 'delivered', app_slug: 'nw-abcdefghij', plan_ends_at: '2026-12-12T10:00:00.000Z' });
   assertEquals(await db.closeJob(crypto.randomUUID(), 'owner'), 'wrong_stage');
   assertEquals(await db.handoverCandidates(), []);

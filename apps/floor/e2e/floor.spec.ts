@@ -166,7 +166,7 @@ test('Settings: a Test key raises a test alert of that kind, and a sound saves t
   await expect.poll(() => fns.filter((c) => c.path === 'owner-settings').at(-1)?.body).toEqual({ alertSounds: { stuck: 'bugle', approved: 'bike' } });
 });
 
-test('Settings: key dates add, edit and remove; brief hours; texts switch', async ({ page }) => {
+test('Settings: key dates add, edit and remove; brief hours; brief wait; texts switch', async ({ page }) => {
   await mockAuth(page);
   let settings = { smsEnabled: false, keyDates: [{ key: 'k1', label: 'Stripe key', expires: '2027-03-01', doc: 'https://docs.example/renew' }], alertSounds: {}, briefHours: 72 };
   const fns = await mockFunctions(page, {
@@ -202,6 +202,14 @@ test('Settings: key dates add, edit and remove; brief hours; texts switch', asyn
   await hours.fill('48');
   await hours.locator('xpath=..').getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => posts().at(-1)).toEqual({ briefHours: 48 });
+
+  const wait = page.getByRole('spinbutton', { name: 'Brief wait (hours)' });
+  await expect(wait).toHaveValue('3');
+  await wait.fill('24');
+  await expect(page.getByText('A whole number from 1 to 23.')).toBeVisible();
+  await wait.fill('5');
+  await wait.locator('xpath=..').getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => posts().at(-1)).toEqual({ briefAutoHours: 5 });
 
   await page.getByRole('switch', { name: 'Texts to clients' }).click();
   await expect(page.getByRole('alert')).toContainText("Twilio isn't set up yet");

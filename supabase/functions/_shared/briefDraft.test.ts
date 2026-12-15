@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import type { BriefDraftRow, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
-import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, removeName } from './briefDraft.ts';
+import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, laterItems, removeName } from './briefDraft.ts';
 
 const ORDER = {
   id: '11111111-2222-3333-4444-555555555555', number: 1006, token_hash: 'tokhash-secret', client_email: 'sam.jones@example.com',
@@ -205,4 +205,22 @@ Deno.test('buildDraftRequest: a Redraft carries the previous estimate and sugges
   const t = (buildDraftRequest(ORDER, [], [], { previous: prev, note: 'cheaper' }).content.at(-1) as { text: string }).text;
   assert(t.includes('"estimateHours": 9'), t);
   assert(t.includes('**Streaks**: for you'), t);
+});
+
+Deno.test('cleanDraft: a suggestion never carries a newline (internal whitespace collapsed to single spaces)', () => {
+  const r = cleanDraft(ok({ suggestions: ['**Streaks**:\n  a flame\tfor every day', '**Photos**:\r\nsee it grow'] }), 'Sam')!;
+  assertEquals(r.suggestions, ['**Streaks**: a flame for every day', '**Photos**: see it grow']);
+});
+
+Deno.test('laterItems: the bullets under "Later, if you want it", one line each, at most 10 of at most 120 characters', () => {
+  const md = '# App\n\n- Not this one\n\n## Later, if you want it\n\nThese wait:\n\n- **Sharing** with friends\n* Sync\n  across phones\n'
+    + '1. A web version\n+ ' + 'x'.repeat(130) + '\n-   \n\n## Another heading\n\n- Not this either';
+  const items = laterItems(md);
+  assertEquals(items.slice(0, 3), ['**Sharing** with friends', 'Sync across phones', 'A web version']);
+  assertEquals(items[3].length, 120);
+  assert(items[3].endsWith('…'));
+  assertEquals(items.length, 4);
+  assertEquals(laterItems('# No later section\n\n- One'), []);
+  const many = '## Later, if you want it\n' + Array.from({ length: 12 }, (_, i) => `- Item ${i + 1}`).join('\n');
+  assertEquals(laterItems(many).length, 10);
 });

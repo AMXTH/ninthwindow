@@ -410,7 +410,7 @@ select ok((select bool_and(has_function_privilege('service_role', f, 'execute') 
     and not has_function_privilege('authenticated', f, 'execute'))
   from unnest(array['queue_brief_draft(uuid,text)', 'claim_brief_draft(bigint)',
     'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text,int,jsonb)', 'stale_brief_drafts()', 'draft_alert_due(uuid,timestamptz)', 'set_brief_example(bigint,boolean)',
-    'example_briefs(int)', 'set_preview_refund(uuid,text)', 'send_brief(uuid,int,text,text,boolean,bigint)',
+    'example_briefs(int)', 'set_preview_refund(uuid,text)', 'send_brief(uuid,int,text,text,boolean,bigint,boolean)',
     'create_order_from_checkout(text,text,uuid,text,text,int,int,int,text,text,text,text,text,text,int)', 'auto_build_candidates()']) f),
   'the 0029 functions: service_role only');
 

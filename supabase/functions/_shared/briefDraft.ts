@@ -165,6 +165,36 @@ export function buildDraftRequest(
 
 const LATER_RE = new RegExp(`^#{1,6}\\s*${escapeRe(LATER_HEADING)}\\s*$`, 'm');
 
+/** Internal whitespace (newlines and tabs too) collapsed to single spaces, trimmed: a quote item or suggestion is one line. */
+export const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+const MAX_LATER_ITEMS = 10;
+const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+
+/**
+ * The bullets of a brief's "## Later, if you want it" section (up to the next heading), for the full version's items:
+ * each one line (an indented continuation line joins its bullet), blank ones dropped, at most 10, each cut to 120
+ * characters (ending in …). [] when there is no such section.
+ */
+export function laterItems(md: string): string[] {
+  const lines = md.split(/\r?\n/);
+  const start = lines.findIndex((l) => LATER_RE.test(l));
+  if (start < 0) return [];
+  const items: string[] = [];
+  let open = false; // the last line was a bullet or its continuation
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,6}\s/.test(line)) break;
+    const m = BULLET.exec(line);
+    if (m) {
+      items.push(m[1]);
+      open = true;
+    } else if (open && /^\s+\S/.test(line)) items[items.length - 1] += ` ${line}`;
+    else open = false;
+  }
+  return items.map(oneLine).filter(Boolean).slice(0, MAX_LATER_ITEMS)
+    .map((x) => (x.length > MAX_SUGGESTION ? `${x.slice(0, MAX_SUGGESTION - 1).trimEnd()}…` : x));
+}
+
 /**
  * Checks Claude's answer (the five string fields, estimateHours and suggestions, nothing else; lengths; fit) and cleans
  * it: scrubOutput (emails and phone numbers; code, arrows, quotes and number lists kept) and the client's first name out
@@ -182,7 +212,8 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   if (typeof estimateHours !== 'number' || !Number.isInteger(estimateHours) || estimateHours < MIN_ESTIMATE_HOURS
     || estimateHours > MAX_ESTIMATE_HOURS) return null;
   if (!Array.isArray(suggestions) || !suggestions.every((x) => typeof x === 'string')) return null;
-  const tips = (suggestions as string[]).map((x) => removeName(scrubOutput(x.trim()), firstName).trim());
+  // one line each: a suggestion is a quote item, shown as a single line in the email and the PDF
+  const tips = (suggestions as string[]).map((x) => oneLine(removeName(scrubOutput(oneLine(x)), firstName)));
   if (fit === 'trimmed' ? tips.length !== 0 : tips.length < 2 || tips.length > 3) return null;
   if (tips.some((x) => !x || x.length > MAX_SUGGESTION)) return null;
   const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();

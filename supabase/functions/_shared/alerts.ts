@@ -26,6 +26,8 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   draft_ready: { sound: 'pianobar', priority: 0 },
   draft_failed: { sound: 'falling', priority: 0 },
   preview_refund: { sound: 'mechanical', priority: 0 },
+  brief_auto_soon: { sound: 'echo', priority: 0 },
+  brief_auto_sent: { sound: 'cosmic', priority: 0 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -39,7 +41,8 @@ export const PUSHOVER_SOUNDS = [
  * Alerts that only ring the phone (spec §3): news, not work. They are never listed under Needs you, so nothing there
  * waits on a Done for them. Everything else (new paid order, brief due, hold ending or lapsed, stuck, refunds) is.
  */
-export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'client_happy', 'test']);
+export const PUSH_ONLY: ReadonlySet<AlertKind> = new Set<AlertKind>(['approved', 'declined', 'build_auto', 'handover_soon', 'handover_auto_sent', 'client_happy',
+  'brief_auto_soon', 'brief_auto_sent', 'test']);
 
 /** Which alerts an order event settles, so the floor can dismiss them. build_started: the owner's Build, a round's
  * build or Deliver (the preview was checked); handover_sent: Send to client. */
@@ -75,6 +78,8 @@ const LABEL: Record<AlertKind, string> = {
   draft_ready: 'Draft brief ready',
   draft_failed: 'Draft failed: write it in the Claude app',
   preview_refund: 'Refund the $20 in Stripe',
+  brief_auto_soon: 'Brief goes out soon',
+  brief_auto_sent: 'Brief sent by itself',
   test: 'Test alert',
 };
 

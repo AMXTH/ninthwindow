@@ -126,7 +126,7 @@ Deno.test('owner-order: the answer carries the latest build, the plan, the app s
     build_due_at: '2026-12-09T10:00:00.000Z' });
   let body = await (await call(s, { orderId: o.id })).json();
   assertEquals([body.build, body.buildPlan, body.appSlug, body.buildDueAt, body.approvedAt, body.autoBuildHours],
-    [null, 'Make it blue', 'nw-abcdefghij', '2026-12-09T10:00:00.000Z', '2026-12-07T10:00:00.000Z', 6]);
+    [null, 'Make it blue', 'nw-abcdefghij', '2026-12-09T10:00:00.000Z', '2026-12-07T10:00:00.000Z', 3]);
   await s.db.startBuild(o.id, 'build', 'owner', null);
   await s.db.finishBuild(1, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
   await s.db.startBuild(o.id, 'build', 'auto', null);

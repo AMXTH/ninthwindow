@@ -7,7 +7,7 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'order_created': return 'Order placed';
     case 'hold_placed':
     case 'held': return 'Hold placed on the client\'s card';
-    case 'brief_sent': return 'Brief sent';
+    case 'brief_sent': return detail.auto === true ? 'Brief sent by itself' : 'Brief sent';
     case 'brief_updated': {
       if (detail.extra === true) return 'Brief updated (extra)';
       const n = typeof detail.changes === 'number' ? detail.changes : null;

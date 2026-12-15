@@ -18,7 +18,8 @@ Deno.test('owner-settings: GET and POST reject non-owners', async () => {
 Deno.test('owner-settings: GET returns the settings', async () => {
   const s = setupOwner();
   const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
-  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 6, handoverExtra: '' });
+  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 3, handoverExtra: '' });
+  assertEquals(s.db.ownerSettings.briefAutoHours, 3, 'the brief auto-send waits 3 hours by default');
 });
 
 Deno.test('owner-settings: POST changes only the fields given and answers with all of them', async () => {
@@ -114,4 +115,12 @@ Deno.test('owner-settings: handoverExtra is trimmed text up to 2,000 characters;
   for (const v of ['x'.repeat(2001), 5, null]) assertEquals((await post(s, { handoverExtra: v })).status, 400);
   assertEquals((await post(s, { handoverExtra: '   ' })).status, 200);
   assertEquals(s.db.settings.handover_extra, '');
+});
+
+Deno.test('owner-settings: briefAutoHours is a whole number from 1 to 23', async () => {
+  const s = setupOwner();
+  for (const n of [1, 3, 23]) assertEquals((await post(s, { briefAutoHours: n })).status, 200, String(n));
+  assertEquals((await (await post(s, { briefAutoHours: 5 })).json()).briefAutoHours, 5);
+  for (const n of [0, 24, 2.5, '3', null]) assertEquals((await post(s, { briefAutoHours: n })).status, 400, String(n));
+  assertEquals(s.db.ownerSettings.briefAutoHours, 5);
 });

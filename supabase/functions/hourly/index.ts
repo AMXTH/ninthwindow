@@ -6,7 +6,8 @@ import { createStripe, StripeError } from '../_shared/stripe.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
-import { draftFailedAlert, kickInBackground } from '../_shared/briefDraft.ts';
+import { draftFailedAlert, kickInBackground, laterItems } from '../_shared/briefDraft.ts';
+import { type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
 import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
@@ -71,6 +72,21 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               brief (submitted or brief). Counts { due, kicked, failed }.
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
+ *
+ * POST { job: 'brief-auto' } (Plan 4a Task 6b), every 10 minutes by pg_cron (migration 0031, invoke_brief_auto: the same
+ * Vault 'hourly_url' and 'cron_secret'), runs only this step, as { ok, steps: { briefAuto } }:
+ *   briefAuto   briefAutoDue (0031): each order still waiting for its first brief whose newest draft is ready, due at the
+ *               draft's finish + settings.brief_auto_hours. At due - 2 h it rings brief_auto_soon:2h:<draft> "Brief goes
+ *               out in 2 hours: #<n>" (not when the wait is under 2 h), at due - 30 min brief_auto_soon:30m:<draft> "...
+ *               in 30 minutes: #<n>", and at due it sends the draft's brief and build plan (sendBrief, auto) with the
+ *               Path 2 quote { hours: estimateHours, claudeCents 1500, hostingCents 0 }: a trimmed draft offers the full
+ *               version with its "Later, if you want it" bullets, one that fits the recommended version with its
+ *               suggestions. brief_auto_sent:<draft> rings "Brief sent by itself: #<n>", or "Sent without the full
+ *               version (past our line): #<n>" / "Sent without the offer (quote invalid): #<n>" when the quote was
+ *               dropped. A send the order refuses (the owner sent first: stale or wrong_stage) is skipped; one that
+ *               throws is failed, rings stuck brief_auto_failed:<draft> "brief auto-send failed" once, and is tried
+ *               again on the next run. A draft that is not ready (failed or running) is never auto-sent. Counts
+ *               { due, reminded, sent, skipped, failed } (+ deferred past the budget).
  */
 const DUE_HOURS = 12;
 const MAX_RETRIES = 20;
@@ -475,6 +491,84 @@ async function drafts(deps: Deps, run: Run) {
   return c;
 }
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** The auto-send's quote: Claude use $15, no hosting (the hours are the draft's estimate). */
+export const AUTO_CLAUDE_CENTS = 1500;
+
+async function briefAuto(deps: Deps, run: Run) {
+  const rows = await deps.db.briefAutoDue();
+  const c = { due: rows.length, reminded: 0, sent: 0, skipped: 0, failed: 0 };
+  let deferred = 0;
+  /** Rings one alert; true when it was new (not a duplicate). A failure to deliver counts as failed (retry tries again). */
+  const ring = async (a: Parameters<typeof raiseAlert>[1]) => {
+    run.raised.add(a.dedupeKey);
+    try {
+      const r = await raiseAlert(deps, a);
+      if (r === 'failed') c.failed++;
+      return r !== 'duplicate';
+    } catch {
+      c.failed++;
+      console.warn('alert_failed', a.kind);
+      return false;
+    }
+  };
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      deferred++; // still due on the next run
+      continue;
+    }
+    const now = deps.now().getTime();
+    const due = new Date(row.dueAt).getTime();
+    const order = { number: row.number, plan: row.plan };
+    const soon = (left: '2h' | '30m', words: string) => ring({
+      orderId: row.orderId, kind: 'brief_auto_soon', dedupeKey: `brief_auto_soon:${left}:${row.draftId}`, order,
+      title: `Brief goes out in ${words}: #${row.number}`,
+    });
+    if (now < due) {
+      // the latest reminder that applies; the 2-hour one only when the wait is at least 2 hours
+      if (now >= due - 30 * MINUTE) {
+        if (await soon('30m', '30 minutes')) c.reminded++;
+      } else if (due - 2 * HOUR >= new Date(row.finishedAt).getTime()) {
+        if (await soon('2h', '2 hours')) c.reminded++;
+      }
+      continue;
+    }
+    try {
+      const [o, d] = await Promise.all([deps.db.getOrder(row.orderId), deps.db.getBriefDraft(row.draftId)]);
+      if (!o || !d || d.order_id !== o.id || d.status !== 'ready' || !d.brief_md) {
+        c.skipped++;
+        continue;
+      }
+      const kind = d.fit === 'fits' ? 'recommended' as const : 'full' as const;
+      const quote: QuoteBody | null = d.estimate_hours ? {
+        hours: d.estimate_hours, claudeCents: AUTO_CLAUDE_CENTS, hostingCents: 0, kind,
+        items: kind === 'recommended' ? d.suggestions ?? [] : laterItems(d.brief_md),
+      } : null;
+      const r = await sendBrief(deps, {
+        orderId: o.id, expectedVersion: o.brief_version ?? 0, markdown: d.brief_md, draftId: d.id,
+        ...(d.build_plan ? { buildPlan: d.build_plan } : {}), quote, auto: true,
+      });
+      if (!r.ok) {
+        c.skipped++; // the owner sent it first (stale, wrong_stage), or the order cannot take a brief now
+        continue;
+      }
+      c.sent++;
+      const title = r.dropped === 'past_line'
+        ? `Sent without the ${r.kind === 'recommended' ? 'recommended' : 'full'} version (past our line): #${row.number}`
+        : r.dropped === 'bad_quote' ? `Sent without the offer (quote invalid): #${row.number}` : `Brief sent by itself: #${row.number}`;
+      await ring({ orderId: o.id, kind: 'brief_auto_sent', dedupeKey: `brief_auto_sent:${row.draftId}`, order, title });
+    } catch (e) {
+      c.failed++;
+      console.warn('brief_auto_failed', reason(e));
+      await ring({
+        orderId: row.orderId, kind: 'stuck', dedupeKey: `brief_auto_failed:${row.draftId}`, order, extra: 'brief auto-send failed',
+      });
+    }
+  }
+  return deferred > 0 ? { ...c, deferred } : c;
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -511,17 +605,27 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['retry', retry],
 ];
 
+/** The 10-minute job (POST { job: 'brief-auto' }): the brief auto-send only. */
+const BRIEF_AUTO_STEPS: typeof STEPS = [['briefAuto', briefAuto]];
+
+/** Which steps a request runs: { job: 'brief-auto' } the brief auto-send, anything else (the hourly cron's {}) the rest. */
+async function stepsFor(req: Request): Promise<typeof STEPS> {
+  const body = await req.json().catch(() => null) as { job?: unknown } | null;
+  return body?.job === 'brief-auto' ? BRIEF_AUTO_STEPS : STEPS;
+}
+
 export function makeHandler(deps: Deps) {
   return async (req: Request): Promise<Response> => {
     if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
     if (!(await secretMatches(req.headers.get('x-cron-secret'), deps.env('DAILY_CRON_SECRET')))) {
       return json({ error: 'unauthorized' }, 401);
     }
+    const chosen = await stepsFor(req);
     const run: Run = { started: deps.now().getTime(), raised: new Set() };
     const steps: Record<string, unknown> = {};
     let ok = true;
     let threw = false;
-    for (const [name, step] of STEPS) {
+    for (const [name, step] of chosen) {
       try {
         const r = await step(deps, run);
         steps[name] = r;
