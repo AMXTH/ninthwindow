@@ -66,8 +66,8 @@ select throws_ok($$insert into path2_jobs(order_id, quote, state) values ('00000
 select is(choose_full('00000000-0000-0000-0000-0000000030d2'), 'queued', 'slots full: queued');
 select is((select stage from orders where id = '00000000-0000-0000-0000-0000000030d2'), 'full_build', 'the order moved to full_build');
 select is(choose_full('00000000-0000-0000-0000-0000000030d2'), 'queued', 'a second call returns the same state');
-select is((select count(*)::int from path2_jobs where order_id = '00000000-0000-0000-0000-0000000030d2')
-  || (select count(*)::int from order_events where order_id = '00000000-0000-0000-0000-0000000030d2' and kind = 'full_chosen'),
+select is((select count(*)::text from path2_jobs where order_id = '00000000-0000-0000-0000-0000000030d2')
+  || (select count(*)::text from order_events where order_id = '00000000-0000-0000-0000-0000000030d2' and kind = 'full_chosen'),
   '11', 'still one job row and one full_chosen event');
 -- a free slot: slots 3 with two in progress -> awaiting_first
 update settings set path2_slots = 3 where id = 1;
