@@ -9,6 +9,7 @@ Most people will ask for more than today's scope cap allows (one app, one main j
 ## The model
 
 0. **Brief turnaround: 24 hours** (owner decision), aiming well under it. Today it is 72 hours. The draft is already automatic; the owner's check is what has to fit. The pitch: "You could do this yourself, but do you want to spend the next day in front of a screen getting it right?" The aim is to get it right the first time.
+   - **Auto-send after 3 hours** (owner decision): when a draft is ready, the brief (and its quote) goes to the client by itself 3 hours later unless the owner sent it first. The owner gets a reminder when 2 hours are left and another at 30 minutes. A draft whose quote is past our line goes out without the full-version offer, and the owner is told. The existing 6-hour auto-build and auto-handover defaults drop to 3 hours too (Claude's call, matching the faster promise; both stay owner settings).
 1. **One start price: $39** for everyone. $15 is the brief fee; $24 goes toward a Path 1 build. It replaces the three plans and the founding/standard price split (Claude's call: one price is the point; the founding discount can return later as a coupon if wanted).
 2. **The brief offers two paths.** The client reads the brief and picks one, or neither.
    - **Path 1: the working app.** What fits the scope cap, built and handed over. **No revision rounds from us.** The client keeps improving it with their own AI (see "Path 1 handover").

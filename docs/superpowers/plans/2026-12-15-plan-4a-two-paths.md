@@ -16,6 +16,8 @@
 
 - One start price: **$39** = **$15** brief fee (charged) + **$24** card hold. Same in both tiers (`founding` and `standard` keep their shape; both get these numbers).
 - Brief promise: **24 hours** everywhere a client or the owner reads it (was 72).
+- Brief auto-send: **3 hours** after a draft is ready (Floor setting `brief_auto_hours`, 1 to 23, default 3), with owner reminders at **2 hours left** and **30 minutes left**. Auto-build and auto-handover defaults drop from 6 to **3** hours.
+- The order page follows the approved mockup `/mnt/project-files/plan-4a/three-options-mockup.png` (screens 1-3).
 - Path 2 price = (Claude use + hosting + hours × rate) × (1 + margin), less the **$24** credit. Defaults: rate **$40/h** (4000 cents), margin **15%**. The total is rounded to the nearest whole dollar; the first half is rounded up to the whole dollar.
 - Path 2 payment: **half when the job starts, half when the client is happy**. A client who says yes while slots are full joins the queue; nothing is charged until their job starts.
 - Path 2 jobs in progress limit: Floor setting, default **2**, allowed 1 to 5. Owner weekly hours: default **15**, allowed 1 to 60. A pause switch hides Path 2 from new briefs.
@@ -137,6 +139,27 @@
 - [ ] **Step 4: Run** the same. Expected: PASS.
 - [ ] **Step 5: Commit** `"Briefs carry the Path 2 quote"`
 
+### Task 6b: Brief auto-send after 3 hours, with two reminders
+
+**Files:**
+- Create: `supabase/migrations/0031_brief_auto.sql`
+- Modify: `supabase/functions/hourly/index.ts` (or a new `brief-auto` function), `supabase/functions/owner-brief/index.ts` (extract the send into `_shared/sendBrief.ts` so both callers share it), `supabase/functions/_shared/alerts.ts` (+ Floor mirror), `apps/floor/src/screens/Settings.tsx`
+- Test: `sendBrief.test.ts`, the job's test, `alerts.test.ts`
+
+**Interfaces:**
+- Consumes: Task 6's send path and `offerPath2`.
+- Produces:
+  - `settings.brief_auto_hours int not null default 3 check (between 1 and 23)`; `auto_build_hours` and `handover_auto_hours` defaults and current values set to 3.
+  - A 10-minute cron `ninthwindow-brief-auto` (`*/10 * * * *`) calling the job, because the hourly job cannot hit a 30-minute reminder.
+  - SQL `brief_auto_due()` returns ready drafts of orders still in `submitted` with no brief sent since the draft, with `due_at = draft finished_at + brief_auto_hours`.
+  - Job: at `due_at − 2h` ring `brief_auto_soon` "Brief goes out in 2 hours: #<n>" (dedupe `brief_auto_soon:2h:<draft>`); at `due_at − 30m` the same with "30 minutes" (dedupe `…:30m:…`); at `due_at` call `sendBrief(deps, { orderId, draftId, auto: true })` with the draft's brief, plan and quote (`hours = estimateHours`, `claudeCents = 1500`, `hostingCents = 0`); if the quote is past our line, send without it and ring `brief_auto_sent` "Sent without the full version (past our line): #<n>"; otherwise ring `brief_auto_sent` "Brief sent by itself: #<n>". The order event records `auto: true`.
+  - A draft that is not ready (failed or running) is never auto-sent; the existing `draft_failed` alert covers it.
+- [ ] **Step 1: Tests**: with the fake clock, a draft finished at 12:00 rings at 13:00 and 14:30 and sends at 15:00, once each; an owner send at 13:30 stops the 14:30 reminder and the auto-send; a 30-hour estimate sends with no Path 2 card and the "past our line" alert; a failed draft sends nothing.
+- [ ] **Step 2: Run** `deno test _shared/ hourly/` (or the new function's folder). Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same. Expected: PASS.
+- [ ] **Step 5: Commit** `"Briefs send themselves after 3 hours, with reminders at 2 hours and 30 minutes"`
+
 ### Task 7: Order page: the three buttons
 
 **Files:**
@@ -194,7 +217,7 @@
 **Files:**
 - Modify: `docs/decisions.md` (section "Plan 4a"), `docs/handoff.md`, `docs/setup-studio.md` (a "Plan 4a" deploy list and "Trial 4" checks), `docs/house-style.md` and `_shared/houseStyle.ts` only if Path 1 copy appears there
 
-- [ ] **Step 1:** Write the deploy list: migration 0030; new function `order-full`; redeploy `checkout`, `prices`, `order-view`, `owner-brief`, `owner-order`, `owner-settings`, `stripe-webhook`, `brief-draft`; deploy client and Floor together with `checkout` (an old client sends `plan: 'starter'` and gets 400).
+- [ ] **Step 1:** Write the deploy list: migrations 0030 and 0031 (the new 10-minute cron); new function `order-full`; redeploy `checkout`, `prices`, `order-view`, `owner-brief`, `owner-order`, `owner-settings`, `stripe-webhook`, `brief-draft`; deploy client and Floor together with `checkout` (an old client sends `plan: 'starter'` and gets 400).
 - [ ] **Step 2:** Write Trial 4: a fits-in-Path-1 order (two buttons, $24 captured, one "Something's broken", handover); a bigger order (quote in the brief and PDF, full version chosen, hold released, first half paid in Stripe test mode, Ready, second half paid, complete); a queued order with jobs-at-once set to 1; pause switch on (no quote card).
 - [ ] **Step 3: Run** `npm run typecheck && npm test` and `cd supabase/functions && deno test .`. Expected: all PASS.
 - [ ] **Step 4: Commit** `"Plan 4a: decisions, deploy list and Trial 4"`
