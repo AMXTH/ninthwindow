@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { headline, shortDate } from './Order.tsx';
+import { dueBy, headline, shortDate } from './Order.tsx';
 
 describe('shortDate: the page\'s short dates, built from Intl parts (not by splitting a formatted string)', () => {
   it('reads "Thu 10 Dec" in the given time zone', () => {
@@ -20,5 +20,12 @@ describe('headline', () => {
     expect(headline(v('building'))).toBe('Your app is in the works');
     expect(headline(v('delivered'))).toBe('Your app is ready');
     expect(headline(v('complete'))).toBe('Your app is finished');
+  });
+});
+
+describe('dueBy: the brief promise is 24 hours', () => {
+  it('an order made at 10:00 ET is due the next day, and the fallback says 24 hours', () => {
+    expect(dueBy('2026-12-15T15:00:00Z', 'America/New_York')).toBe('at the latest by Wednesday, Dec 16');
+    expect(dueBy(null)).toBe('in up to 24 hours');
   });
 });

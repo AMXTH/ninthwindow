@@ -77,7 +77,7 @@ async function previewPaid(deps: Deps, orderId: string): Promise<number | null> 
 /**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
- * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 72 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
+ * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 24 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
  * The order path (Plan 3a-2), past Approved: appUrl (delivered or complete); roundsLeft, roundsMax and perDay (delivered,
  * from SQL rounds_left; null before); planEndsAt; paused (the plan's clock waits while rounds are with us); closing (the
  * job is closing: no more rounds, no Connect); rounds [{ number, status, dueAt }] (never the notes); hostedUntil; and

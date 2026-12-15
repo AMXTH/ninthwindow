@@ -164,7 +164,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     subject: `We have your order${v.number ? ` #${v.number}` : ''}`,
     lines: [
       `Thank you${v.name ? `, ${v.name}` : ''}.`,
-      'Your brief will be ready in up to 72 hours, often sooner.',
+      'Your brief will be ready in up to 24 hours, often sooner.',
       ...(v.preview ? ["You added the Clickable preview ($20): a simple tap-through sketch of your main screens, sent with your brief. Sample content, not the finished look. If we don't send it, the $20 is refunded."] : []),
     ],
     steps: [

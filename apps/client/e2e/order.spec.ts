@@ -49,10 +49,10 @@ async function hold(page: Page, name = 'Hold to approve') {
   await page.mouse.up();
 }
 
-test('submitted: the brief is being written, due 72 hours after the order', async ({ page }) => {
+test('submitted: the brief is being written, due 24 hours after the order', async ({ page }) => {
   const mock = await openOrder(page, () => ({ ...VIEW, stage: 'submitted', paymentState: 'held', briefUrl: undefined }));
   await expect(page.getByText('Order #1001 · Maria')).toBeVisible();
-  await expect(page.getByText('Your brief is being written — at the latest by Wednesday, Dec 9')).toBeVisible();
+  await expect(page.getByText('Your brief is being written — at the latest by Monday, Dec 7')).toBeVisible();
   await expect(belt(page)).toHaveAttribute('aria-label', 'Order progress: Submitted, step 1 of 5');
   await expect(approveKey(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
@@ -498,7 +498,7 @@ test('submitted: what happens next, what you asked for, plan and payment, and wh
   }));
   const steps = section(page, 'What happens next');
   await expect(steps.getByRole('listitem')).toHaveCount(3);
-  await expect(steps.getByRole('listitem').nth(0)).toContainText('at the latest by Wednesday, Dec 9');
+  await expect(steps.getByRole('listitem').nth(0)).toContainText('at the latest by Monday, Dec 7');
   await expect(steps.getByRole('listitem').nth(1)).toContainText("Approve, and we charge the $84 we're holding");
 
   const asked = section(page, 'What you asked for');

@@ -44,8 +44,8 @@ function checkoutProblem(e: ApiError, hasPhotos: boolean): Problem {
 }
 
 /**
- * Pick a plan on the dial, see today's prices (exactly what checkout will charge, from the `prices` function), give a
- * first name and email, and go to Stripe Checkout for the brief fee. The rest of the plan is held, not charged.
+ * See the single $39 price (exactly what checkout will charge, from the `prices` function): the brief fee is charged
+ * now, the rest is a card hold. Give a first name and email, and go to Stripe Checkout.
  */
 export function Plan() {
   const paidSession = useFlow((s) => s.paidSession);

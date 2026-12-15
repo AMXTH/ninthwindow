@@ -32,6 +32,7 @@ Deno.test('order_received lists the 3 steps, the request and the reply line', ()
   const cards = [{ title: 'What it is for', text: 'Track my plants' }, { title: 'Who uses it', text: 'Just me' }];
   const { html, text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001' }, cards);
   assertStringIncludes(html, 'What happens next');
+  assertStringIncludes(html, 'Your brief will be ready in up to 24 hours, often sooner.');
   assertEquals(html.match(/<li/g)?.length, 3);
   assertStringIncludes(html, 'What you asked for');
   assertStringIncludes(html, 'What it is for');

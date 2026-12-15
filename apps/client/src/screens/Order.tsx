@@ -26,7 +26,7 @@ const FAST_FOR_MS = 120_000;
 /** briefUrl is signed for 10 minutes: older than this, fetch a fresh one before opening it. */
 const BRIEF_FRESH_MS = 8 * 60_000;
 /** The brief promise. */
-const BRIEF_HOURS = 72;
+const BRIEF_HOURS = 24;
 
 type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 
@@ -37,11 +37,11 @@ const isPast = (stage: string) => isBuilding(stage) || stage === 'delivered' || 
 /** Opened from the delivery email's How it works link (`/?how=1#order-<token>`). */
 const wantsHow = () => new URLSearchParams(window.location.search).get('how') === '1';
 
-function dueBy(createdAt: string | null): string {
+export function dueBy(createdAt: string | null, timeZone?: string): string {
   const t = createdAt ? Date.parse(createdAt) : NaN;
   // the promise is the latest time, not the usual one (owner: under-promise, over-deliver)
-  if (Number.isNaN(t)) return 'in up to 72 hours';
-  return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
+  if (Number.isNaN(t)) return 'in up to 24 hours';
+  return `at the latest by ${new Date(t + BRIEF_HOURS * 3_600_000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', timeZone })}`;
 }
 const weekday = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { weekday: 'short' }) : '—');
 /** 'Thu 10 Dec', in the device's time zone (or `timeZone`), from Intl's parts. */

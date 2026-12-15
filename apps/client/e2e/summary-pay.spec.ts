@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { FOUNDING_PRICES as FOUNDING, mockBackend, seedFlow, TOKEN } from './mock.ts';
 
-const STANDARD_PRICES = { tier: 'standard', feeCents: 1900, plans: { basic: { totalCents: 3900, holdCents: 2000 } } };
+const STANDARD_PRICES = { tier: 'standard', feeCents: 1500, plans: { basic: { totalCents: 3900, holdCents: 2400 } } };
 
 const h1 = (page: Page) => page.locator('main h1');
 const ANSWERS = { purpose: 'A plant tracker that reminds me to water', users: 'Just me', remembers: 'Plant names' };
@@ -325,7 +325,7 @@ test('Plan: standard prices show no founding badge; failed prices offer a retry 
   fail = false;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByTestId('plan-total')).toHaveText('$39');
-  await expect(page.getByText('Today: $19 brief fee (credited) · Held, not charged: $20 · Brief in up to 24 hours')).toBeVisible();
+  await expect(page.getByText('Today: $15 brief fee (credited) · Held, not charged: $24 · Brief in up to 24 hours')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
 });
 
@@ -335,7 +335,7 @@ test('Plan: prices changed since the client looked (409 price_changed): new amou
   mock.on('checkout', (b) => {
     const q = b.quote as { tier: string; feeCents: number };
     if (!changed) { changed = true; return { status: 409, json: { error: 'price_changed' } }; }
-    return q.tier === 'standard' && q.feeCents === 1900 ? { json: { url: STRIPE_URL } } : { status: 409, json: { error: 'price_changed' } };
+    return q.tier === 'standard' && q.feeCents === 1500 ? { json: { url: STRIPE_URL } } : { status: 409, json: { error: 'price_changed' } };
   });
   await page.getByLabel('First name').fill('Ann');
   await page.getByLabel('Email').fill('ann@example.com');
@@ -343,13 +343,13 @@ test('Plan: prices changed since the client looked (409 price_changed): new amou
   await page.getByRole('button', { name: /Continue to secure payment/ }).click();
   await expect(page.getByRole('alert')).toHaveText('Prices just changed — please check the new amounts.');
   await expect(page.getByTestId('plan-total')).toHaveText('$39');
-  await expect(page.getByText('Held, not charged: $20')).toBeVisible();
+  await expect(page.getByText('Held, not charged: $24')).toBeVisible();
   await expect(page.getByText('Founding price')).toHaveCount(0);
   await expect(page).toHaveURL(/#plan$/);
   expect(mock.named('checkout')).toHaveLength(1);
   await page.getByRole('button', { name: /Continue to secure payment/ }).click();
   await expect(page).toHaveURL(STRIPE_URL);
-  expect(mock.named('checkout')[1]!.body.quote).toEqual({ tier: 'standard', feeCents: 1900, totalCents: 3900 });
+  expect(mock.named('checkout')[1]!.body.quote).toEqual({ tier: 'standard', feeCents: 1500, totalCents: 3900 });
 });
 
 test('Plan: a draft about to expire (410 draft_expiring) says so on Continue', async ({ page }) => {
