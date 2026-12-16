@@ -22,8 +22,9 @@ insert into briefs(order_id, version, markdown, pdf_path, counted, created_at) v
 -- schema
 select is((select string_agg(column_name || ':' || data_type, ',' order by column_name) from information_schema.columns
   where table_schema = 'public' and table_name = 'brief_drafts'),
-  'attempts:integer,brief_md:text,build_plan:text,created_at:timestamp with time zone,error_code:text,'
-  || 'estimate_hours:integer,finished_at:timestamp with time zone,fit:text,fit_note:text,id:bigint,model:text,n:integer,order_id:uuid,'
+  'attempts:integer,brief_md:text,build_plan:text,created_at:timestamp with time zone,deck:jsonb,error_code:text,'
+  || 'estimate_hours:integer,finished_at:timestamp with time zone,fit:text,fit_note:text,id:bigint,'
+  || 'mockup_build_id:bigint,mockup_pdf_path:text,mockup_shots:ARRAY,mockup_status:text,mockup_theme:jsonb,model:text,n:integer,order_id:uuid,'
   || 'owner_note:text,rekicks:integer,started_at:timestamp with time zone,status:text,suggestions:jsonb,title:text', 'brief_drafts columns');
 select ok((select relrowsecurity from pg_class where oid = 'public.brief_drafts'::regclass)
   and not exists (select 1 from pg_policies where tablename = 'brief_drafts'), 'brief_drafts: RLS on, no policies');
