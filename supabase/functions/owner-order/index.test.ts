@@ -881,21 +881,97 @@ Deno.test('Review Focus 4: a queued job started weeks later: the first-half emai
   assertEquals([shown.state, shown.payUrl], ['awaiting_first', 'https://checkout.stripe.com/c/pay/cs_p2_0']);
 });
 
-Deno.test('owner-order path2_ready: in_progress -> awaiting_second, the second-half session (total - half), the ready email', async () => {
+const HALF = { previewUrl: 'https://preview.example.com/b1', done: 'Home screen\n  Log a plant  \n\n', left: 'Reminders\nShare with family' };
+
+Deno.test('owner-order path2_halfway: in_progress -> awaiting_second, the check stored, the second-half session, "Your halfway check is ready"', async () => {
   const s = setupPath2();
   const o = await p2Order(s, 'in_progress');
-  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_ready' });
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF });
   assertEquals([status, body.state, body.emailed], [200, 'awaiting_second', true]);
-  assertEquals(jobOf(s, o.id).state, 'awaiting_second');
+  const j = jobOf(s, o.id);
+  assertEquals([j.state, j.halfway_preview, j.halfway_done, j.halfway_left],
+    ['awaiting_second', 'https://preview.example.com/b1', ['Home screen', 'Log a plant'], ['Reminders', 'Share with family']]);
   const f = s.sessions[0]!;
   assertEquals(f.get('line_items[0][price_data][unit_amount]'), '13400');
   assertEquals(f.get('metadata[half]'), 'second');
-  assertEquals(s.calls.find((c) => c.path === '/checkout/sessions')!.key, `path2-second-${jobOf(s, o.id).id}-new`);
-  assertEquals(jobOf(s, o.id).second_session, 'cs_p2_0');
-  assertEquals(s.emails.map((e) => e.subject), ["Your app is ready: pay the second half when you're happy"]);
-  assert(s.emails[0]!.text.includes('$134.00'));
+  assertEquals(s.calls.find((c) => c.path === '/checkout/sessions')!.key, `path2-second-${j.id}-new`);
+  assertEquals(j.second_session, 'cs_p2_0');
+  assertEquals(s.emails.map((e) => e.subject), ['Your halfway check is ready']);
+  const text = s.emails[0]!.text;
+  for (const want of ['$134.00', 'https://preview.example.com/b1', '- Log a plant', '- Share with family', 'https://checkout.stripe.com/c/pay/cs_p2_0',
+    orderLink(await orderToken(P2_SECRET, 'cs_1'))]) assert(text.includes(want), want);
+  assertEquals(s.db.orderEvents.filter((e) => e.order_id === o.id && e.kind === 'path2_halfway').length, 1);
+  // a repeat tap: no second session, no second email, the check kept
+  const [again, b2] = await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, previewUrl: 'https://other.example.com' });
+  assertEquals([again, b2.state, b2.emailed], [200, 'awaiting_second', false]);
+  assertEquals([s.sessions.length, s.emails.length, jobOf(s, o.id).halfway_preview], [1, 1, 'https://preview.example.com/b1']);
   const q = await p2Order(s, 'queued');
-  assertEquals(await p2Call(s, { orderId: q.id, action: 'path2_ready' }), [409, { error: 'wrong_state' }]);
+  assertEquals(await p2Call(s, { orderId: q.id, action: 'path2_halfway', ...HALF }), [409, { error: 'wrong_state' }]);
+  const none = await seedOrder(s.db, { number: 1999 });
+  assertEquals(await p2Call(s, { orderId: none.id, action: 'path2_halfway', ...HALF }), [409, { error: 'no_job' }]);
+});
+
+Deno.test('owner-order path2_halfway: the client stops while the pay link is being made: no "halfway check is ready" email', async () => {
+  let o: Awaited<ReturnType<typeof p2Order>> | undefined;
+  const s = setupPath2({
+    session: () => {
+      // the client's stop lands while Stripe makes the second half's page
+      Object.assign(s.db.path2Jobs.find((j) => j.order_id === o!.id)!, { state: 'stopped', stopped_from: 'awaiting_second' });
+      return { status: 200, body: { id: 'cs_p2_late', url: 'https://checkout.stripe.com/c/pay/cs_p2_late' } };
+    },
+  });
+  o = await p2Order(s, 'in_progress');
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF });
+  assertEquals([status, body.state, body.emailed], [200, 'stopped', false]);
+  assertEquals(s.emails.length, 0);
+  assertEquals(jobOf(s, o.id).second_session, null, 'the late page is never saved on a stopped job');
+});
+
+Deno.test('owner-order path2_halfway: a bad preview link or list is 400 with the field, nothing written', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'in_progress');
+  const cases: [Record<string, unknown>, string][] = [
+    [{ previewUrl: 'http://preview.example.com' }, 'preview_url'],
+    [{ previewUrl: `https://preview.example.com/${'a'.repeat(480)}` }, 'preview_url'],
+    [{ previewUrl: 'https://a b.example.com' }, 'preview_url'],
+    [{ previewUrl: 42 }, 'preview_url'],
+    [{ done: '  \n ' }, 'done'],
+    [{ done: Array.from({ length: 11 }, (_, i) => `Item ${i}`).join('\n') }, 'done'],
+    [{ left: `Fine\n${'x'.repeat(161)}` }, 'left'],
+    [{ left: ['Reminders'] }, 'left'],
+  ];
+  for (const [over, error] of cases) {
+    assertEquals(await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, ...over }), [400, { error }], JSON.stringify(over).slice(0, 50));
+  }
+  assertEquals([jobOf(s, o.id).state, s.sessions.length, s.emails.length], ['in_progress', 0, 0]);
+  // 160 characters and 10 lines are fine
+  const ok = { done: Array.from({ length: 10 }, () => 'y'.repeat(160)).join('\n') };
+  assertEquals((await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, ...ok }))[0], 200);
+});
+
+Deno.test('owner-order path2_ready is gone: 400 bad_request (the halfway check replaced it)', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'in_progress');
+  assertEquals(await p2Call(s, { orderId: o.id, action: 'path2_ready' }), [400, { error: 'bad_request' }]);
+  assertEquals(jobOf(s, o.id).state, 'in_progress');
+});
+
+Deno.test('owner-order path2_deliver: finishing -> complete, stage complete, the app link kept, "Your app is finished"', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'finishing');
+  assertEquals(await p2Call(s, { orderId: o.id, action: 'path2_deliver', appUrl: 'ftp://app.example.com' }), [400, { error: 'app_url' }]);
+  assertEquals(await p2Call(s, { orderId: o.id, action: 'path2_deliver' }), [400, { error: 'app_url' }]);
+  const [status, body] = await p2Call(s, { orderId: o.id, action: 'path2_deliver', appUrl: ' https://app.example.com/b1 ' });
+  assertEquals([status, body.state, body.emailed], [200, 'complete', true]);
+  assertEquals([jobOf(s, o.id).state, jobOf(s, o.id).app_url, o.stage], ['complete', 'https://app.example.com/b1', 'complete']);
+  assertEquals(s.emails.map((e) => e.subject), ['Your app is finished']);
+  assert(s.emails[0]!.text.includes('Open your app: https://app.example.com/b1'));
+  assertEquals(s.sessions.length, 0, 'nothing to pay');
+  // a repeat: no second email
+  const [again, b2] = await p2Call(s, { orderId: o.id, action: 'path2_deliver', appUrl: 'https://app.example.com/b1' });
+  assertEquals([again, b2.state, b2.emailed, s.emails.length], [200, 'complete', false, 1]);
+  const early = await p2Order(s, 'awaiting_second');
+  assertEquals(await p2Call(s, { orderId: early.id, action: 'path2_deliver', appUrl: 'https://app.example.com/x' }), [409, { error: 'wrong_state' }]);
 });
 
 Deno.test('owner-order path2_cancel: before in_progress -> cancelled (stage declined at full_build; an open first session expired)', async () => {
@@ -946,7 +1022,22 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
   assertEquals(body.path2, {
     state: 'queued', kind: 'full', items: ['Sign-in'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500,
     lines: quoteLines(P2), eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
+    halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, stoppedFrom: null,
   });
+  // the halfway check and the finished app, once there
+  Object.assign(jobOf(s, o.id), {
+    state: 'complete', halfway_preview: 'https://p.example.com', halfway_done: ['Home'], halfway_left: ['Settings'],
+    halfway_at: '2026-12-10T10:00:00.000Z', app_url: 'https://app.example.com', delivered_at: '2026-12-12T10:00:00.000Z',
+  });
+  const later = (await p2Call(s, { orderId: o.id }))[1].path2;
+  assertEquals([later.halfway, later.appUrl, later.deliveredAt, later.stoppedAt], [
+    { previewUrl: 'https://p.example.com', done: ['Home'], left: ['Settings'], at: '2026-12-10T10:00:00.000Z' },
+    'https://app.example.com', '2026-12-12T10:00:00.000Z', null,
+  ]);
+  // a stopped job says where the client stopped
+  Object.assign(jobOf(s, o.id), { state: 'stopped', stopped_at: '2026-12-11T10:00:00.000Z', stopped_from: 'finishing' });
+  const stopped = (await p2Call(s, { orderId: o.id }))[1].path2;
+  assertEquals([stopped.state, stopped.stoppedAt, stopped.stoppedFrom], ['stopped', '2026-12-11T10:00:00.000Z', 'finishing']);
   assertEquals(body.path2Settings, {
     rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 0,
   });

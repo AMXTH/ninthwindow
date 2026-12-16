@@ -21,6 +21,8 @@ export function setupOrder(opts: {
   session?: () => StripeReply;
   /** GET /checkout/sessions/<id> (default: open, with its url). */
   sessionGet?: (id: string) => StripeReply;
+  /** POST /checkout/sessions/<id>/expire (default: expired). */
+  expire?: (id: string) => StripeReply;
 } = {}) {
   const db = createFakeDb(() => T0);
   const calls: StripeCall[] = [];
@@ -36,6 +38,7 @@ export function setupOrder(opts: {
     return { status: 200, body: { id, url: `https://checkout.stripe.com/c/pay/${id}` } };
   });
   const sessionGet = opts.sessionGet ?? ((id: string) => ({ status: 200, body: { id, status: 'open', url: `https://checkout.stripe.com/c/pay/${id}` } }));
+  const expire = opts.expire ?? ((id: string) => ({ status: 200, body: { id, status: 'expired' } }));
   const f = (async (url: string, init: RequestInit = {}) => {
     const headers = (init.headers ?? {}) as Record<string, string>;
     const path = url.replace('https://api.stripe.com/v1', '');
@@ -57,6 +60,8 @@ export function setupOrder(opts: {
       if (key) inFlight.delete(key);
       sessions.push(new URLSearchParams(String(init.body ?? '')));
       r = session();
+    } else if (path.startsWith('/checkout/sessions/') && path.endsWith('/expire') && init.method === 'POST') {
+      r = expire(path.slice('/checkout/sessions/'.length, -'/expire'.length));
     } else if (path.startsWith('/checkout/sessions/') && (init.method ?? 'GET') === 'GET') r = sessionGet(path.slice('/checkout/sessions/'.length));
     else r = { status: 404, body: { error: { type: 'invalid_request_error', code: 'resource_missing' } } };
     if (key) byKey.set(key, r);

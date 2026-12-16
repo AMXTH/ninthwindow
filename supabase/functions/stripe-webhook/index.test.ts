@@ -994,16 +994,29 @@ Deno.test('path2 first half paid: first_paid_at, in_progress, alert "First half 
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'path2_first_paid').length, 1);
 });
 
-Deno.test('path2 second half paid: second_paid_at, complete, stage complete, alert "Second half paid: #n"', async () => {
+Deno.test('path2 second half paid: second_paid_at, finishing (stage stays full_build), alert "Second half paid: #n — finish the build"', async () => {
   const s = setup();
   const o = await path2Order(s, 'awaiting_second');
   s.db.path2Jobs.find((j) => j.order_id === o.id)!.first_paid_at = '2026-12-01T10:00:00.000Z';
   assertEquals((await deliver(s.deps, event('evt_p2', 'checkout.session.completed', half(o.id, 'second', 13400)))).status, 200);
   const j = s.db.path2Jobs.find((x) => x.order_id === o.id)!;
-  assertEquals(j.state, 'complete');
+  assertEquals(j.state, 'finishing');
   assert(j.second_paid_at);
-  assertEquals(o.stage, 'complete');
-  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').map((a) => a.title), [`Second half paid: #${o.number}`]);
+  assertEquals(o.stage, 'full_build');
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').map((a) => a.title),
+    [`Second half paid: #${o.number} — finish the build`]);
+});
+
+Deno.test('path2 second half paid after the client stopped at halfway: nothing changes, refund_needed for the owner', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'stopped');
+  o.stage = 'complete';
+  assertEquals((await deliver(s.deps, event('evt_p2s', 'checkout.session.completed', half(o.id, 'second', 13400, 'cs_late')))).status, 200);
+  const j = s.db.path2Jobs.find((x) => x.order_id === o.id)!;
+  assertEquals([j.state, j.second_paid_at, o.stage], ['stopped', null, 'complete']);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'path2_paid_unexpected').length, 1);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'refund_needed').length, 1);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_paid').length, 0);
 });
 
 Deno.test('path2 half with the wrong amount: path2_amount_mismatch, no state change, the owner is told', async () => {

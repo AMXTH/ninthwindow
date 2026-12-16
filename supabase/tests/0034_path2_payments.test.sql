@@ -1,6 +1,6 @@
--- 0034: path2_start, path2_ready, path2_cancel, path2_paid
+-- 0034: path2_start, path2_cancel, path2_paid (as 0038 leaves them: path2_ready dropped, the second half -> finishing)
 begin;
-select plan(36);
+select plan(32);
 
 -- a known slot count: no other jobs, 2 slots
 delete from path2_jobs;
@@ -43,11 +43,7 @@ select is(path2_start('00000000-0000-0000-0000-0000000034a3'), 'full', 'the star
 select is(path2_start('00000000-0000-0000-0000-0000000034a2'), 'wrong_state', 'in_progress: wrong_state');
 select is(path2_start('00000000-0000-0000-0000-0000000034a8'), 'no_job', 'no job: no_job');
 
--- path2_ready
-select is(path2_ready('00000000-0000-0000-0000-0000000034a6'), 'ready', 'in_progress: ready');
-select is((select state from path2_jobs where order_id = '00000000-0000-0000-0000-0000000034a6'), 'awaiting_second', 'ready: awaiting_second');
-select is(path2_ready('00000000-0000-0000-0000-0000000034a6'), 'already', 'a repeat: already');
-select is(path2_ready('00000000-0000-0000-0000-0000000034a3'), 'wrong_state', 'queued: wrong_state');
+-- path2_ready was replaced by path2_halfway in 0038 (its tests: 0038_path2_halfway.test.sql)
 
 -- path2_cancel
 select is(path2_cancel('00000000-0000-0000-0000-0000000034a3'), 'cancelled', 'queued: cancelled');
@@ -78,20 +74,20 @@ select is((select count(*)::int from order_events where order_id = '00000000-000
 -- path2_paid: second half (total - half = 13400)
 select is(path2_paid('00000000-0000-0000-0000-0000000034a7', 'second', 13400, 'cs_b7'), 'paid', 'second half: paid');
 select is((select o.stage || '/' || j.state || '/' || j.second_session || '/' || (j.second_paid_at is not null)::text from orders o
-  join path2_jobs j on j.order_id = o.id where o.id = '00000000-0000-0000-0000-0000000034a7'), 'complete/complete/cs_b7/true',
-  'second half: complete, stage complete, the session kept');
+  join path2_jobs j on j.order_id = o.id where o.id = '00000000-0000-0000-0000-0000000034a7'), 'full_build/finishing/cs_b7/true',
+  'second half: finishing (0038), stage still full_build, the session kept');
 select is(path2_paid('00000000-0000-0000-0000-0000000034a3', 'first', 13500, 'cs_x'), 'wrong_state', 'a cancelled job: wrong_state');
 select is(path2_paid('00000000-0000-0000-0000-0000000034a8', 'first', 13500, 'cs_x'), 'no_job', 'no job: no_job');
 select is(path2_paid('00000000-0000-0000-0000-0000000034a4', 'third', 13500, 'cs_x'), 'bad_half', 'a bad half: bad_half');
 
 -- grants and shape
 select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace
-  and p.proname in ('path2_start', 'path2_ready', 'path2_cancel', 'path2_paid')
+  and p.proname in ('path2_start', 'path2_cancel', 'path2_paid')
   and not p.prosecdef and p.proconfig = array['search_path=public, pg_temp']
   and has_function_privilege('service_role', p.oid, 'execute')
   and not has_function_privilege('anon', p.oid, 'execute')
-  and not has_function_privilege('authenticated', p.oid, 'execute')), 4,
-  'the four functions: security invoker, search_path public, pg_temp, service_role only');
+  and not has_function_privilege('authenticated', p.oid, 'execute')), 3,
+  'the three functions (path2_ready dropped in 0038): security invoker, search_path public, pg_temp, service_role only');
 
 select * from finish();
 rollback;

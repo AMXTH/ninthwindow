@@ -186,17 +186,24 @@ export type Prices = { tier: 'founding' | 'standard'; feeCents: number; plans: P
   /** The owner has order-update texts switched on: Plan then offers the opt-in. */
   smsEnabled?: boolean };
 export type Stage = 'submitted' | 'brief' | 'approved' | 'building' | 'testing' | 'delivered' | 'complete' | 'declined' | 'full_build';
-/** A Path 2 job's state (path2_jobs): offered with the brief, then queued or awaiting the first half, and on. */
-export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'complete';
+/** A Path 2 job's state (path2_jobs): offered with the brief, then queued or awaiting the first half, in progress, the
+ * halfway check (awaiting_second), finishing once the second half is paid, then complete; or stopped by the client at any
+ * point after the start (in_progress, awaiting_second or finishing). */
+export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'finishing' | 'complete' | 'stopped';
+/** The owner's halfway check: a working preview of the partial build, what is built and what is left. */
+export type Path2Halfway = { previewUrl: string; done: string[]; left: string[] };
 /**
  * The brief's quoted option, frozen when the brief was sent. kind full: the client's whole idea (a trimmed brief);
  * recommended: the brief plus our suggestions (`items`, which may hold **bold**). lines: the price lines ("Label: $x.xx"),
  * the Total line last; diy: the do-it-yourself comparison, one line each; eta: the estimated finish (YYYY-MM-DD, Eastern); payUrl: the
- * Checkout page for the half now due, while it is open.
+ * Checkout page for the half now due, while it is open. halfway: the halfway check, from awaiting_second on (null before,
+ * or on a job from before the check); appUrl: the finished app, once complete; stoppedFrom: where the client stopped the
+ * build, once stopped. These may be missing from an older server.
  */
 export type Path2View = {
   kind: 'full' | 'recommended'; state: Path2State; totalCents: number; halfCents: number; items: string[]; lines: string[];
-  diy: string[]; eta: string | null; payUrl: string | null;
+  diy: string[]; eta: string | null; payUrl: string | null; halfway?: Path2Halfway | null; appUrl?: string | null;
+  stoppedFrom?: Path2State | null;
 };
 /** order-full: awaiting_first comes with the first half's Checkout page, awaiting_second with the second half's (null when it cannot be made just now); queued with the eta. */
 export type FullChoice = { state: Path2State; payUrl?: string | null; eta?: string | null };
@@ -325,6 +332,10 @@ export const api = {
   /** Build the full (or recommended) version: 409 wrong_stage / no_offer, or busy while the $39 approval is being
    * charged. Also asks again for the first half's page. */
   chooseFull: (orderToken: string) => call<FullChoice>('order-full', { orderToken }),
+  /** Stop the full build at any point after the start (in_progress, awaiting_second or finishing) and take what's built.
+   * `from` is the state the page showed: 409 changed when the job has moved on since (the second half just paid, say),
+   * so the page refreshes before the client decides again; 409 wrong_state before the start or once it has ended. */
+  stopFull: (orderToken: string, from: Path2State) => call<{ state: 'stopped' }>('order-full', { orderToken, action: 'stop', from }),
   holdConfirm: (orderToken: string) => call<{ clientSecret: string; paymentMethod: string | null }>('hold-confirm', { orderToken }),
   /** Connect my app, and Install: a fresh pairing code. */
   connectApp: (orderToken: string) => call<PairCode>('order-app', { orderToken, action: 'connect' }),

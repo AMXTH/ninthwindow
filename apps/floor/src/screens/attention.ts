@@ -22,7 +22,8 @@ const lastSent = (v: OwnerOrder) => (v.briefs.length ? Math.max(...v.briefs.map(
  * - rounds: a round queued or to check (testing), or a flagged line on an open round not yet ruled on;
  * - handover: ready and not sent;
  * - money: the $20 preview owed back, or a refund that did not finish (refunding);
- * - path2 (Plan 4a): a queued full build while a slot is free (the owner can start it).
+ * - path2 (Plan 4a): a queued full build while a slot is free (the owner can start it), or a finishing one (the second
+ *   half is paid: the owner delivers the finished app).
  */
 export function attention(v: OwnerOrder, now = Date.now()): Set<Section> {
   const lit = new Set<Section>();
@@ -45,6 +46,7 @@ export function attention(v: OwnerOrder, now = Date.now()): Set<Section> {
   if (v.previewRefund === 'owed' || o.paymentState === 'refunding') lit.add('money');
   const s = v.path2Settings;
   if (v.path2?.state === 'queued' && s && s.busy < s.slots) lit.add('path2');
+  if (v.path2?.state === 'finishing') lit.add('path2');
   return lit;
 }
 

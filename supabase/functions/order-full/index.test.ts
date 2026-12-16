@@ -233,3 +233,158 @@ Deno.test('order-full at awaiting_second: the second half\'s page (an expired on
   assertEquals((await call(s))[1].payUrl, 'https://checkout.stripe.com/c/pay/cs_p2_0');
   assertEquals(s.sessions.length, 1);
 });
+
+// ---------- The client's stop (0038): at any point after the start, they get the work as it is; nothing is refunded ----------
+
+/** The client's stop, sent with the state their page showed (`from`; by default the job's state now). */
+const stop = async (s: ReturnType<typeof setupOrder>, action: unknown = 'stop', from: unknown = s.db.path2Jobs[0]?.state) => {
+  const res = await full(s.deps)(post({ orderToken: TOKEN, action, from }));
+  return [res.status, await res.json()] as const;
+};
+const expires = (s: ReturnType<typeof setupOrder>) => s.calls.filter((c) => c.path.endsWith('/expire')).map((c) => c.path);
+
+Deno.test('order-full stop at awaiting_second: stopped, stage complete, the open second-half page expired, the owner alerted', async () => {
+  const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', first_session: 'cs_paid', second_session: 'cs_second' });
+  const [status, body] = await stop(s);
+  assertEquals([status, body], [200, { state: 'stopped' }]);
+  assertEquals([s.db.path2Jobs[0]!.state, o.stage], ['stopped', 'complete']);
+  assertEquals(s.calls.filter((c) => c.path.endsWith('/expire')).map((c) => c.path), ['/checkout/sessions/cs_second/expire']);
+  assertEquals(s.sessions.length, 0, 'no new page');
+  const alerts = s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped');
+  assertEquals(alerts.map((a) => a.title),
+    [`Client stopped the build: #${o.number} — send them what's built so far (stopped at the halfway check)`]);
+  // a repeat (a double tap from the same page): 200 stopped, nothing more
+  assertEquals(await stop(s, 'stop', 'awaiting_second'), [200, { state: 'stopped' }]);
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'path2_stopped').length, 1);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').length, 1);
+  // and paying after stopping: order-full makes no page any more (the order is complete)
+  assertEquals((await call(s))[0], 409);
+  assertEquals(s.sessions.length, 0);
+});
+
+Deno.test('order-full stop mid-build (in_progress): stopped, stage complete, no page to expire, the owner alerted with the state', async () => {
+  const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'in_progress', first_session: 'cs_paid', first_paid_at: '2026-12-10T10:00:00Z' });
+  assertEquals(await stop(s), [200, { state: 'stopped' }]);
+  assertEquals([s.db.path2Jobs[0]!.state, s.db.path2Jobs[0]!.stopped_from, o.stage], ['stopped', 'in_progress', 'complete']);
+  assertEquals(s.calls.filter((c) => c.path.endsWith('/expire')).length, 0, 'the paid first-half page is not touched');
+  assertEquals(s.calls.filter((c) => c.path.includes('/refunds')).length, 0, 'nothing refunded');
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').map((a) => a.title),
+    [`Client stopped the build: #${o.number} — send them what's built so far (stopped mid-build)`]);
+});
+
+Deno.test('order-full stop while finishing: stopped; the paid second-half page is not expired; nothing refunded', async () => {
+  const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'finishing', first_session: 'cs_paid', second_session: 'cs_second_paid',
+    first_paid_at: '2026-12-10T10:00:00Z', second_paid_at: '2026-12-12T10:00:00Z' });
+  assertEquals(await stop(s), [200, { state: 'stopped' }]);
+  assertEquals([s.db.path2Jobs[0]!.state, s.db.path2Jobs[0]!.stopped_from, o.stage], ['stopped', 'finishing', 'complete']);
+  assertEquals(s.calls.filter((c) => c.path.endsWith('/expire')).length, 0);
+  assertEquals(s.calls.filter((c) => c.path.includes('/refunds')).length, 0);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').map((a) => a.title),
+    [`Client stopped the build: #${o.number} — send them what's built so far (stopped while finishing)`]);
+});
+
+Deno.test('order-full stop before the start or once ended: 409 wrong_state, nothing touched', async () => {
+  for (const state of ['awaiting_first', 'queued', 'complete']) {
+    const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' });
+    s.db.path2Jobs[0]!.state = state;
+    assertEquals(await stop(s), [409, { error: 'wrong_state' }], state);
+    assertEquals(expires(s), [], state);
+    assertEquals([s.db.path2Jobs[0]!.state, o.stage], [state, 'full_build']);
+    assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').length, 0);
+  }
+  const s = setupOrder();
+  await seedOrder(s.db, { plan: 'basic' });
+  assertEquals(await stop(s, 'stop', 'in_progress'), [409, { error: 'no_job' }]);
+});
+
+Deno.test('order-full stop: an unknown action is 400, a bad token 404', async () => {
+  const { s } = await offered({ stage: 'full_build', payment_state: 'released' });
+  s.db.path2Jobs[0]!.state = 'awaiting_second';
+  assertEquals(await stop(s, 'finish'), [400, { error: 'bad_request' }]);
+  assertEquals(s.db.path2Jobs[0]!.state, 'awaiting_second');
+  assertEquals((await full(s.deps)(post({ orderToken: 'nope', action: 'stop', from: 'awaiting_second' }))).status, 404);
+});
+
+Deno.test('order-full stop without the state the page showed: 400 bad_request, nothing touched', async () => {
+  const { s } = await offered({ stage: 'full_build', payment_state: 'released' });
+  s.db.path2Jobs[0]!.state = 'in_progress';
+  for (const from of [undefined, null, 7, '']) {
+    const res = await full(s.deps)(post({ orderToken: TOKEN, action: 'stop', from }));
+    assertEquals([res.status, await res.json()], [400, { error: 'bad_request' }], String(from));
+  }
+  assertEquals(s.db.path2Jobs[0]!.state, 'in_progress');
+});
+
+Deno.test('order-full stop: the pay-vs-stop race; the second half paid just before a stop sent from the halfway check is 409 changed', async () => {
+  const { s, o } = await offered({ stage: 'full_build', payment_state: 'released' });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'finishing', first_session: 'cs_paid', second_session: 'cs_second',
+    second_paid_at: '2026-12-12T10:00:00Z' });
+  assertEquals(await stop(s, 'stop', 'awaiting_second'), [409, { error: 'changed' }]);
+  assertEquals([s.db.path2Jobs[0]!.state, o.stage], ['finishing', 'full_build']);
+  assertEquals(expires(s), []);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').length, 0);
+  // and the other way: the page showed in progress, the halfway check was sent meanwhile
+  s.db.path2Jobs[0]!.state = 'awaiting_second';
+  s.db.path2Jobs[0]!.second_paid_at = null;
+  assertEquals(await stop(s, 'stop', 'in_progress'), [409, { error: 'changed' }]);
+  assertEquals(s.db.path2Jobs[0]!.state, 'awaiting_second');
+});
+
+for (const [label, reply] of [
+  ['complete', { status: 'complete', payment_status: 'paid' }],
+  ['paid (async payment settled, not marked complete yet)', { status: 'open', payment_status: 'paid' }],
+] as const) {
+  Deno.test(`order-full stop at awaiting_second while the second-half page is ${label} (the webhook not in yet): 409 changed`, async () => {
+    const s = setupOrder({ sessionGet: (id) => ({ status: 200, body: { id, url: null, ...reply } }) });
+    const o = await seedOrder(s.db, { plan: 'basic', hold_cents: 2400, stage: 'full_build', payment_state: 'released' });
+    await s.db.offerPath2(o.id, 1, quote(), '2026-12-19');
+    Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', first_session: 'cs_paid', second_session: 'cs_second' });
+    assertEquals(await stop(s, 'stop', 'awaiting_second'), [409, { error: 'changed' }]);
+    assert(s.calls.some((c) => c.method === 'GET' && c.path === '/checkout/sessions/cs_second'));
+    assertEquals([s.db.path2Jobs[0]!.state, o.stage], ['awaiting_second', 'full_build']);
+    assertEquals(expires(s), []);
+    assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').length, 0);
+  });
+}
+
+Deno.test('order-full stop at awaiting_second: the second-half page cannot be read just now: the stop goes ahead (a late payment rings refund_needed)', async () => {
+  const s = setupOrder({ sessionGet: () => ({ status: 500, body: { error: { type: 'api_error' } } }) });
+  const o = await seedOrder(s.db, { plan: 'basic', hold_cents: 2400, stage: 'full_build', payment_state: 'released' });
+  await s.db.offerPath2(o.id, 1, quote(), '2026-12-19');
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', first_session: 'cs_paid', second_session: 'cs_second' });
+  assertEquals(await stop(s, 'stop', 'awaiting_second'), [200, { state: 'stopped' }]);
+  assertEquals(expires(s), ['/checkout/sessions/cs_second/expire']);
+});
+
+Deno.test('order-full stop: a failed expire is tried once more; still failing, the owner alert says the pay link may still be open', async () => {
+  for (const [fails, title] of [
+    [1, "send them what's built so far (stopped at the halfway check)"],
+    [2, "send them what's built so far (stopped at the halfway check) — pay link may still be open"],
+  ] as const) {
+    let n = 0;
+    const s = setupOrder({ expire: (id) => (n++ < fails ? { status: 500, body: { error: { type: 'api_error' } } } : { status: 200, body: { id, status: 'expired' } }) });
+    const o = await seedOrder(s.db, { plan: 'basic', hold_cents: 2400, stage: 'full_build', payment_state: 'released' });
+    await s.db.offerPath2(o.id, 1, quote(), '2026-12-19');
+    Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', first_session: 'cs_paid', second_session: 'cs_second' });
+    assertEquals(await stop(s, 'stop', 'awaiting_second'), [200, { state: 'stopped' }]);
+    assertEquals(expires(s), ['/checkout/sessions/cs_second/expire', '/checkout/sessions/cs_second/expire'], String(fails));
+    assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'path2_stopped').map((a) => a.title), [`Client stopped the build: #${o.number} — ${title}`]);
+  }
+});
+
+Deno.test('order-full stop: a second-half page made while the stop ran is the one expired, and none is saved after it', async () => {
+  const { s } = await offered({ stage: 'full_build', payment_state: 'released' });
+  Object.assign(s.db.path2Jobs[0]!, { state: 'awaiting_second', second_session: 'cs_old' });
+  const racing = Object.create(s.deps.db);
+  racing.path2Stop = (id: string, from: string) => {
+    s.db.path2Jobs[0]!.second_session = 'cs_new';
+    return s.deps.db.path2Stop(id, from);
+  };
+  const res = await full({ ...s.deps, db: racing })(post({ orderToken: TOKEN, action: 'stop', from: 'awaiting_second' }));
+  assertEquals(res.status, 200);
+  assertEquals(s.calls.filter((c) => c.path.endsWith('/expire')).map((c) => c.path), ['/checkout/sessions/cs_new/expire']);
+  assertEquals(await s.db.setPath2Session(s.db.path2Jobs[0]!.order_id, 'second', 'cs_after', 'cs_new'), false);
+});

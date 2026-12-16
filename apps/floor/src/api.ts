@@ -115,11 +115,19 @@ export type BriefDraft = {
   estimateHours?: number | null; suggestions?: string[] | null;
 };
 
-export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'complete' | 'cancelled';
-/** Plan 4a: the order's full (Path 2) build: the quote frozen at Send brief, its queue state and the two half payments. */
+export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'finishing' | 'complete'
+  | 'stopped' | 'cancelled';
+/**
+ * Plan 4a: the order's full (Path 2) build: the quote frozen at Send brief, its queue state and the two half payments.
+ * halfway: the halfway check the owner sent (null before it); appUrl and deliveredAt: the finished app; stoppedAt and
+ * stoppedFrom: when the client stopped the build, and the state they stopped at (in_progress, awaiting_second or finishing).
+ */
 export type OwnerPath2 = {
   state: Path2State; kind: 'full' | 'recommended'; items: string[]; hours: number; claudeCents: number; hostingCents: number;
   totalCents: number; halfCents: number; lines: string[]; eta: string | null; firstPaidAt: string | null; secondPaidAt: string | null;
+  halfway?: { previewUrl: string; done: string[]; left: string[]; at: string | null } | null;
+  appUrl?: string | null; deliveredAt?: string | null; stoppedAt?: string | null;
+  stoppedFrom?: 'in_progress' | 'awaiting_second' | 'finishing' | null;
 };
 /**
  * What a new quote is priced with (owner settings: the rate past the base, the margin, and each version's base price and

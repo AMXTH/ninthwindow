@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { parseMarkdown } from '@ninthwindow/shared';
-import { api, ApiError, type OrderView } from '../api.ts';
+import { api, ApiError, type OrderView, type Path2State } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { AppCards } from './AppCards.tsx';
 import { Belt } from '../ui/Belt.tsx';
@@ -12,7 +12,7 @@ import { Pill } from '../ui/Pill.tsx';
 import { Sheet } from '../ui/Sheet.tsx';
 import { dollars } from './Plan.tsx';
 import { PLAN_LINE, PLAN_NAME } from '../ui/PlanDial.tsx';
-import { BriefPaths, etaDay, FullBuild } from './OrderPaths.tsx';
+import { BriefPaths, etaDay, FullBuild, type StopProblem } from './OrderPaths.tsx';
 
 export { etaDay };
 
@@ -35,7 +35,8 @@ type Load = 'loading' | 'ok' | 'invalid' | 'limited' | 'offline' | 'error';
 
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'network'));
 const isBuilding = (stage: string) => stage === 'approved' || stage === 'building' || stage === 'testing';
-/** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete after the second half. */
+/** A chosen full build (Plan 4a): its quote moved past offered. Its stage is full_build, then complete once the finished
+ * app is delivered, or once the client stops the build at any point after the start (the job's state says which). */
 const isPath2 = (v: OrderView) => !!v.path2 && v.path2.state !== 'offered';
 const inFullBuild = (v: OrderView) => v.stage === 'full_build' || (v.stage === 'complete' && isPath2(v));
 /** Past Approved: the brief is a one-line preview, and the order may have an app. */
@@ -70,7 +71,9 @@ export function headline(v: OrderView): string {
     const st = v.path2?.state;
     if (st === 'queued') return "You're in line";
     if (st === 'awaiting_first') return 'Your build is ready to start';
-    if (st === 'awaiting_second') return 'Your app is ready';
+    if (st === 'awaiting_second') return 'Your halfway check is ready';
+    if (st === 'finishing') return "Paid in full. We're finishing your app.";
+    if (st === 'stopped') return "You stopped the build. We'll send you everything built so far.";
     if (st === 'complete') return 'Your app is finished';
   }
   return 'Your app is in the works';
@@ -356,6 +359,30 @@ export function Order({ token }: { token: string }) {
     }
   };
 
+  /** Stop the build at any point after the start (after FullBuild's sheet), from the state the page shows. Null once
+   * stopped (the fresh view shows it), else the words to show; changed when the order moved on since the page showed it
+   * (409 changed: the second half just paid, say), so the sheet closes and the client looks at the fresh page first. */
+  const stopFull = async (from: Path2State): Promise<StopProblem | null> => {
+    try {
+      await api.stopFull(token, from);
+      await refresh();
+      return null;
+    } catch (e) {
+      const err = asApiError(e);
+      if (err.status === 409 && err.code === 'changed') {
+        await refresh();
+        return { text: 'Your order changed just now. Take a look before stopping.', changed: true };
+      }
+      if (err.status === 409) {
+        void refresh();
+        return { text: "This can't be stopped any more. This page updates by itself.", changed: false };
+      }
+      return { text: err.status === 0 ? "We couldn't reach NinthWindow. Check your connection and try again."
+        : err.status === 429 ? 'Lots of tries just now. Wait a minute, then try again.'
+          : 'Something went wrong on our side. Try again in a minute.', changed: false };
+    }
+  };
+
   const confirmCard = async () => {
     if (confirmBusy.current) return; // a double tap runs it once
     confirmBusy.current = true;
@@ -554,7 +581,7 @@ export function Order({ token }: { token: string }) {
           onDecline={() => { setDeclineError(null); setDeclineOpen(true); }} />
       )}
 
-      {inFullBuild(view) && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} />}
+      {inFullBuild(view) && <FullBuild view={view} onPayFirst={() => void payFirst()} paying={choosing} error={payError} onStop={stopFull} />}
 
       {(view.stage === 'delivered' || view.stage === 'complete') && !inFullBuild(view) && (
         <AppCards view={view} token={token} howOpen={wantsHow()} onChanged={() => { void refresh(); }} />

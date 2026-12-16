@@ -3,7 +3,7 @@ export type EmailTemplate = 'draft_saved' | 'draft_reminder' | 'order_received' 
   // Plan 3a-2: the order path
   | 'app_delivered' | 'round_received' | 'round_delivered' | 'app_handover' | 'hosting_ending' | 'order_refunded'
   // Plan 4a: the full (Path 2) build's two halves
-  | 'path2_started' | 'path2_ready';
+  | 'path2_started' | 'path2_halfway' | 'path2_delivered';
 import type { OfferCard } from './offer.ts';
 
 /** A file sent with the email (Resend takes the content as base64). */
@@ -25,6 +25,12 @@ export const CARDS_MORE = 'See all of it on your order page.';
 interface Copy {
   subject: string;
   lines: string[];
+  /** Plain links right after the lines (a var that is empty leaves its link out). */
+  leadLinks?: { label: string; urlVar: string }[];
+  /** Headed lists after those (the halfway check's "Built so far" and "Still to build"); an empty list is left out. */
+  lists?: { heading: string; items: string[] }[];
+  /** Lines just before the button. */
+  ask?: string[];
   /** Numbered steps under "What happens next". */
   steps?: string[];
   /** Heading over the cards, when the email is given any. */
@@ -167,14 +173,15 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     cta: { label: 'View your order', urlVar: 'link' },
     after: ["We're sorry we couldn't build this one. Questions? Just reply to this email."],
   }),
-  // Plan 4a Path 2 (owner-order path2_start, path2_ready). Vars: link (the order page), pay (the half's Checkout page; ''
-  // when it could not be made just now: the button goes to the order page, whose Pay button makes one), amount (that
-  // half), number.
+  // Plan 4a Path 2 (owner-order path2_start, path2_halfway, path2_deliver). Vars: link (the order page), pay (the half's
+  // Checkout page; '' when it could not be made just now: the button goes to the order page, whose Pay button makes one),
+  // amount (that half), number; path2_halfway: preview (the halfway build), done and left (one item a line);
+  // path2_delivered: app (the finished app).
   path2_started: (v) => ({
     subject: 'Your full build is starting',
     lines: [
       `Good news: your full build for order #${v.number ?? ''} is starting.`,
-      `Pay the first half (${v.amount ?? ''}) and we begin. The second half is due when you're happy with your app.`,
+      `Pay the first half (${v.amount ?? ''}) and we begin. The second half is due at the halfway check, when you can try what's built so far.`,
     ],
     cta: { label: 'Pay the first half', urlVar: v.pay ? 'pay' : 'link' },
     after: [
@@ -183,18 +190,25 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     ],
     links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
   }),
-  path2_ready: (v) => ({
-    subject: "Your app is ready: pay the second half when you're happy",
-    lines: [
-      `Your app for order #${v.number ?? ''} is ready. We'll send you the link to try it.`,
-      `Try it, and pay the second half (${v.amount ?? ''}) when you're happy with it.`,
-    ],
+  path2_halfway: (v) => ({
+    subject: 'Your halfway check is ready',
+    lines: [`Your full build for order #${v.number ?? ''} is halfway. Here is a working preview of what's built so far, and the plan for the rest.`],
+    leadLinks: [{ label: 'Try the halfway build', urlVar: 'preview' }],
+    lists: [{ heading: 'Built so far', items: lines(v.done) }, { heading: 'Still to build', items: lines(v.left) }],
+    ask: [`To finish, pay the second half (${v.amount ?? ''}). Or stop here and keep the halfway build.`],
     cta: { label: 'Pay the second half', urlVar: v.pay ? 'pay' : 'link' },
     after: [
       ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),
-      'Something not right? Just reply to this email.',
+      'To stop here, open your order page and tap "Stop here and keep the halfway build". Questions? Just reply to this email.',
     ],
-    links: v.pay ? [{ label: 'Open your order page', urlVar: 'link' }] : [],
+    links: [{ label: 'Open your order page', urlVar: 'link' }],
+  }),
+  path2_delivered: (v) => ({
+    subject: 'Your app is finished',
+    lines: [`Your app for order #${v.number ?? ''} is finished. Both halves are paid. Thank you!`],
+    cta: { label: 'Open your app', urlVar: 'app' },
+    after: ['Something not right? Just reply to this email.'],
+    links: [{ label: 'Open your order page', urlVar: 'link' }],
   }),
   draft_saved: () => ({
     subject: 'Your NinthWindow answers are saved',
@@ -271,10 +285,18 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
   const shown = filled.slice(0, MAX_CARDS).map((k) => ({ title: k.title, text: cut(k.text) }));
   const more = filled.length > MAX_CARDS || filled.some((k) => k.text.length > MAX_CARD_TEXT);
   const after = c.after ?? [];
-  const links = (c.links ?? []).flatMap((l) => (vars[l.urlVar] ? [{ label: l.label, url: vars[l.urlVar] }] : []));
+  const linksOf = (list: { label: string; urlVar: string }[] | undefined) =>
+    (list ?? []).flatMap((l) => (vars[l.urlVar] ? [{ label: l.label, url: vars[l.urlVar]! }] : []));
+  const links = linksOf(c.links);
+  const leadLinks = linksOf(c.leadLinks);
+  const lists = (c.lists ?? []).filter((l) => l.items.length);
+  const ask = c.ask ?? [];
 
   const text = [
     ...c.lines,
+    ...leadLinks.map((l) => `${l.label}: ${l.url}`),
+    ...lists.map((l) => [l.heading, ...l.items.map((i) => `- ${i}`)].join('\n')),
+    ...ask,
     ...(c.steps ? ['What happens next', ...c.steps.map((s, i) => `${i + 1}. ${s}`)] : []),
     ...(c.cta && url ? [`${c.cta.label}: ${url}`] : []),
     ...(c.box ? [c.box.title, ...(c.box.items.length ? [c.box.items.map((i) => `- ${i}`).join('\n')] : []), c.box.lines.join('\n')] : []),
@@ -289,6 +311,10 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     + (c.internal ? '' : LOGO)
     + `<h1 style="font-family:Urbanist,Arial,sans-serif;font-size:20px;margin:0 0 12px">${esc(c.subject)}</h1>`
     + c.lines.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')
+    + leadLinks.map((l) => `<p style="${P}"><a href="${esc(l.url)}" style="color:#141518;font-weight:600">${esc(l.label)}</a></p>`).join('')
+    + lists.map((l) => `<h2 style="${H2}">${esc(l.heading)}</h2>`
+      + `<ul style="margin:0 0 12px;padding-left:20px;line-height:1.5">${l.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')
+    + ask.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')
     + (c.steps
       ? `<h2 style="${H2}">What happens next</h2><ol style="margin:0 0 12px;padding-left:20px;line-height:1.5">`
         + c.steps.map((s) => `<li style="margin:0 0 6px">${esc(s)}</li>`).join('') + '</ol>'

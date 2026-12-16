@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder, type OwnerPath2 } from '../api.ts';
 import { failWords, shortDate, stamp } from './parts.tsx';
@@ -9,8 +9,10 @@ const STATE_WORDS: Record<OwnerPath2['state'], string> = {
   queued: 'Queued',
   awaiting_first: 'Waiting on the first half',
   in_progress: 'In progress',
-  awaiting_second: 'Waiting on the second half',
-  complete: 'Both halves paid',
+  awaiting_second: 'Halfway check sent: waiting on the second half',
+  finishing: 'Second half paid: finish the build',
+  complete: 'Finished app delivered',
+  stopped: "Client stopped the build — send them what's built so far",
   cancelled: 'Cancelled',
 };
 
@@ -25,18 +27,42 @@ const OFFER_STAGES: readonly OwnerOrder['order']['stage'][] = ['brief', 'full_bu
 export const path2Shown = (o: OwnerOrder) =>
   !!o.path2 && (OFFER_STAGES.includes(o.order.stage) || o.path2.state !== 'offered');
 
-/** The Full build fold's summary: the job's state, or '' when there is none. */
-export const path2Summary = (p: OwnerPath2 | null | undefined) => (p ? STATE_WORDS[p.state] : '');
+/** The fold's summary is one short line (it does not wrap): the longer states in fewer words. */
+const SHORT_WORDS: Partial<Record<OwnerPath2['state'], string>> = {
+  awaiting_second: 'Halfway check sent',
+  finishing: 'Second half paid: finish it',
+  complete: 'Delivered',
+  stopped: 'Client stopped',
+};
 
-type Action = 'path2_start' | 'path2_ready' | 'path2_cancel';
+/** Where the client stopped the build (0038), as the server's timeline says it (_shared/timeline.ts path2StoppedAt). */
+const STOPPED_AT: Record<NonNullable<OwnerPath2['stoppedFrom']>, string> = {
+  in_progress: 'mid-build', awaiting_second: 'at the halfway check', finishing: 'while finishing',
+};
+
+/** The panel's state line: the state's words; a stopped job says where the client stopped. */
+const stateWords = (p: OwnerPath2) => (p.state === 'stopped' && p.stoppedFrom
+  ? `Client stopped the build ${STOPPED_AT[p.stoppedFrom]} — send them what's built so far` : STATE_WORDS[p.state]);
+
+/** The Full build fold's summary: the job's state, or '' when there is none. */
+export const path2Summary = (p: OwnerPath2 | null | undefined) => (p ? SHORT_WORDS[p.state] ?? STATE_WORDS[p.state] : '');
+
+type Action = 'path2_start' | 'path2_halfway' | 'path2_deliver' | 'path2_cancel';
 
 const ACTION_DONE: Record<Action, (emailed: boolean) => string> = {
   path2_start: (e) => (e ? 'Started. The client was emailed the link to pay the first half.'
     : "Started. The email didn't go: tell the client to pay the first half from their order page."),
-  path2_ready: (e) => (e ? 'Asked for the second half. The client was emailed the link.'
-    : "Asked for the second half. The email didn't go: tell the client yourself."),
+  path2_halfway: (e) => (e ? 'Halfway check sent. The client was emailed the preview and the link to pay the second half.'
+    : "Halfway check sent. The email didn't go: tell the client to look at their order page."),
+  path2_deliver: (e) => (e ? 'Delivered. The client was emailed the link to their finished app.'
+    : "Delivered. The email didn't go: send the client the link yourself."),
   path2_cancel: () => 'Cancelled.',
 };
+
+const STOPPED_MEANWHILE = "The client stopped the build before the halfway email went, so it wasn't sent. Send them what's built so far.";
+
+/** The states where the job no longer moves (no slots line, no finish date). */
+const ENDED: readonly OwnerPath2['state'][] = ['complete', 'stopped', 'cancelled'];
 
 /** A dollar amount as the quote shows it ($135.00). */
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -44,8 +70,10 @@ const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 /**
  * The order's full (Path 2) build: what was quoted (title, items, the quote lines), where the job is, the estimated
  * finish (ET) and the halves paid, with the owner's keys as the state allows: Start the build (queued; 409 full when
- * every slot is taken), Ready: ask for the second half (in progress), and Cancel the full build (queued or waiting on the
- * first half; Withdraw the offer while it is only offered), which asks first.
+ * every slot is taken), the halfway check (in progress: a preview link, what is built and what is left, one item a line;
+ * then Send the halfway check), Deliver the finished app (finishing: the app link), and Cancel the full build (queued or
+ * waiting on the first half; Withdraw the offer while it is only offered), which asks first. The halfway check once sent
+ * stays in view; a job the client stopped (at any point after the start) says where, and to send them what's built so far.
  */
 export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const p = order.path2;
@@ -54,6 +82,11 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [preview, setPreview] = useState('');
+  const [built, setBuilt] = useState('');
+  const [left, setLeft] = useState('');
+  const [appUrl, setAppUrl] = useState('');
+  const ids = { preview: useId(), built: useId(), left: useId(), app: useId() };
   if (!p || !path2Shown(order)) return null;
 
   const slotsLine = s ? `${s.busy} of ${s.slots} jobs in progress` : null;
@@ -61,17 +94,22 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     full: `Every slot is taken (${s ? `${s.busy} of ${s.slots}` : 'all'} jobs in progress). Finish or cancel one first, or allow more jobs at once in Settings.`,
     wrong_state: 'This job has moved on. Look again.',
     no_job: 'This order has no full build.',
+    preview_url: 'The preview link must start with https:// (500 characters at most).',
+    done: 'Built so far: 1 to 10 lines, each 160 characters at most.',
+    left: 'Still to build: 1 to 10 lines, each 160 characters at most.',
+    app_url: 'The app link must start with https:// (500 characters at most).',
   };
 
-  const run = async (action: Action) => {
+  const run = async (action: Action, extra: Record<string, string> = {}) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     setDone(null);
     try {
-      const r = await ownerFetch<{ state: string; emailed?: boolean }>('owner-order', { body: JSON.stringify({ orderId: order.order.id, action }) });
+      const r = await ownerFetch<{ state: string; emailed?: boolean }>('owner-order', { body: JSON.stringify({ orderId: order.order.id, action, ...extra }) });
       setAsking(false);
-      setDone(ACTION_DONE[action](r.emailed === true));
+      // the client stopped while the halfway check was being sent: owner-order emails nothing (0038)
+      setDone(action === 'path2_halfway' && r.state === 'stopped' ? STOPPED_MEANWHILE : ACTION_DONE[action](r.emailed === true));
       await onChanged();
     } catch (e) {
       setError(e instanceof OwnerError && errorWords[e.code] ? errorWords[e.code]! : failWords(e));
@@ -90,14 +128,25 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   return (
     <section className="nw-card fl-path2" aria-label="Full build">
       <h2>{p.kind === 'recommended' ? 'The recommended version' : 'The full version'}</h2>
-      <p className="nw-sm"><b>{STATE_WORDS[p.state]}</b>{slotsLine && p.state !== 'complete' && p.state !== 'cancelled' ? ` · ${slotsLine}` : ''}</p>
+      <p className="nw-sm"><b>{stateWords(p)}</b>{slotsLine && !ENDED.includes(p.state) ? ` · ${slotsLine}` : ''}</p>
       {p.items.length > 0 && <ul className="fl-path2__items">{p.items.map((i) => <li key={i}>{i}</li>)}</ul>}
       <ul className="fl-plain fl-quote__lines" aria-label="The quote">
         {p.lines.map((l) => <li key={l} className={l.startsWith('Total:') ? 'fl-quote__total' : undefined}>{l}</li>)}
       </ul>
-      {p.eta && p.state !== 'complete' && p.state !== 'cancelled' && <p className="nw-sm">Estimated finish: {shortDate(`${p.eta}T12:00:00Z`)}</p>}
+      {p.eta && !ENDED.includes(p.state) && <p className="nw-sm">Estimated finish: {shortDate(`${p.eta}T12:00:00Z`)}</p>}
       <p className="nw-sm">First half {usd(p.halfCents)}{p.firstPaidAt ? ` · First half paid ${stamp(p.firstPaidAt)}` : ''}</p>
       <p className="nw-sm">Second half {usd(p.totalCents - p.halfCents)}{p.secondPaidAt ? ` · Second half paid ${stamp(p.secondPaidAt)}` : ''}</p>
+      {p.halfway && (
+        <div className="fl-path2__halfway" aria-label="The halfway check">
+          <p className="nw-sm"><b>Halfway check</b>{p.halfway.at ? ` · sent ${stamp(p.halfway.at)}` : ''} · {' '}
+            <a href={p.halfway.previewUrl} target="_blank" rel="noopener noreferrer">Open the halfway preview</a></p>
+          <p className="nw-sm">Built so far</p>
+          <ul className="fl-path2__items">{p.halfway.done.map((l, i) => <li key={i}>{l}</li>)}</ul>
+          <p className="nw-sm">Still to build</p>
+          <ul className="fl-path2__items">{p.halfway.left.map((l, i) => <li key={i}>{l}</li>)}</ul>
+        </div>
+      )}
+      {p.appUrl && <p className="nw-sm">Finished app: <a href={p.appUrl} target="_blank" rel="noopener noreferrer">{p.appUrl}</a></p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
       {error && <p className="nw-error" role="alert">{error}</p>}
       {asking ? (
@@ -112,7 +161,28 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
         <div className="fl-keys">
           {p.state === 'queued' && <Key act="click" tone="dark" disabled={busy} onPress={() => void run('path2_start')}>Start the build</Key>}
           {p.state === 'in_progress' && (
-            <Key act="click" tone="dark" disabled={busy} onPress={() => void run('path2_ready')}>Ready: ask for the second half</Key>
+            <div className="fl-path2__form" role="group" aria-label="The halfway check">
+              <p className="nw-sm">At the halfway point, send the client a working preview and the plan for the rest. They pay the
+                second half to finish, or stop and keep the halfway build.</p>
+              <label className="nw-label" htmlFor={ids.preview}>Preview link (https)</label>
+              <input id={ids.preview} className="nw-field" type="url" inputMode="url" maxLength={500} value={preview}
+                onChange={(e) => setPreview(e.target.value)} />
+              <label className="nw-label" htmlFor={ids.built}>Built so far (one item a line, up to 10)</label>
+              <textarea id={ids.built} className="nw-field fl-build__note" value={built} onChange={(e) => setBuilt(e.target.value)} />
+              <label className="nw-label" htmlFor={ids.left}>Still to build (one item a line, up to 10)</label>
+              <textarea id={ids.left} className="nw-field fl-build__note" value={left} onChange={(e) => setLeft(e.target.value)} />
+              <Key act="click" tone="dark" disabled={busy}
+                onPress={() => void run('path2_halfway', { previewUrl: preview.trim(), done: built, left })}>Send the halfway check</Key>
+            </div>
+          )}
+          {p.state === 'finishing' && (
+            <div className="fl-path2__form" role="group" aria-label="Deliver the finished app">
+              <label className="nw-label" htmlFor={ids.app}>App link (https)</label>
+              <input id={ids.app} className="nw-field" type="url" inputMode="url" maxLength={500} value={appUrl}
+                onChange={(e) => setAppUrl(e.target.value)} />
+              <Key act="click" tone="dark" disabled={busy}
+                onPress={() => void run('path2_deliver', { appUrl: appUrl.trim() })}>Deliver the finished app</Key>
+            </div>
           )}
           {canCancel && <Key act="click" disabled={busy} onPress={() => { setError(null); setAsking(true); }}>{cancelLabel}</Key>}
         </div>

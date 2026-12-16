@@ -56,7 +56,7 @@ describe('BriefComposer: the full version quote', () => {
     // $150 covers 5 hours, 1 more at $25, $15 AI use: (150 + 25 + 15) x 1.05 - 24 = 175.50 -> $176
     expect(host.textContent).toContain('Build, first 5 hours: $150.00');
     expect(host.textContent).toContain('1 extra hour at $25: $25.00');
-    expect(host.textContent).toContain("Total: $176.00 (half to start, half when you're happy)");
+    expect(host.textContent).toContain("Total: $176.00 (half to start, half at the halfway check)");
     expect(host.textContent).toContain('$150 covers the first 5 hours, then $25 an hour; 5% margin, less the $24 start.');
     act(() => sendKey().click());
     await flush();

@@ -1,3 +1,9 @@
+/** Where the client stopped a full build (path2_jobs.stopped_from, 0038), in a few words; '' when unknown. */
+export function path2StoppedAt(from: unknown): string {
+  return from === 'in_progress' ? 'mid-build' : from === 'awaiting_second' ? 'at the halfway check'
+    : from === 'finishing' ? 'while finishing' : '';
+}
+
 /**
  * The owner's order timeline, in plain words. `detail` is the event's detail; only counts and flags are read from it
  * (never a name, email, phone or answer). Unknown kinds return null: the owner app hides them.
@@ -59,8 +65,14 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'full_chosen': return detail.state === 'queued' ? 'Client chose the full version: queued' : 'Client chose the full version';
     case 'path2_started': return 'Full build started: first half asked for';
     case 'path2_first_paid': return 'First half paid';
-    case 'path2_ready': return 'Full build ready: second half asked for';
-    case 'path2_second_paid': return 'Second half paid';
+    case 'path2_ready': return 'Full build ready: second half asked for'; // before the halfway check (0038)
+    case 'path2_halfway': return 'Halfway check sent: second half asked for';
+    case 'path2_stopped': {
+      const at = path2StoppedAt(detail.from);
+      return `Client stopped the build${at ? ` ${at}` : ''}: send them what's built so far`;
+    }
+    case 'path2_second_paid': return 'Second half paid: finish the build';
+    case 'path2_delivered': return 'Finished app delivered';
     case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
     case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
     default:

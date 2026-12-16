@@ -10,7 +10,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink, readPrices, usd } from '../_shared/orders.ts';
 import { kickInBackground } from '../_shared/briefDraft.ts';
-import { clientLink, halfDue, payUrlOrNull } from '../_shared/path2Pay.ts';
+import { clientLink, halfDue, payUrlOrNull, readLines, readLink } from '../_shared/path2Pay.ts';
 import { quoteLines } from '../_shared/quote.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -255,8 +255,8 @@ async function deleteTest(deps: Deps, o: OrderRow, origin: string | null): Promi
   return json({ deleted: true, cleanup: await cleanUp(deps, slug) }, 200, origin);
 }
 
-/** A Path 2 email to the client (path2_started, path2_ready). Never throws; logs reason codes only. True when sent. */
-async function emailPath2(deps: Deps, o: OrderRow, template: 'path2_started' | 'path2_ready', vars: Record<string, string>): Promise<boolean> {
+/** A Path 2 email to the client (path2_started, path2_halfway, path2_delivered). Never throws; logs reason codes only. True when sent. */
+async function emailPath2(deps: Deps, o: OrderRow, template: 'path2_started' | 'path2_halfway' | 'path2_delivered', vars: Record<string, string>): Promise<boolean> {
   if (!o.client_email) return false;
   try {
     const timed = ((u: string, i: RequestInit = {}) => deps.fetch(u, { ...i, signal: AbortSignal.timeout(10_000) })) as typeof fetch;
@@ -270,13 +270,14 @@ async function emailPath2(deps: Deps, o: OrderRow, template: 'path2_started' | '
 }
 
 /**
- * Plan 4a Path 2, the owner's three actions on the order's job (SQL 0034, row locks):
+ * Plan 4a Path 2, the owner's actions on the order's job (SQL 0034 and 0038, row locks):
  *   path2_start   a queued job -> awaiting_first while a slot is free (409 full when every slot is taken): the first
  *                 half's Checkout page is made and the client gets "Your full build is starting" with it and the half's
  *                 amount (the order page when the page cannot be made just now: its Pay button makes one). A repeat
  *                 (already awaiting_first) answers 200 and emails nothing.
- *   path2_ready   a job in progress -> awaiting_second: the second half's page (total - half) and "Your app is ready: pay
- *                 the second half when you're happy". A repeat answers 200 and emails nothing.
+ *   path2_halfway the halfway check on a job in progress -> awaiting_second (halfway, below): the second half's page
+ *                 (total - half) and "Your halfway check is ready". A repeat answers 200 and emails nothing.
+ *   path2_deliver the finished app on a finishing job -> complete (deliver, below).
  *   path2_cancel  offered, queued or awaiting_first -> cancelled (stage full_build -> declined; an offer not chosen yet
  *                 leaves the stage). An open first-half page is expired so it cannot be paid (a payment that lands
  *                 anyway rings refund_needed in the webhook). The client is not emailed: the owner tells them.
@@ -296,18 +297,65 @@ async function path2Action(deps: Deps, o: OrderRow, action: string, origin: stri
     }
     return json({ state: 'cancelled' }, 200, origin);
   }
-  const start = action === 'path2_start';
-  const out = start ? await deps.db.path2Start(o.id) : await deps.db.path2Ready(o.id);
+  const out = await deps.db.path2Start(o.id);
   if (out === 'full' || out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
-  const state = start ? 'awaiting_first' : 'awaiting_second';
-  if (out === 'already') return json({ state, emailed: false }, 200, origin);
+  if (out === 'already') return json({ state: 'awaiting_first', emailed: false }, 200, origin);
   const job = await deps.db.path2Job(o.id);
   if (!job) throw new Error('no_job');
-  const half = start ? 'first' : 'second';
   const link = await clientLink(deps, o);
-  const pay = await payUrlOrNull(deps, o, job, half, link);
-  const emailed = await emailPath2(deps, o, start ? 'path2_started' : 'path2_ready', { link, pay: pay ?? '', amount: usd(halfDue(job, half)) });
-  return json({ state, emailed }, 200, origin);
+  const pay = await payUrlOrNull(deps, o, job, 'first', link);
+  const emailed = await emailPath2(deps, o, 'path2_started', { link, pay: pay ?? '', amount: usd(halfDue(job, 'first')) });
+  return json({ state: 'awaiting_first', emailed }, 200, origin);
+}
+
+/**
+ * The halfway check (0038): previewUrl (a working preview of the partial build: https, at most 500 characters), done and
+ * left (what is built and what is left: plain text, one item a line, 1 to 10 lines of at most 160 characters; blank
+ * lines are dropped). 400 preview_url, done or left when one is not that. path2_halfway stores it and moves the job to
+ * awaiting_second; the second half's Checkout page is made and the client is emailed "Your halfway check is ready": the
+ * preview, the two lists, "To finish, pay the second half ($X). Or stop here and keep the halfway build.", the pay link
+ * and the order page, but only when the job is still awaiting_second once the page is made (a client who stopped
+ * meanwhile is not asked to pay: 200 { state: 'stopped', emailed: false }). A repeat (already awaiting_second) answers
+ * 200, changes nothing and emails nothing.
+ */
+async function halfway(deps: Deps, o: OrderRow, b: Record<string, unknown>, origin: string | null): Promise<Response> {
+  const previewUrl = readLink(b.previewUrl);
+  if (!previewUrl) return json({ error: 'preview_url' }, 400, origin);
+  const done = readLines(b.done);
+  if (!done) return json({ error: 'done' }, 400, origin);
+  const left = readLines(b.left);
+  if (!left) return json({ error: 'left' }, 400, origin);
+  const out = await deps.db.path2Halfway(o.id, { previewUrl, done, left });
+  if (out === 'bad_input') return json({ error: 'bad_request' }, 400, origin);
+  if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
+  if (out === 'already') return json({ state: 'awaiting_second', emailed: false }, 200, origin);
+  const job = await deps.db.path2Job(o.id);
+  if (!job) throw new Error('no_job');
+  const link = await clientLink(deps, o);
+  const pay = await payUrlOrNull(deps, o, job, 'second', link);
+  // the client may have stopped while the page was made: then no "halfway check is ready" email (it would ask them to pay)
+  const now = await deps.db.path2Job(o.id);
+  if (now?.state !== 'awaiting_second') return json({ state: now?.state ?? 'no_job', emailed: false }, 200, origin);
+  const emailed = await emailPath2(deps, o, 'path2_halfway', {
+    link, pay: pay ?? '', amount: usd(halfDue(job, 'second')), preview: previewUrl, done: done.join('\n'), left: left.join('\n'),
+  });
+  return json({ state: 'awaiting_second', emailed }, 200, origin);
+}
+
+/**
+ * Deliver the finished app (0038): appUrl (https, at most 500 characters; else 400 app_url). path2_deliver moves a
+ * finishing job (the second half paid) to complete and the order to stage complete, and the client is emailed "Your app
+ * is finished" with the link. A repeat (already complete) answers 200 and emails nothing.
+ */
+async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, origin: string | null): Promise<Response> {
+  const appUrl = readLink(b.appUrl);
+  if (!appUrl) return json({ error: 'app_url' }, 400, origin);
+  const out = await deps.db.path2Deliver(o.id, appUrl);
+  if (out === 'bad_input') return json({ error: 'app_url' }, 400, origin);
+  if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
+  if (out === 'already') return json({ state: 'complete', emailed: false }, 200, origin);
+  const emailed = await emailPath2(deps, o, 'path2_delivered', { link: await clientLink(deps, o), app: appUrl });
+  return json({ state: 'complete', emailed }, 200, origin);
 }
 
 /**
@@ -346,9 +394,13 @@ async function path2Action(deps: Deps, o: OrderRow, action: string, origin: stri
  *                              404 not_found; 409 pdf_only.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
  *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
- *   { orderId, action: 'path2_start' | 'path2_ready' | 'path2_cancel' }   Plan 4a: the full build's job (path2Action).
+ *   { orderId, action: 'path2_start' | 'path2_cancel' }   Plan 4a: the full build's job (path2Action).
+ *   { orderId, action: 'path2_halfway', previewUrl, done, left }   The halfway check (0038; see halfway): 400 preview_url,
+ *                              done, left.
+ *   { orderId, action: 'path2_deliver', appUrl }   The finished app (0038; see deliver): 400 app_url.
  * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
- * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt; null when none) and path2Settings (rateCents, marginPct,
+ * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt, halfway { previewUrl, done, left, at } or null, appUrl,
+ * deliveredAt, stoppedAt, stoppedFrom (where the client stopped: in_progress, awaiting_second or finishing); null when none) and path2Settings (rateCents, marginPct,
  * baseCents, baseHours, recBaseCents, recBaseHours, paused, slots, busy: what the brief's quote is priced with, and the
  * slots in use).
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
@@ -395,10 +447,12 @@ export function makeHandler(deps: Deps) {
       if (b.reveal !== undefined || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || typeof b.on !== 'boolean') return bad();
       return example(deps, b.orderId, v, b.on, origin);
     }
-    if (b.action === 'path2_start' || b.action === 'path2_ready' || b.action === 'path2_cancel') {
+    if (b.action === 'path2_start' || b.action === 'path2_cancel' || b.action === 'path2_halfway' || b.action === 'path2_deliver') {
       if (b.reveal !== undefined) return bad();
       const o = await deps.db.getOrder(b.orderId);
       if (!o) return json({ error: 'not_found' }, 404, origin);
+      if (b.action === 'path2_halfway') return halfway(deps, o, b, origin);
+      if (b.action === 'path2_deliver') return deliver(deps, o, b, origin);
       return path2Action(deps, o, b.action, origin);
     }
     if (b.action !== undefined) {
@@ -523,6 +577,8 @@ export function makeHandler(deps: Deps) {
         hours: job.quote.hours, claudeCents: job.quote.claudeCents, hostingCents: job.quote.hostingCents,
         totalCents: job.quote.totalCents, halfCents: job.quote.halfCents, lines: quoteLines(job.quote), eta: job.eta,
         firstPaidAt: job.firstPaidAt, secondPaidAt: job.secondPaidAt,
+        halfway: job.halfway, appUrl: job.appUrl, deliveredAt: job.deliveredAt, stoppedAt: job.stoppedAt,
+        stoppedFrom: job.stoppedFrom,
       },
       path2Settings: {
         rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct,

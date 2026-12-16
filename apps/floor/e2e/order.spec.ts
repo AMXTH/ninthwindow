@@ -601,3 +601,76 @@ test('Clickable preview: nothing scrolls sideways at 640×360', async ({ page })
   await expect(page.locator('.fl-sketch').getByText('Making sketch 1…')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
+
+// The halfway check (0038): the owner sends a preview and the plan for the rest, then delivers the finished app.
+const P2_JOB = {
+  kind: 'full', items: ['Sign-in, synced across devices'], hours: 12, claudeCents: 3000, hostingCents: 0, totalCents: 34900, halfCents: 17500,
+  lines: ['Build, first 5 hours: $150.00', 'Total: $349.00 (half to start, half at the halfway check)'], eta: '2026-12-19',
+  firstPaidAt: '2026-12-10T15:00:00Z', secondPaidAt: null, halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null,
+  stoppedFrom: null,
+};
+const P2_SETTINGS = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, paused: false, slots: 2, busy: 1 };
+/**
+ * The fingerprint key acts on pointerdown and guards against its ghost click for 600 ms of page time. In this headless
+ * run page time barely moves (performance.now advanced ~160 ms over seconds), so a later tap landing where the sign-in
+ * key was can be eaten as that ghost. A click elsewhere first stands the guard down, as a real tap elsewhere would.
+ */
+const standDownGhostGuard = (page: Page) =>
+  page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 0, clientY: 0 })));
+
+test('Full build: in progress, Send the halfway check posts the preview and both lists; no sideways scroll at 360×640', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  let state = 'in_progress';
+  const fns = await mockFunctions(page, {
+    'owner-order': (b) => {
+      if ((b as { action?: string }).action === 'path2_halfway') {
+        state = 'awaiting_second';
+        return { json: { state, emailed: true } };
+      }
+      return { json: orderView({ plan: 'basic', stage: 'full_build', paymentState: 'released', briefVersion: 1 }, {
+        path2: { ...P2_JOB, state, ...(state === 'awaiting_second'
+          ? { halfway: { previewUrl: 'https://preview.example.com/b1', done: ['Home screen', 'Log a plant'], left: ['Reminders'], at: '2026-12-12T15:00:00Z' } }
+          : {}) },
+        path2Settings: P2_SETTINGS,
+      }) };
+    },
+  });
+  await open(page);
+  await standDownGhostGuard(page);
+  await unfold(page, 'Full build');
+  await expect(page.getByRole('button', { name: 'Ready: ask for the second half' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Preview link (https)' }).fill('https://preview.example.com/b1');
+  await page.getByRole('textbox', { name: /^Built so far/ }).fill('Home screen\nLog a plant');
+  await page.getByRole('textbox', { name: /^Still to build/ }).fill('Reminders');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole('button', { name: 'Send the halfway check' }).click();
+  await expect(page.getByText('Halfway check sent. The client was emailed the preview and the link to pay the second half.')).toBeVisible();
+  expect(fns.find((c) => (c.body as { action?: string } | null)?.action === 'path2_halfway')?.body).toEqual({
+    orderId: ID, action: 'path2_halfway', previewUrl: 'https://preview.example.com/b1', done: 'Home screen\nLog a plant', left: 'Reminders',
+  });
+  await expect(page.getByText('Halfway check sent: waiting on the second half').first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open the halfway preview' })).toHaveAttribute('href', 'https://preview.example.com/b1');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});
+
+test('Full build: finishing shows Deliver the finished app; stopped says to send the client what is built so far', async ({ page }) => {
+  await mockAuth(page);
+  let state = 'finishing';
+  await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView({ plan: 'basic', stage: state === 'stopped' ? 'complete' : 'full_build', paymentState: 'released', briefVersion: 1 }, {
+      path2: { ...P2_JOB, state, secondPaidAt: '2026-12-12T15:00:00Z', stoppedFrom: state === 'stopped' ? 'finishing' : null },
+      path2Settings: P2_SETTINGS,
+    }) }),
+  });
+  await open(page);
+  await unfold(page, 'Full build');
+  await expect(page.getByRole('textbox', { name: 'App link (https)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Deliver the finished app' })).toBeVisible();
+  state = 'stopped';
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '#12 · Maria' })).toBeVisible();
+  await unfold(page, 'Full build');
+  await expect(page.getByText("Client stopped the build while finishing — send them what's built so far").first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Deliver the finished app' })).toHaveCount(0);
+});

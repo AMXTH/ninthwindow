@@ -571,7 +571,7 @@ export interface Db {
   cancelPath2Offer(orderId: string): Promise<boolean>;
   /** The order's Path 2 job, or null. */
   path2Job(orderId: string): Promise<Path2Job | null>;
-  /** The estimated hours of the jobs ahead in the queue (queued, awaiting_first, in_progress), for a new quote's finish date. */
+  /** The estimated hours of the jobs ahead in the queue (PATH2_AHEAD: every job with work left), for a new quote's finish date. */
   path2HoursAhead(): Promise<number>;
   /** SQL choose_full (0030, 0033, 0036; row locks): the client picks the full version. Answers the job's new state
    * ('awaiting_first' or 'queued'), the current state on a repeat, or 'wrong_stage' / 'no_offer' ('no_offer' too for an
@@ -579,19 +579,30 @@ export interface Db {
    * brief. Leaves payment_state alone. */
   chooseFull(orderId: string): Promise<string>;
   /** Saves a half's Checkout session on the order's job, only while the column still holds `prev` (null: none yet), so
-   * two calls never save two sessions. True when saved. */
+   * two calls never save two sessions, and only while the job waits on that half (awaiting_first, awaiting_second), so a
+   * job cancelled or stopped meanwhile takes no new session. True when saved. */
   setPath2Session(orderId: string, half: 'first' | 'second', sessionId: string, prev: string | null): Promise<boolean>;
   /** SQL path2_start (0034; row locks): the owner's Start on a queued job -> 'started' (awaiting_first), 'full' when every
    * slot is taken, 'already' (awaiting_first), 'wrong_state' or 'no_job'. */
   path2Start(orderId: string): Promise<Path2StartOutcome>;
-  /** SQL path2_ready (0034): in_progress -> awaiting_second: 'ready', 'already', 'wrong_state' or 'no_job'. */
-  path2Ready(orderId: string): Promise<'ready' | 'already' | 'wrong_state' | 'no_job'>;
+  /** SQL path2_halfway (0038; row locks): the owner's halfway check on a job in progress -> awaiting_second, the check
+   * stored: 'sent', 'already' (awaiting_second), 'wrong_state', 'no_job', or 'bad_input' (see the migration). */
+  path2Halfway(orderId: string, check: Path2Halfway): Promise<'sent' | 'already' | 'wrong_state' | 'no_job' | 'bad_input'>;
+  /** SQL path2_stop (0038): the client stops the build at any point after the start: in_progress, awaiting_second or
+   * finishing -> stopped (stopped_from: that state), stage complete: 'stopped'. `from` is the state the client's page
+   * showed: 'changed' (nothing written) when the job is in another state, so a stop sent from the halfway check never
+   * lands on a job whose second half was just paid. 'already', 'wrong_state' (before the start, or ended) or 'no_job'.
+   * Nothing is refunded. */
+  path2Stop(orderId: string, from: string): Promise<Path2StopOutcome>;
+  /** SQL path2_deliver (0038): the owner delivers the finished app: finishing -> complete (app_url), stage complete:
+   * 'delivered', 'already', 'wrong_state', 'no_job' or 'bad_input'. */
+  path2Deliver(orderId: string, appUrl: string): Promise<'delivered' | 'already' | 'wrong_state' | 'no_job' | 'bad_input'>;
   /** SQL path2_cancel (0034): offered, queued or awaiting_first -> cancelled (stage full_build -> declined): 'cancelled',
    * 'already', 'wrong_state' or 'no_job'. */
   path2Cancel(orderId: string): Promise<'cancelled' | 'already' | 'wrong_state' | 'no_job'>;
-  /** SQL path2_paid (0034): a half's Checkout session was paid. See the migration for each outcome. */
+  /** SQL path2_paid (0034, 0038: the second half -> finishing): a half's Checkout session was paid. See the migrations. */
   path2Paid(orderId: string, half: 'first' | 'second', amountCents: number, sessionId: string): Promise<Path2PaidOutcome>;
-  /** How many Path 2 jobs are in progress (awaiting_first, in_progress, awaiting_second): the slots in use. */
+  /** How many Path 2 jobs are in progress (awaiting_first, in_progress, awaiting_second, finishing): the slots in use. */
   path2Busy(): Promise<number>;
   /** SQL brief_auto_due (0031, 0035: only drafts finished since settings.brief_auto_since), soonest first. */
   briefAutoDue(): Promise<BriefAutoDue[]>;
@@ -603,21 +614,47 @@ export interface Db {
 export type Path2Job = {
   id: number; orderId: string; state: string; quote: Path2Quote; eta: string | null; firstSession: string | null; secondSession: string | null;
   firstPaidAt: string | null; secondPaidAt: string | null;
+  /** The halfway check (0038): null until the owner sends it. */
+  halfway: (Path2Halfway & { at: string | null }) | null;
+  /** The finished app's link and when it was delivered; when the client stopped the build, and the state they stopped
+   * at (in_progress, awaiting_second or finishing) (0038). */
+  appUrl: string | null; deliveredAt: string | null; stoppedAt: string | null; stoppedFrom: string | null;
 };
+/** The owner's halfway check: a working preview of the partial build, what is built and what is left (one item a line). */
+export type Path2Halfway = { previewUrl: string; done: string[]; left: string[] };
 export type Path2StartOutcome = 'started' | 'full' | 'already' | 'wrong_state' | 'no_job';
+export type Path2StopOutcome = 'stopped' | 'already' | 'changed' | 'wrong_state' | 'no_job';
 export type Path2PaidOutcome = 'paid' | 'already' | 'wrong_state' | 'mismatch' | 'no_job' | 'bad_half';
-/** The job states that take one of the owner's Path 2 slots. */
-export const PATH2_BUSY = ['awaiting_first', 'in_progress', 'awaiting_second'] as const;
-/** The job states that count as ahead of a new quote in the queue. */
-export const PATH2_AHEAD = ['queued', 'awaiting_first', 'in_progress'] as const;
+/** The job states that take one of the owner's Path 2 slots (0038: finishing too; stopped frees it). */
+export const PATH2_BUSY = ['awaiting_first', 'in_progress', 'awaiting_second', 'finishing'] as const;
+/** The job states the client can stop the build from (0038): any point after the start. */
+export const PATH2_STOPPABLE: readonly string[] = ['in_progress', 'awaiting_second', 'finishing'];
+/** The job states that count as ahead of a new quote in the queue: every job with work left (the halfway check and
+ * finishing still have half the build to do), so a new quote's finish date is not too early. */
+export const PATH2_AHEAD = ['queued', 'awaiting_first', 'in_progress', 'awaiting_second', 'finishing'] as const;
+/** SQL path2_link_ok (0038): an https link of at most 500 characters, with no spaces. */
+export const path2LinkOk = (u: unknown): u is string =>
+  typeof u === 'string' && u.startsWith('https://') && [...u].length > 8 && [...u].length <= 500 && !/\s/.test(u);
+/** SQL path2_lines_ok (0038): 1 to 10 lines, each non-blank and at most 160 characters. */
+export const path2LinesOk = (l: unknown): l is string[] =>
+  Array.isArray(l) && l.length >= 1 && l.length <= 10 && l.every((x) => typeof x === 'string' && x.trim() !== '' && [...x].length <= 160);
 type Path2JobRow = {
   id: number; order_id: string; brief_id: number | null; state: string; quote: Path2Quote; eta: string | null;
   first_session: string | null; second_session: string | null; first_paid_at?: string | null; second_paid_at?: string | null;
+  halfway_preview?: string | null; halfway_done?: string[] | null; halfway_left?: string[] | null; halfway_at?: string | null;
+  app_url?: string | null; delivered_at?: string | null; stopped_at?: string | null; stopped_from?: string | null;
 };
 const toPath2Job = (r: Path2JobRow): Path2Job => ({
   id: r.id, orderId: r.order_id, state: r.state, quote: r.quote, eta: r.eta, firstSession: r.first_session, secondSession: r.second_session,
   firstPaidAt: r.first_paid_at ?? null, secondPaidAt: r.second_paid_at ?? null,
+  halfway: r.halfway_preview
+    ? { previewUrl: r.halfway_preview, done: r.halfway_done ?? [], left: r.halfway_left ?? [], at: r.halfway_at ?? null }
+    : null,
+  appUrl: r.app_url ?? null, deliveredAt: r.delivered_at ?? null, stoppedAt: r.stopped_at ?? null,
+  stoppedFrom: r.stopped_from ?? null,
 });
+/** The half each waiting state waits on (setPath2Session saves a session only then). */
+const WAITS_ON = { first: 'awaiting_first', second: 'awaiting_second' } as const;
 const hoursOf = (q: unknown) => {
   const h = (q as { hours?: unknown } | null)?.hours;
   return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : 0;
@@ -639,7 +676,7 @@ export interface AlertableEvent {
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
   | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
-  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'path2_paid' | 'test';
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'path2_paid' | 'path2_stopped' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -1354,7 +1391,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('cancel_path2_offer', { p_order: orderId })) === true;
     },
     async path2Job(orderId) {
-      const r = must(await sb.from('path2_jobs').select('id,order_id,brief_id,state,quote,eta,first_session,second_session,first_paid_at,second_paid_at')
+      const r = must(await sb.from('path2_jobs').select('id,order_id,brief_id,state,quote,eta,first_session,second_session,first_paid_at,second_paid_at,'
+        + 'halfway_preview,halfway_done,halfway_left,halfway_at,app_url,delivered_at,stopped_at,stopped_from')
         .eq('order_id', orderId).maybeSingle()) as Path2JobRow | null;
       return r ? toPath2Job(r) : null;
     },
@@ -1369,15 +1407,23 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async setPath2Session(orderId, half, sessionId, prev) {
       const col = half === 'first' ? 'first_session' : 'second_session';
-      const q = sb.from('path2_jobs').update({ [col]: sessionId, updated_at: new Date().toISOString() }).eq('order_id', orderId);
+      const q = sb.from('path2_jobs').update({ [col]: sessionId, updated_at: new Date().toISOString() }).eq('order_id', orderId)
+        .eq('state', WAITS_ON[half]);
       const rows = must(await (prev === null ? q.is(col, null) : q.eq(col, prev)).select('id')) as unknown[] | null;
       return (rows?.length ?? 0) > 0;
     },
     async path2Start(orderId) {
       return must(await sb.rpc('path2_start', { p_order: orderId })) as Path2StartOutcome;
     },
-    async path2Ready(orderId) {
-      return must(await sb.rpc('path2_ready', { p_order: orderId })) as 'ready' | 'already' | 'wrong_state' | 'no_job';
+    async path2Halfway(orderId, check) {
+      return must(await sb.rpc('path2_halfway', { p_order: orderId, p_preview: check.previewUrl, p_done: check.done, p_left: check.left })) as
+        'sent' | 'already' | 'wrong_state' | 'no_job' | 'bad_input';
+    },
+    async path2Stop(orderId, from) {
+      return must(await sb.rpc('path2_stop', { p_order: orderId, p_from: from })) as Path2StopOutcome;
+    },
+    async path2Deliver(orderId, appUrl) {
+      return must(await sb.rpc('path2_deliver', { p_order: orderId, p_url: appUrl })) as 'delivered' | 'already' | 'wrong_state' | 'no_job' | 'bad_input';
     },
     async path2Cancel(orderId) {
       return must(await sb.rpc('path2_cancel', { p_order: orderId })) as 'cancelled' | 'already' | 'wrong_state' | 'no_job';
@@ -2720,7 +2766,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(path2Jobs.filter((j) => (PATH2_AHEAD as readonly string[]).includes(j.state))
         .reduce((n, j) => n + hoursOf(j.quote), 0));
     },
-    // Mirrors SQL choose_full (0030, 'busy' from 0033, plan 'basic' only from 0036; pgTAP tests the real one).
+    // Mirrors SQL choose_full (0030, 'busy' from 0033, plan 'basic' only from 0036, finishing busy from 0038; pgTAP tests the real one).
     chooseFull(orderId) {
       const o = orders.find((x) => x.id === orderId);
       const j = path2Jobs.find((x) => x.order_id === orderId);
@@ -2730,7 +2776,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (o.plan !== 'basic') return Promise.resolve('no_offer');
       if (['capturing', 'captured', 'releasing'].includes(o.payment_state ?? '')) return Promise.resolve('busy');
       if (!j || j.state !== 'offered') return Promise.resolve('no_offer');
-      const busy = path2Jobs.filter((x) => ['awaiting_first', 'in_progress', 'awaiting_second'].includes(x.state)).length;
+      const busy = path2Jobs.filter((x) => (PATH2_BUSY as readonly string[]).includes(x.state)).length;
       j.state = busy >= ownerSettings.path2.slots ? 'queued' : 'awaiting_first';
       o.stage = 'full_build';
       ev(orderId, 'full_chosen', { job: j.id, state: j.state });
@@ -2739,11 +2785,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     setPath2Session(orderId, half, sessionId, prev) {
       const j = path2Jobs.find((x) => x.order_id === orderId);
       const col = half === 'first' ? 'first_session' : 'second_session';
-      if (!j || j[col] !== prev) return Promise.resolve(false);
+      if (!j || j[col] !== prev || j.state !== WAITS_ON[half]) return Promise.resolve(false);
       j[col] = sessionId;
       return Promise.resolve(true);
     },
-    // Mirrors SQL path2_start (0034; pgTAP tests the real one).
+    // Mirrors SQL path2_start (0034, finishing busy from 0038; pgTAP tests the real one).
     path2Start(orderId) {
       const j = path2Jobs.find((x) => x.order_id === orderId);
       if (!j) return Promise.resolve('no_job' as const);
@@ -2755,15 +2801,46 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'path2_started', { job: j.id });
       return Promise.resolve('started' as const);
     },
-    // Mirrors SQL path2_ready (0034).
-    path2Ready(orderId) {
+    // Mirrors SQL path2_halfway (0038).
+    path2Halfway(orderId, check) {
+      if (!path2LinkOk(check.previewUrl) || !path2LinesOk(check.done) || !path2LinesOk(check.left)) return Promise.resolve('bad_input' as const);
       const j = path2Jobs.find((x) => x.order_id === orderId);
       if (!j) return Promise.resolve('no_job' as const);
       if (j.state === 'awaiting_second') return Promise.resolve('already' as const);
       if (j.state !== 'in_progress') return Promise.resolve('wrong_state' as const);
-      j.state = 'awaiting_second';
-      ev(orderId, 'path2_ready', { job: j.id });
-      return Promise.resolve('ready' as const);
+      Object.assign(j, {
+        state: 'awaiting_second', halfway_preview: check.previewUrl, halfway_done: [...check.done], halfway_left: [...check.left],
+        halfway_at: now().toISOString(),
+      });
+      ev(orderId, 'path2_halfway', { job: j.id });
+      return Promise.resolve('sent' as const);
+    },
+    // Mirrors SQL path2_stop (0038).
+    path2Stop(orderId, shown) {
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      if (j.state === 'stopped') return Promise.resolve('already' as const);
+      if (j.state !== shown) return Promise.resolve('changed' as const);
+      if (!PATH2_STOPPABLE.includes(j.state)) return Promise.resolve('wrong_state' as const);
+      const from = j.state;
+      Object.assign(j, { state: 'stopped', stopped_at: now().toISOString(), stopped_from: from });
+      const o = orders.find((x) => x.id === orderId);
+      if (o) o.stage = 'complete';
+      ev(orderId, 'path2_stopped', { job: j.id, by: 'client', from });
+      return Promise.resolve('stopped' as const);
+    },
+    // Mirrors SQL path2_deliver (0038).
+    path2Deliver(orderId, appUrl) {
+      if (!path2LinkOk(appUrl)) return Promise.resolve('bad_input' as const);
+      const j = path2Jobs.find((x) => x.order_id === orderId);
+      if (!j) return Promise.resolve('no_job' as const);
+      if (j.state === 'complete') return Promise.resolve('already' as const);
+      if (j.state !== 'finishing') return Promise.resolve('wrong_state' as const);
+      Object.assign(j, { state: 'complete', app_url: appUrl, delivered_at: now().toISOString() });
+      const o = orders.find((x) => x.id === orderId);
+      if (o) o.stage = 'complete';
+      ev(orderId, 'path2_delivered', { job: j.id });
+      return Promise.resolve('delivered' as const);
     },
     // Mirrors SQL path2_cancel (0034).
     path2Cancel(orderId) {
@@ -2778,7 +2855,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'path2_cancelled', { job: j.id, by: 'owner', from });
       return Promise.resolve('cancelled' as const);
     },
-    // Mirrors SQL path2_paid (0034).
+    // Mirrors SQL path2_paid (0034; the second half -> finishing, the stage left at full_build, from 0038).
     path2Paid(orderId, half, amountCents, sessionId) {
       if (half !== 'first' && half !== 'second') return Promise.resolve('bad_half' as const);
       const j = path2Jobs.find((x) => x.order_id === orderId);
@@ -2800,9 +2877,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         Object.assign(j, { first_paid_at: at, first_session: sessionId, state: 'in_progress' });
         ev(orderId, 'path2_first_paid', { job: j.id, amount: amountCents });
       } else {
-        Object.assign(j, { second_paid_at: at, second_session: sessionId, state: 'complete' });
-        const o = orders.find((x) => x.id === orderId);
-        if (o) o.stage = 'complete';
+        Object.assign(j, { second_paid_at: at, second_session: sessionId, state: 'finishing' });
         ev(orderId, 'path2_second_paid', { job: j.id, amount: amountCents });
       }
       return Promise.resolve('paid' as const);
