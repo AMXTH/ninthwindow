@@ -1,4 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { PDFDocument } from 'npm:pdf-lib@1.17.1';
 import { type CleanupRow, createFakeDb, type NoteRow, type RoundRow } from '../_shared/db.ts';
 import { captureLogs, seedOrder } from '../_shared/orderTestKit.ts';
 import { makeHandler as hourly } from './index.ts';
@@ -1231,4 +1232,24 @@ Deno.test('reminder says no mockup yet', async () => {
   s.setClock(new Date(T0.getTime() + 120 * M));
   await runBriefAuto(s);
   assertEquals(autoAlerts(s).map((a) => a[2]), [`Brief goes out in 1 hour: #${o.number} · no mockup yet`]);
+});
+
+Deno.test('the auto-send uses the designed PDF', async () => {
+  const s = setup();
+  const theme = { bg: '#f3efe6', surface: '#ffffff', text: '#1f2a22', muted: '#6b756d', accent: '#2f8f5b', font: 'system-sans' as const };
+  const o = await autoOrder(s, T0, {
+    deck: DECK_STUB, mockup_status: 'ready', mockup_build_id: 9, mockup_pdf_path: `ord/d1-b9/brief.pdf`,
+    mockup_shots: [`ord/d1-b9/shot-1.png`, `ord/d1-b9/shot-2.png`], mockup_theme: theme,
+  });
+  const robot = await PDFDocument.create();
+  for (let i = 0; i < 5; i++) robot.addPage([612, 792]);
+  s.db.mockupObjects.set(`ord/d1-b9/brief.pdf`, await robot.save());
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  await runBriefAuto(s);
+  assertEquals(s.db.briefs.map((b) => [b.version, b.markdown, b.draft_id, b.designed, b.mockup_shots]),
+    [[1, TRIMMED_MD, 1, true, [`ord/d1-b9/shot-1.png`, `ord/d1-b9/shot-2.png`]]]);
+  const pdf = await PDFDocument.load(s.db.briefObjects.get(s.db.briefs[0].pdf_path)!);
+  assertEquals(pdf.getPageCount(), 6, "the robot's pages 1-5 and the options page");
+  assertEquals(o.stage, 'brief');
+  assert(autoAlerts(s).some((a) => a[2] === `Brief sent by itself: #${o.number}`));
 });

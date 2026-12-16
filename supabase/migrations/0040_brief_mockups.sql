@@ -353,3 +353,87 @@ revoke all on function public.start_build(uuid, text, text, text, bigint),
 grant execute on function public.start_build(uuid, text, text, text, bigint),
   public.finish_build(bigint, boolean, text, text, text, text, text[], jsonb), public.mockup_due()
   to service_role;
+
+-- Task M5: send the designed PDF.
+-- briefs.designed: the version went out as the designed PDF (the robot's pages 1-5 for its draft, with page 6, Your
+--   options, joined on at send time); false for a plain or uploaded PDF and for every brief sent before.
+-- briefs.mockup_shots: the draft's shots shown with a designed brief (paths in the private `brief-mockups` bucket, at
+--   most 3); null otherwise.
+-- send_brief(..., p_designed, p_mockup_shots): as 0031, and records both on the new version's row (the shots only when
+--   designed; defaults false and
+--   null, so a call with the 0031 arguments still works). Outcomes, the row lock, the events and the grants unchanged.
+
+alter table public.briefs
+  add column designed boolean not null default false,
+  add column mockup_shots text[] check (mockup_shots is null or cardinality(mockup_shots) <= 3);
+
+drop function public.send_brief(uuid, int, text, text, boolean, bigint, boolean);
+create function public.send_brief(p_order uuid, p_expected_version int, p_markdown text, p_pdf_path text, p_force boolean,
+  p_draft bigint default null, p_auto boolean default false, p_designed boolean default false, p_mockup_shots text[] default null)
+returns table(outcome text, version int, changes int)
+language plpgsql security invoker set search_path = public, pg_temp as $$
+#variable_conflict use_column
+declare
+  o orders%rowtype;
+  v_version int;
+  v_changes int;
+  v_counted boolean := false;
+  v_extra boolean := false;
+  v_draft bigint;
+begin
+  select * into o from orders where id = p_order for update;
+  if not found then
+    return query select 'not_found'::text, null::int, null::int;
+    return;
+  end if;
+  if o.brief_version <> p_expected_version then
+    return query select 'stale'::text, o.brief_version, o.brief_changes;
+    return;
+  end if;
+  if o.stage not in ('submitted', 'brief') then
+    return query select 'wrong_stage'::text, o.brief_version, o.brief_changes;
+    return;
+  end if;
+  if o.payment_state is null or o.payment_state not in ('held', 'hold_failed', 'hold_expired') then
+    return query select 'not_paid'::text, o.brief_version, o.brief_changes;
+    return;
+  end if;
+
+  v_version := o.brief_version + 1;
+  v_changes := o.brief_changes;
+  if o.brief_version > 0 then
+    if o.brief_changes < 3 then
+      v_changes := o.brief_changes + 1;
+      v_counted := true;
+    elsif p_force then
+      v_extra := true;
+    else
+      return query select 'limit'::text, o.brief_version, o.brief_changes;
+      return;
+    end if;
+  end if;
+
+  select d.id into v_draft from brief_drafts d where d.id = p_draft and d.order_id = p_order;
+  insert into briefs(order_id, version, markdown, pdf_path, counted, draft_id, designed, mockup_shots)
+  values (p_order, v_version, p_markdown, p_pdf_path, v_counted, v_draft, coalesce(p_designed, false),
+    case when p_designed then p_mockup_shots end);
+  update orders set stage = 'brief', brief_path = p_pdf_path, brief_version = v_version, brief_changes = v_changes
+  where id = p_order;
+
+  if o.brief_version = 0 then
+    insert into order_events(order_id, kind, detail) values (p_order, 'brief_sent', jsonb_build_object(
+      'version', v_version, 'from_stage', o.stage, 'pdf_only', p_markdown is null, 'draft', v_draft,
+      'auto', coalesce(p_auto, false)));
+    return query select 'sent'::text, v_version, v_changes;
+  else
+    insert into order_events(order_id, kind, detail) values (p_order, 'brief_updated', jsonb_build_object(
+      'version', v_version, 'changes', v_changes, 'counted', v_counted, 'extra', v_extra, 'pdf_only', p_markdown is null,
+      'draft', v_draft, 'auto', coalesce(p_auto, false)));
+    return query select 'updated'::text, v_version, v_changes;
+  end if;
+end $$;
+
+revoke all on function public.send_brief(uuid, int, text, text, boolean, bigint, boolean, boolean, text[])
+  from public, anon, authenticated;
+grant execute on function public.send_brief(uuid, int, text, text, boolean, bigint, boolean, boolean, text[])
+  to service_role;

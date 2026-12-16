@@ -96,7 +96,7 @@ select is((select (url, headers ->> 'x-cron-secret', method, convert_from(body, 
 -- grants
 select ok((select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
     and not has_function_privilege('authenticated', f, 'execute'))
-  from unnest(array['send_brief(uuid,int,text,text,boolean,bigint,boolean)', 'brief_auto_due()']) f), 'service_role only');
+  from unnest(array['send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'brief_auto_due()']) f), 'service_role only');
 select ok(not has_function_privilege('service_role', 'invoke_brief_auto()', 'execute')
   and not has_function_privilege('anon', 'invoke_brief_auto()', 'execute')
   and not has_function_privilege('authenticated', 'invoke_brief_auto()', 'execute'), 'invoke_brief_auto: no API role may call it');

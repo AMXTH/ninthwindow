@@ -1,7 +1,8 @@
-import type { Deps, OrderRow } from './db.ts';
+import type { BriefDraftRow, Deps, OrderRow } from './db.ts';
 import { etaDate, priceQuote } from './quote.ts';
 import { offerCard, type OfferCard, type Path2Quote, type QuoteKind, START_CREDIT_CENTS } from './offer.ts';
 import { briefPdf } from './briefPdf.ts';
+import { designedPdf, optionsPage } from './optionsPage.ts';
 import { offerVars, sendEmail } from './email.ts';
 import { sendText, textBody } from './sms.ts';
 import { raiseAlert, RESOLVED_BY } from './alerts.ts';
@@ -45,6 +46,8 @@ export type BriefSendResult =
     dropped: 'past_line' | 'bad_quote' | null;
     /** The kind of the quote priced for this send, offered or dropped (null when none was priced). */
     kind: QuoteKind | null;
+    /** The brief went as the designed PDF (the robot's pages 1-5 and the options page), not the plain one. */
+    designed: boolean;
   };
 
 async function link(deps: Deps, o: OrderRow): Promise<string | null> {
@@ -126,6 +129,30 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
   }
 }
 
+/** Line endings and the ends trimmed, as the owner's composer may send the draft's text (a textarea gives \n). */
+const sameText = (a: string, b: string) => a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim();
+
+/**
+ * The designed brief (plan 2026-12-16-brief-mockups): the robot's pages 1-5 for this draft with page 6, "Your options",
+ * drawn from this send's card in the mockup's colours, joined on. Only for a $39 order (plan basic: page 6 offers the $39
+ * version) whose draft's mockup is ready and whose text is the draft's own, unedited (an edited brief would show old
+ * words on the designed pages): otherwise null, and the brief goes as the plain PDF. Any failure (the robot's PDF
+ * missing or unreadable, not 5 pages) logs designed_pdf_failed and is null too: a brief is never held back by a mockup.
+ */
+async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: BriefDraftRow | null, card: OfferCard | null):
+  Promise<{ pdf: Uint8Array; shots: string[] | null } | null> {
+  if (o.plan !== 'basic' || !draft || draft.mockup_status !== 'ready' || !draft.mockup_pdf_path || !draft.mockup_theme) return null;
+  if (!sameText(markdown, draft.brief_md ?? '')) return null;
+  try {
+    const robot = await deps.db.downloadMockup(draft.mockup_pdf_path);
+    const pdf = await designedPdf(robot, await optionsPage(card, draft.mockup_theme, o.hold_cents ?? START_CREDIT_CENTS));
+    return { pdf, shots: draft.mockup_shots ? [...draft.mockup_shots] : null };
+  } catch {
+    console.error('designed_pdf_failed');
+    return null;
+  }
+}
+
 /**
  * Sends a brief, shared by owner-brief (the owner's Send brief) and the brief auto-send (the hourly function's
  * 10-minute job). Refuses what send_brief would refuse before uploading anything (send_brief stays the authority, under
@@ -141,6 +168,8 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
  * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
  * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
  *
+ * The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order whose text is
+ * the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
  * Each attempt's PDF gets its own object, briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; one send_brief refuses is
  * deleted. Then: the build plan saved, the preview refund owed, the quote frozen, the client's brief_ready or
  * brief_updated email (PDF attached, the card, the second chance on an expired hold) and text, and the order's
@@ -161,6 +190,10 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
 
   const now = deps.now();
   const draftId = b.draftId ?? null;
+  // the draft the brief came from, read once (its fit and suggestions fill in the quote; its mockup makes the designed PDF)
+  let draftRead: Promise<BriefDraftRow | null> | null = null;
+  const myDraft = () => (draftRead ??= draftId === null ? Promise.resolve(null)
+    : deps.db.getBriefDraft(draftId).then((d) => (d && d.order_id === o.id ? d : null)));
   const job = await deps.db.path2Job(o.id);
   const frozen = job && job.state !== 'offered' && job.state !== 'cancelled' ? job : null;
   let offer: { quote: Path2Quote; eta: string } | null = null;
@@ -170,8 +203,7 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   if (!frozen && b.quote && o.plan === 'basic') {
     const settings = await deps.db.getOwnerSettings();
     if (!settings.path2.paused) {
-      const draft = draftId !== null ? await deps.db.getBriefDraft(draftId) : null;
-      const mine = draft && draft.order_id === o.id ? draft : null;
+      const mine = await myDraft();
       const kind: QuoteKind = b.quote.kind ?? (mine?.fit === 'fits' ? 'recommended' : 'full');
       quoteKind = kind;
       const items = b.quote.items ?? (kind === 'recommended' ? (mine?.suggestions ?? []).map(oneLine).filter(Boolean) : []);
@@ -190,7 +222,8 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   const card: OfferCard | null = offer
     ? offerCard(offer.quote, offer.eta)
     : frozen?.eta ? offerCard(frozen.quote, frozen.eta) : null;
-  const pdf = b.uploaded ?? await briefPdf(b.markdown!, {
+  const designed = b.uploaded ? null : await designedBrief(deps, o, b.markdown!, await myDraft().catch(() => null), card);
+  const pdf = b.uploaded ?? designed?.pdf ?? await briefPdf(b.markdown!, {
     number: o.number, firstName: o.first_name, date: dayLine(now.toISOString()), offer: card,
   });
   // Each attempt has its own object, so a losing attempt can never replace the winner's PDF.
@@ -199,7 +232,7 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
 
   const r = await deps.db.sendBrief({
     orderId: o.id, expectedVersion: b.expectedVersion, markdown: b.uploaded ? null : b.markdown, pdfPath, force: b.force === true,
-    draftId, auto: b.auto === true,
+    draftId, auto: b.auto === true, ...(designed ? { designed: true, mockupShots: designed.shots } : {}),
   });
   if (r.outcome !== 'sent' && r.outcome !== 'updated') {
     await deps.db.deleteBriefObject(pdfPath).catch(() => console.error('owner_brief_cleanup_failed'));
@@ -248,6 +281,6 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
 
   return {
     ok: true, outcome: r.outcome, version: r.version, changes, emailed, texted, ...(planSaved === undefined ? {} : { planSaved }),
-    offered: offer !== null, dropped, kind: quoteKind,
+    offered: offer !== null, dropped, kind: quoteKind, designed: designed !== null,
   };
 }

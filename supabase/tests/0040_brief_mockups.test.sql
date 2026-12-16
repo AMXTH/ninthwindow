@@ -1,6 +1,6 @@
--- 0040 (task M1): brief_drafts.deck, finish_brief_draft(..., p_deck); (task M2): mockup builds
+-- 0040 (task M1): brief_drafts.deck, finish_brief_draft(..., p_deck); (task M2): mockup builds; (task M5): designed briefs
 begin;
-select plan(66);
+select plan(77);
 
 insert into orders(id, token_hash, plan, stage, payment_state) values
   ('00000000-0000-0000-0000-0000000040e1', 'h40e1', 'basic', 'submitted', 'fee_paid'),
@@ -215,6 +215,36 @@ select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::
   and p.proname in ('start_build', 'finish_build', 'mockup_due') and not p.prosecdef
   and p.proconfig = array['search_path=public, pg_temp']), 3,
   'one start_build, one finish_build, one mockup_due: security invoker, search_path public, pg_temp');
+
+-- task M5: briefs.designed and briefs.mockup_shots, set by send_brief(..., p_designed, p_mockup_shots)
+select is((select string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), ',' order by column_name)
+  from information_schema.columns where table_schema = 'public' and table_name = 'briefs' and column_name in ('designed', 'mockup_shots')),
+  'designed:boolean:NO:false,mockup_shots:ARRAY:YES:', 'briefs.designed (not null, default false) and briefs.mockup_shots (text[], nullable)');
+insert into orders(id, token_hash, plan, stage, payment_state) values
+  ('00000000-0000-0000-0000-0000000040f1', 'h40f1', 'basic', 'submitted', 'held');
+insert into brief_drafts(id, order_id, n, status, brief_md) values (9040501, '00000000-0000-0000-0000-0000000040f1', 1, 'ready', '# F1');
+select is((select outcome from send_brief('00000000-0000-0000-0000-0000000040f1', 0, '# F1', 'f1/v1.pdf', false, 9040501, true,
+  true, array['f1/d-b/shot-1.png', 'f1/d-b/shot-2.png'])), 'sent', 'a designed send');
+select is((select (designed, mockup_shots, draft_id)::text from briefs where order_id = '00000000-0000-0000-0000-0000000040f1' and version = 1),
+  '(t,"{f1/d-b/shot-1.png,f1/d-b/shot-2.png}",9040501)', 'the designed send records designed and the shots');
+select is((select outcome from send_brief('00000000-0000-0000-0000-0000000040f1', 1, '# F1 edited', 'f1/v2.pdf', false, 9040501)), 'updated',
+  'the 0031 arguments still work');
+select is((select (designed, mockup_shots is null)::text from briefs where order_id = '00000000-0000-0000-0000-0000000040f1' and version = 2),
+  '(f,t)', 'a plain send: designed false, no shots');
+select is((select outcome from send_brief('00000000-0000-0000-0000-0000000040f1', 2, '# F1', 'f1/v3.pdf', false, null, false,
+  false, array['f1/x.png'])), 'updated', 'a plain send given shots');
+select is((select (designed, mockup_shots is null)::text from briefs where order_id = '00000000-0000-0000-0000-0000000040f1' and version = 3),
+  '(f,t)', 'shots are kept only with a designed send');
+select throws_ok($$insert into briefs(order_id, version, pdf_path, counted, designed, mockup_shots) values
+  ('00000000-0000-0000-0000-0000000040f1', 9, 'x', false, true, array['a', 'b', 'c', 'd'])$$, '23514', null, 'at most 3 shots');
+select ok(has_function_privilege('service_role', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute')
+  and not has_function_privilege('anon', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute')
+  and not has_function_privilege('authenticated', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute'),
+  'send_brief: service_role only');
+select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'send_brief'
+  and not p.prosecdef and p.proconfig = array['search_path=public, pg_temp']), 1,
+  'one send_brief (the 0031 one dropped): security invoker, search_path public, pg_temp');
+select is((select count(*)::int from pg_proc where proname = 'send_brief'), 1, 'no other send_brief anywhere');
 
 select * from finish();
 rollback;

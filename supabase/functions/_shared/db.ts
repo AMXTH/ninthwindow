@@ -172,6 +172,9 @@ export const PLAN_RULES: Record<string, { hours: number; roundsMax: number | nul
 export interface BriefRow {
   id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string;
   draft_id: number | null; example: boolean;
+  /** Brief mockups (0040): sent as the designed PDF (the robot's pages 1-5 and the options page), with the draft's shots
+   * (paths in the private `brief-mockups` bucket; null for a plain PDF). */
+  designed: boolean; mockup_shots: string[] | null;
 }
 /** An example brief for the draft writer: its Markdown, its order's build plan, and that client's first name (never sent:
  * buildDraftRequest strips it from the example). */
@@ -184,6 +187,9 @@ export interface SendBrief {
   orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null;
   /** Plan 4a (0031): the brief auto-send, recorded as auto: true on the brief_sent / brief_updated event. */
   auto?: boolean;
+  /** Brief mockups (0040): the PDF is the designed one, and the draft's shots shown with it (stored on the brief row). */
+  designed?: boolean;
+  mockupShots?: string[] | null;
 }
 
 /** The Clickable preview's $20 (0029): owed when the brief went out without a sketch, refunded once done by hand. */
@@ -967,13 +973,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
         p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
-        p_draft: b.draftId ?? null, p_auto: b.auto === true,
+        p_draft: b.draftId ?? null, p_auto: b.auto === true, p_designed: b.designed === true, p_mockup_shots: b.mockupShots ?? null,
       })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return rows[0];
     },
     async listBriefs(orderId) {
-      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at,draft_id,example').eq('order_id', orderId)
+      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at,draft_id,example,designed,mockup_shots').eq('order_id', orderId)
         .order('version')) as BriefRow[] | null) ?? [];
     },
     async setOrderUploads(orderId, uploads) {
@@ -1510,7 +1516,9 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 }
 
 /** In-memory Db for tests (also usable by later functions' tests). */
-export type FakeBrief = Omit<BriefRow, 'draft_id' | 'example'> & { order_id: string; draft_id?: number | null; example?: boolean };
+export type FakeBrief = Omit<BriefRow, 'draft_id' | 'example' | 'designed' | 'mockup_shots'> & {
+  order_id: string; draft_id?: number | null; example?: boolean; designed?: boolean; mockup_shots?: string[] | null;
+};
 export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown>; at?: string }
 /** `now` stands in for the database clock (SQL now()) where a fake mirrors time-dependent SQL. */
 export function createFakeDb(now: () => Date = () => new Date()): Db & {
@@ -2051,7 +2059,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const draft = briefDrafts.find((d) => d.id === b.draftId && d.order_id === o.id)?.id ?? null;
       briefs.push({
         id: briefs.length + 1, order_id: o.id, version: next.version, markdown: b.markdown, pdf_path: b.pdfPath, counted,
-        created_at: now().toISOString(), draft_id: draft, example: false,
+        created_at: now().toISOString(), draft_id: draft, example: false, designed: b.designed === true,
+        mockup_shots: b.designed === true ? (b.mockupShots ?? null) : null,
       });
       const fromStage = o.stage;
       Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
@@ -2063,7 +2072,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve({ outcome: 'updated' as const, ...next });
     },
     listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
-      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r, draft_id: r.draft_id ?? null, example: r.example ?? false }))),
+      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({
+        ...r, draft_id: r.draft_id ?? null, example: r.example ?? false, designed: r.designed ?? false, mockup_shots: r.mockup_shots ?? null,
+      }))),
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;
