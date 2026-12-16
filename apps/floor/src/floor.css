@@ -147,6 +147,7 @@ textarea.fl-brief__plan { min-height: 140px; }
 .fl-mockup__shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .fl-mockup__shot:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
 .fl-mockup__pdf { text-decoration: none; }
+.fl-mockup .nw-key { justify-content: center; text-align: center; min-height: 44px; }
 .fl-redraft { display: grid; gap: 8px; }
 textarea.fl-redraft__note { min-height: 72px; resize: vertical; }
 .fl-brief .fl-keys .nw-key { flex: 1 1 120px; }

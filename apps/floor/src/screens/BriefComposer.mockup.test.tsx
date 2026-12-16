@@ -20,7 +20,7 @@ const draft = (mockup: DraftMockup | null, over: Partial<BriefDraft> = {}): Brie
   id: 7, n: 1, status: 'ready', fit: 'fits', fitNote: null, title: 'Plants', brief: BRIEF, buildPlan: 'plan', ownerNote: null,
   createdAt: '2026-12-10T10:00:00Z', estimateHours: 6, suggestions: [], mockup, ...over,
 });
-const view = (drafts: BriefDraft[]) => orderView({ stage: 'submitted', paymentState: 'held', briefVersion: 0, plan: 'basic' },
+const view = (drafts: BriefDraft[], plan = 'basic') => orderView({ stage: 'submitted', paymentState: 'held', briefVersion: 0, plan },
   { buildPlan: null, drafts, path2: null });
 const NOTE = 'You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.';
 
@@ -57,6 +57,43 @@ describe('BriefComposer: the mockup', () => {
     expect(host.textContent).toContain('Making the mockup…');
     expect(button('Try the mockup again')).toBeUndefined();
     expect(link('Open designed PDF')).toBeUndefined();
+    expect(button('Stop the mockup')).toBeDefined();
+  });
+
+  it('running: Stop the mockup asks owner-build to stop, then reloads', async () => {
+    fetchMock.mockResolvedValue({ stage: 'submitted', cancelled: true });
+    render(view([draft({ status: 'running', shots: [], pdfUrl: null, screens: ['Today'] })]));
+    act(() => button('Stop the mockup')!.click());
+    await flush();
+    expect(fetchMock).toHaveBeenCalledWith('owner-build', { body: JSON.stringify({ orderId: 'o1', action: 'stop' }) });
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('Stop the mockup when it already finished: the words, and a reload', async () => {
+    fetchMock.mockRejectedValue(new OwnerError(409, 'not_building'));
+    render(view([draft({ status: 'running', shots: [], pdfUrl: null, screens: ['Today'] })]));
+    act(() => button('Stop the mockup')!.click());
+    await flush();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('The mockup had already finished.');
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('not a $39 order: no mockup block and no edited-text note', () => {
+    for (const m of [READY, { status: 'running', shots: [], pdfUrl: null, screens: [] } as DraftMockup]) {
+      localStorage.clear();
+      render(view([draft(m)], 'two_weeks'));
+      type(box(), `${BRIEF} More.`);
+      expect(host.textContent).not.toMatch(/Mockup|mockup/);
+      expect(host.querySelector('.fl-mockup')).toBeNull();
+    }
+  });
+
+  it('Try the mockup again on an order that is not $39: the words', async () => {
+    fetchMock.mockRejectedValue(new OwnerError(409, 'wrong_plan'));
+    render(view([draft({ status: 'failed', shots: [], pdfUrl: null, screens: [] })]));
+    act(() => button('Try the mockup again')!.click());
+    await flush();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Mockups are only made for $39 orders.');
   });
 
   it('ready: "Mockup ready", phone thumbnails (lazy, alt from the screens, each opening the full picture), Open designed PDF', () => {

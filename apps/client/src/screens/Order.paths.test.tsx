@@ -369,7 +369,7 @@ describe('What happens next, for a basic order at the brief stage', () => {
 });
 
 describe('the order page at brief: the brief mockups (M7)', () => {
-  const SHOTS = [1, 2, 3].map((n) => ({ url: `https://storage.test/s${n}.png`, alt: ['Today', 'Plants', 'Reminders'][n - 1] }));
+  const SHOTS = [1, 2, 3].map((n) => ({ url: `https://storage.test/s${n}.png`, alt: ['Today', 'Plants', 'Reminders'][n - 1]! }));
   it('the brief shows the pictures: hero beside the headline, the rest under How it works, lazy with alt text', async () => {
     await show({ ...VIEW, brief: { ...VIEW.brief!, mockups: SHOTS, headline: 'Never forget a plant' } });
     const pics = host.querySelector('[data-testid="brief-pictures"]')!;

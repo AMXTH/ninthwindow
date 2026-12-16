@@ -113,7 +113,7 @@ describe('Order: looks again while a draft is written', () => {
 
   it('reloads every 15 s while the offered draft\'s mockup is being made, and stops once it is ready', async () => {
     let status = 'running';
-    fetchMock.mockImplementation(async () => orderView({ stage: 'submitted', briefVersion: 0 }, {
+    fetchMock.mockImplementation(async () => orderView({ stage: 'submitted', briefVersion: 0, plan: 'basic' }, {
       drafts: [{ id: 1, n: 1, status: 'ready', fit: 'fits', fitNote: null, title: 'T', brief: 'B', buildPlan: 'P', ownerNote: null, createdAt: '2026-12-12T02:00:00Z',
         mockup: { status, shots: [], pdfUrl: null, screens: [] } }] as OwnerOrder['drafts'],
     }));

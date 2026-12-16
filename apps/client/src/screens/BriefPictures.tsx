@@ -4,8 +4,8 @@
  * and never push the page sideways (they shrink to their column).
  */
 export function BriefPictures({ mockups, headline }: { mockups: { url: string; alt: string }[]; headline?: string | null }) {
-  if (mockups.length === 0) return null;
   const [hero, ...rest] = mockups;
+  if (!hero) return null;
   return (
     <div className="nw-pics" data-testid="brief-pictures">
       <div className="nw-pics__hero">
