@@ -29,7 +29,7 @@ Deno.test('order-view returns exactly the order page fields; briefUrl only when 
   assertEquals(Object.keys(withBrief).sort(), [...KEYS, 'brief', 'briefUrl'].sort());
   assertEquals(withBrief.briefUrl, `https://signed.test/briefs/orders/${o.id}/brief.pdf?expiresIn=600`);
   // a PDF-only brief: no markdown
-  assertEquals(withBrief.brief, { markdown: null, pdfUrl: withBrief.briefUrl });
+  assertEquals(withBrief.brief, { markdown: null, pdfUrl: withBrief.briefUrl, mockups: [], headline: null });
 });
 
 Deno.test('order-view: the current brief version, its markdown, pdfUrl and the changes used', async () => {
@@ -42,7 +42,7 @@ Deno.test('order-view: the current brief version, its markdown, pdfUrl and the c
   const b = await (await view(s.deps)(post({ orderToken: TOKEN }))).json();
   assertEquals(b.briefChanges, 1);
   assertEquals(b.briefChangesMax, 3);
-  assertEquals(b.brief, { markdown: '# Two\n\nHello **there**', pdfUrl: `https://signed.test/briefs/${o.id}/v2-x.pdf?expiresIn=600` });
+  assertEquals(b.brief, { markdown: '# Two\n\nHello **there**', pdfUrl: `https://signed.test/briefs/${o.id}/v2-x.pdf?expiresIn=600`, mockups: [], headline: null });
 });
 
 Deno.test('order-view: briefGist is the first paragraph of the latest brief, plain and at most 200 characters; null for a PDF', async () => {
@@ -97,7 +97,7 @@ Deno.test('order-view: a failed brief text read still shows the PDF link, loggin
   let res!: Response;
   const logs = await captureLogs(async () => void (res = await view(s.deps)(post({ orderToken: TOKEN }))));
   assertEquals(res.status, 200);
-  assertEquals((await res.json()).brief, { markdown: null, pdfUrl: `https://signed.test/briefs/${o.id}/v1-x.pdf?expiresIn=600` });
+  assertEquals((await res.json()).brief, { markdown: null, pdfUrl: `https://signed.test/briefs/${o.id}/v1-x.pdf?expiresIn=600`, mockups: [], headline: null });
   assertEquals(logs.trim(), 'brief_text_failed');
 });
 
@@ -452,4 +452,51 @@ Deno.test('order-view: stoppedFrom says where the client stopped (so the page co
   assertEquals(await s.db.path2Stop(o.id, 'finishing'), 'stopped');
   const v = await p2();
   assertEquals([v.state, v.stoppedFrom, v.halfway], ['stopped', 'finishing', null]);
+});
+
+// ---------- Brief mockups (M7): the brief's pictures ----------
+
+const DECK = { headline: 'Never forget a plant', pitch: 'p', why: 'w', success: ['s'], goals: ['g'], notNow: ['n'], failure: ['f'],
+  steps: [{ title: 'a', text: 'b' }], screens: ['Today', 'Plants', 'Reminders'] };
+
+/** An order whose brief version 1 was sent from a ready draft with a deck, designed or plain, with these shots. */
+async function sentFromDraft(s: ReturnType<typeof setupOrder>, designed: boolean, shots: string[] | null) {
+  const o = await seedOrder(s.db);
+  const { draftId } = await s.db.queueBriefDraft(o.id, null);
+  await s.db.claimBriefDraft(draftId!);
+  await s.db.finishBriefDraft(draftId!, { brief: '# Plant pal\n\nHi.', buildPlan: 'Plan', fit: 'fits', fitNote: '', title: 'Plant pal', model: 'm',
+    estimateHours: 5, suggestions: [], deck: DECK });
+  const r = await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# Plant pal\n\nHi.', pdfPath: `${o.id}/v1-x.pdf`, force: false,
+    draftId: draftId!, designed, mockupShots: shots });
+  assertEquals(r.outcome, 'sent');
+  return o;
+}
+
+Deno.test("order-view (M7): a designed brief's shots are signed, in order, with the deck's screen names as alt text and its headline", async () => {
+  const s = setupOrder();
+  await sentFromDraft(s, true, ['x/shot-1.png', 'x/shot-2.png', 'x/shot-3.png']);
+  const b = (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).brief;
+  assertEquals(b.headline, 'Never forget a plant');
+  assertEquals(b.mockups, [
+    { url: 'https://signed.test/brief-mockups/x/shot-1.png?expiresIn=600', alt: 'Today' },
+    { url: 'https://signed.test/brief-mockups/x/shot-2.png?expiresIn=600', alt: 'Plants' },
+    { url: 'https://signed.test/brief-mockups/x/shot-3.png?expiresIn=600', alt: 'Reminders' },
+  ]);
+});
+
+Deno.test('order-view (M7): a plain brief has no pictures', async () => {
+  const s = setupOrder();
+  await sentFromDraft(s, false, null);
+  const b = (await (await view(s.deps)(post({ orderToken: TOKEN }))).json()).brief;
+  assertEquals([b.mockups, b.headline], [[], null]);
+});
+
+Deno.test('order-view (M7): a shot that cannot be signed is dropped; the page still loads', async () => {
+  const s = setupOrder();
+  await sentFromDraft(s, true, ['x/shot-1.png', 'x/shot-2.png']);
+  s.db.signMockupUrl = (p) => p.endsWith('shot-1.png') ? Promise.reject(new Error('storage_error')) : Promise.resolve(`https://signed.test/${p}`);
+  let res!: Response;
+  await captureLogs(async () => void (res = await view(s.deps)(post({ orderToken: TOKEN }))));
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).brief.mockups, [{ url: 'https://signed.test/x/shot-2.png', alt: 'Plants' }]);
 });

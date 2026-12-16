@@ -786,3 +786,41 @@ test('mid-build (in_progress): Stop and take what\'s built asks first, says noth
   await noSideways(page);
   await page.screenshot({ path: `${SHOTS}/full-build-stopped.png`, fullPage: true });
 });
+
+// 1x1 PNG standing in for a phone shot (served for the mockup URLs: page.route does not reach the real storage host)
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+const SHOT = (n: number) => `https://storage.test/storage/v1/object/sign/brief-mockups/o1/s${n}.png?token=t`;
+
+test('designed brief: the pictures sit above the text, nothing scrolls sideways at 360 and wider', async ({ page }) => {
+  await beforeHoldEnds(page);
+  await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL, headline: 'Never forget a plant',
+    mockups: [1, 2, 3].map((n) => ({ url: SHOT(n), alt: ['Today', 'Plants', 'Reminders'][n - 1] })) } }));
+  // registered after the backend mock, so it wins for the shots; reload so they load
+  await page.route('https://storage.test/storage/v1/object/sign/brief-mockups/**', (r) => r.fulfill({ contentType: 'image/png', body: PNG }));
+  await page.reload();
+  const pics = page.getByTestId('brief-pictures');
+  await expect(pics.getByText('Never forget a plant')).toBeVisible();
+  await expect(pics.getByText('How it works')).toBeVisible();
+  await expect(pics.getByRole('img')).toHaveCount(3);
+  await expect(pics.getByRole('img', { name: 'Plants' })).toHaveAttribute('loading', 'lazy');
+  const picsBox = (await pics.boundingBox())!;
+  const textBox = (await page.getByRole('heading', { name: 'Plant tracker' }).boundingBox())!;
+  const above = picsBox.y + picsBox.height <= textBox.y + 1;
+  expect(above).toBe(true);
+  for (const w of [360, 768, 1100]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  if (process.env.SHOTS) {
+    for (const w of [360, 900]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      await pics.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `/tmp/nw-shots/order-brief-mockups-${w}.png`, fullPage: false });
+    }
+  }
+});
+
+test('plain brief: no pictures', async ({ page }) => {
+  await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL, mockups: [], headline: null } }));
+  await expect(page.getByTestId('brief-pictures')).toHaveCount(0);
+});
