@@ -31,7 +31,7 @@ Page colours, fonts and accent come from the mockup app itself. The NinthWindow 
 
 - About $1–2 per order and 10–20 minutes, well inside the 3-hour wait before a brief sends itself. The $39 leaves about $29–32 after costs.
 - If the robot fails or runs late, the brief still goes out on time as today's plainer PDF, and the owner gets a "Mockup failed: #n" alert, with a retry on the Floor.
-- The 2-hour and 30-minute reminders say whether the mockup is ready.
+- The 1-hour and 30-minute reminders say whether the mockup is ready.
 
 ## Approaches considered
 
