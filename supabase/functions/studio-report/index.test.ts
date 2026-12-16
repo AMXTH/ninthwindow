@@ -330,7 +330,7 @@ const PNG = new Uint8Array([137, 80, 78, 71]);
 /** A submitted order (#1007) with a ready draft and a running mockup for it; every object already uploaded. */
 async function mockupSetup(screens = DECK.screens) {
   const s = setupOwner({ env: { STUDIO_KEY: KEY } });
-  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held', number: 1007 });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held', number: 1007 });
   const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
   await s.db.claimBriefDraft(draftId);
   await s.db.finishBriefDraft(draftId, { ...DRAFT, deck: { ...DECK, screens } });

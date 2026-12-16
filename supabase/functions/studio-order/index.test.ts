@@ -387,7 +387,7 @@ const DRAFT: DraftResult = { brief: '# Plant app (draft)', buildPlan: '## Screen
 /** A submitted order with a ready draft and a mockup build for it (build 1 unless sketches came first). */
 async function mockupSeed(s: ReturnType<typeof setup>, deck: BriefDeck = DECK) {
   const o = await seed(s);
-  Object.assign(o, { stage: 'submitted', payment_state: 'held' });
+  Object.assign(o, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
   const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
   await s.db.claimBriefDraft(draftId);
   await s.db.finishBriefDraft(draftId, { ...DRAFT, deck });
@@ -403,7 +403,7 @@ Deno.test('studio-order: a mockup is answered from its own draft (brief, build p
   const [status, body] = await ask(s, { buildId });
   assertEquals(status, 200);
   assertEquals({ ...body, refs: undefined, links: undefined }, {
-    buildId, kind: 'mockup', slug: 'nw-abcdefghij', plan: 'two_weeks', firstBuild: true,
+    buildId, kind: 'mockup', slug: 'nw-abcdefghij', plan: 'basic', firstBuild: true,
     brief: { markdown: '# Plant app (draft)', pdfUrl: null }, buildPlan: '## Screens (draft)', sendBackNote: null,
     refs: undefined, links: undefined, houseStyle: HOUSE_STYLE, deck: DECK, draftId,
   });

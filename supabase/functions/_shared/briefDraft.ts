@@ -270,13 +270,17 @@ export function checkDeck(v: unknown, firstName = ''): BriefDeck | null {
  * Checks Claude's answer (the five string fields, estimateHours and suggestions and the deck, nothing else; lengths; fit) and cleans
  * it: scrubOutput (emails and phone numbers; code, arrows, quotes and number lists kept) and the client's first name out
  * of every text. A trimmed draft must end with the Later section and has no suggestions; one that fits has 2 or 3, each
- * 1 to 120 characters. estimateHours is a whole number, 1 to 60, cut to 24 (MAX_DRAFT_HOURS). Null when anything is off. `model` is left '' for the
- * caller to fill in.
+ * 1 to 120 characters. estimateHours is a whole number, 1 to 60, cut to 24 (MAX_DRAFT_HOURS). Null when anything is off,
+ * except the deck: a missing or invalid one (checkDeck null) logs deck_invalid and leaves deck null, the draft still good.
+ * `model` is left '' for the caller to fill in.
  */
 export function cleanDraft(raw: unknown, firstName: string): DraftResult | null {
   if (!isObj(raw)) return null;
   const keys = Object.keys(raw).sort().join(',');
-  if (keys !== 'brief,buildPlan,deck,estimateHours,fit,fitNote,suggestions,title') return null;
+  // the deck may be missing: it only feeds the designed PDF, so a draft without one still counts (it goes plain)
+  if (keys !== 'brief,buildPlan,deck,estimateHours,fit,fitNote,suggestions,title' && keys !== 'brief,buildPlan,estimateHours,fit,fitNote,suggestions,title') {
+    return null;
+  }
   const { brief, buildPlan, fit, fitNote, title, estimateHours, suggestions } = raw;
   if (typeof brief !== 'string' || typeof buildPlan !== 'string' || typeof fitNote !== 'string' || typeof title !== 'string') return null;
   if (fit !== 'fits' && fit !== 'trimmed') return null;
@@ -287,8 +291,10 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   const tips = (suggestions as string[]).map((x) => oneLine(removeName(scrubOutput(oneLine(x)), firstName)));
   if (fit === 'trimmed' ? tips.length !== 0 : tips.length < 2 || tips.length > 3) return null;
   if (tips.some((x) => !x || x.length > MAX_SUGGESTION)) return null;
+  // a missing or invalid deck never fails the draft (a brief is never lost to a mockup detail): deck null, no mockup is
+  // started for it, and its brief goes as the plain PDF
   const deck = checkDeck(raw.deck, firstName);
-  if (!deck) return null;
+  if (!deck) console.warn('deck_invalid'); // a reason code only
   const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();
   const out = { brief: fix(brief), buildPlan: fix(buildPlan), fitNote: fix(fitNote), title: fix(title) };
   if (!out.brief || out.brief.length > MAX_BRIEF_CHARS) return null;

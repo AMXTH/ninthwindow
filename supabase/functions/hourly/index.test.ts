@@ -904,7 +904,7 @@ Deno.test('staleBuilds: a sketch with no report after 3 h rings "Preview failed:
 
 Deno.test('staleBuilds: a mockup with no report after 3 h rings "Mockup failed: #<n> (no report)"; the stage stays', async () => {
   const s = setup();
-  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held', number: 1008 });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held', number: 1008 });
   const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
   await s.db.claimBriefDraft(draftId);
   await s.db.finishBriefDraft(draftId, {
@@ -975,7 +975,7 @@ Deno.test('briefAuto: a draft finished at 12:00 rings at 14:00 and 14:30 and sen
     const r = await runBriefAuto(s);
     assertEquals(r.status, 200, `run at +${min}m`);
     assert(!('briefDue' in r.body.steps), 'the 10-minute run is the mockup kick and the brief auto-send only');
-    assertEquals(Object.keys(r.body.steps), ['mockupKick', 'briefAuto']);
+    assertEquals(Object.keys(r.body.steps), ['briefAuto', 'mockupKick'], 'the auto-send first, then the mockup kick');
     for (const a of autoAlerts(s).slice(before)) seen.push(`+${min}m ${a[2]}`);
   }
   assertEquals(seen, [
@@ -998,6 +998,16 @@ Deno.test('briefAuto: a draft finished at 12:00 rings at 14:00 and 14:30 and sen
   const clientMail = s.mailText.filter((t) => t.includes('Total:'));
   assertEquals(clientMail.length, 1, 'the client email carries the card');
   assert(clientMail[0].includes('The full version'));
+});
+
+Deno.test('briefAuto: a full version with more than 10 Later bullets quotes the first 10, as an owner quote', async () => {
+  const s = setup();
+  const bullets = Array.from({ length: 14 }, (_, i) => `- Idea ${i + 1}`).join('\n');
+  const o = await autoOrder(s, T0, { brief_md: `# Plant pal\n\nIt reminds you to water.\n\n## Later, if you want it\n\n${bullets}` });
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  assertEquals((await runBriefAuto(s)).body.steps.briefAuto.sent, 1);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals(job.quote.items, Array.from({ length: 10 }, (_, i) => `Idea ${i + 1}`));
 });
 
 Deno.test('briefAuto: an owner send at 14:15 stops the 14:30 reminder and the auto-send', async () => {
@@ -1172,7 +1182,7 @@ Deno.test('briefAuto: the full hourly run does not auto-send briefs (the 10-minu
 // ---- mockups (M4): the 10-minute job's mockupKick step, and the reminder words ----
 const DECK_STUB = { headline: 'h', pitch: 'p', why: 'w', success: [], goals: [], notNow: [], failure: [], steps: [], screens: [] } as unknown as never;
 
-Deno.test('mockupKick: a ready draft with a deck and no mockup starts one, once, before the auto-send step', async () => {
+Deno.test('mockupKick: a ready draft with a deck and no mockup starts one, once, after the auto-send step', async () => {
   const s = setup();
   const o = await autoOrder(s, T0, { deck: DECK_STUB });
   const r = await runBriefAuto(s);
@@ -1205,6 +1215,42 @@ Deno.test('after a Redraft the kick starts the new draft\'s mockup, and the old 
   assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 1, started: 1, skipped: 0, failed: 0 });
   assertEquals(s.db.builds.map((b) => [b.draft_id, o.id === b.order_id]), [[1, true], [2, true]]);
   assertEquals([s.db.briefDrafts[0].mockup_status, s.db.briefDrafts[1].mockup_status], ['ready', 'running']);
+});
+
+Deno.test('mockupKick: a failed mockup is never started again (only the owner\'s Try again)', async () => {
+  const s = setup();
+  await autoOrder(s, T0, { deck: DECK_STUB, mockup_status: 'failed', mockup_build_id: 9 });
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 });
+  assertEquals([s.db.builds.length, s.ghDispatches], [0, []]);
+});
+
+Deno.test('mockupKick: a draft whose auto-send is under 25 minutes away is skipped; 25 minutes or more starts one', async () => {
+  const s = setup();
+  await autoOrder(s, T0, { deck: DECK_STUB }); // due at T0 + 3 h
+  s.setClock(new Date(T0.getTime() + 156 * M)); // 24 minutes left
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 1, started: 0, skipped: 1, failed: 0 });
+  assertEquals(s.db.builds.length, 0);
+  const s2 = setup();
+  await autoOrder(s2, T0, { deck: DECK_STUB });
+  s2.setClock(new Date(T0.getTime() + 155 * M)); // 25 minutes left
+  assertEquals((await runBriefAuto(s2)).body.steps.mockupKick, { due: 1, started: 1, skipped: 0, failed: 0 });
+});
+
+Deno.test('the 10-minute run sends a due brief first: the order it sent gets no mockup', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB });
+  s.setClock(new Date(T0.getTime() + 180 * M));
+  const r = await runBriefAuto(s);
+  assertEquals(r.body.steps.briefAuto.sent, 1);
+  assertEquals(r.body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 });
+  assertEquals([o.stage, s.db.builds.length], ['brief', 0]);
+});
+
+Deno.test('mockupKick: an order on an old plan is never due (mockups are only for $39 orders)', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB });
+  o.plan = 'two_weeks';
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 });
 });
 
 Deno.test('mockupKick: a refused dispatch is failed and rings build_failed; the budget defers the rest', async () => {

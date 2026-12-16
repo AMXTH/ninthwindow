@@ -7,7 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
 import { draftFailedAlert, kickInBackground, laterItems, oneLine } from '../_shared/briefDraft.ts';
-import { type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
+import { MAX_QUOTE_ITEMS, type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
 import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
@@ -74,12 +74,8 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               rest are counted as `deferred` and wait for the next hour.
  *
  * POST { job: 'brief-auto' } (Plan 4a Task 6b), every 10 minutes by pg_cron (migration 0031, invoke_brief_auto: the same
- * Vault 'hourly_url' and 'cron_secret'), runs only these two steps, in this order, as { ok, steps: { mockupKick, briefAuto } }:
- *   mockupKick  mockupDue (0040): each paid, submitted order whose newest draft is ready with a deck and has no mockup yet
- *               (mockup_status none) gets one mockup run started (by 'auto', startAndDispatch kind 'mockup' with the draft):
- *               it catches a Redraft whose old run was still going, and an order that was busy when its draft finished.
- *               busy, limit and wrong_stage count as skipped; a refused dispatch is failed (build_failed rings). Bounded by the
- *               run budget (deferred past it). Counts { due, started, skipped } (+ failed, deferred when any).
+ * Vault 'hourly_url' and 'cron_secret'), runs only these two steps, in this order, as { ok, steps: { briefAuto, mockupKick } }
+ * (the auto-send first, so a brief it just sent gets no mockup):
  *   briefAuto   briefAutoDue (0031): each order still waiting for its first brief whose newest draft is ready, due at the
  *               draft's finish + settings.brief_auto_hours. At due - 1 h it rings brief_auto_soon:1h:<draft> "Brief goes
  *               out in 1 hour: #<n>" (not when the wait is under 1 h), at due - 30 min brief_auto_soon:30m:<draft> "...
@@ -92,6 +88,14 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               throws is failed, rings stuck brief_auto_failed:<draft> "brief auto-send failed" once, and is tried
  *               again on the next run. A draft that is not ready (failed or running) is never auto-sent. Counts
  *               { due, reminded, sent, skipped, failed } (+ deferred past the budget).
+ *   mockupKick  mockupDue (0040): each paid, submitted $39 order whose newest draft is ready with a deck and has no mockup
+ *               yet (mockup_status none) gets one mockup run started (by 'auto', startAndDispatch kind 'mockup' with the
+ *               draft): it catches a Redraft whose old run was still going, and an order that was busy when its draft
+ *               finished (the draft's own start is in brief-draft, as soon as it is ready). A failed mockup is never
+ *               started again (only the owner's Try again). A draft whose auto-send is under 25 minutes away is skipped
+ *               (the mockup would come too late). busy, limit, wrong_stage and wrong_plan count as skipped; a refused
+ *               dispatch is failed (build_failed rings). Bounded by the run budget (deferred past it). Counts
+ *               { due, started, skipped } (+ failed, deferred when any).
  */
 const DUE_HOURS = 12;
 const MAX_RETRIES = 20;
@@ -504,6 +508,10 @@ const HOUR = 60 * MINUTE;
 /** The auto-send's quote: Claude use $15, no hosting (the hours are the draft's estimate). */
 export const AUTO_CLAUDE_CENTS = 1500;
 
+/** A mockup takes about 10-20 minutes: one whose brief goes out by itself sooner than this is not started (it would
+ * come too late for the send, and the robot's minutes would be wasted). */
+const MOCKUP_LEAD_MS = 25 * MINUTE;
+
 /** Starts the mockup run for each draft that is due one (mockupDue), under the run's budget. */
 async function mockupKick(deps: Deps, run: Run) {
   const rows = await deps.db.mockupDue();
@@ -514,13 +522,17 @@ async function mockupKick(deps: Deps, run: Run) {
       deferred++; // still due on the next run
       continue;
     }
+    if (new Date(row.dueAt).getTime() - deps.now().getTime() < MOCKUP_LEAD_MS) {
+      c.skipped++; // the auto-send is under 25 minutes away: the brief goes plain
+      continue;
+    }
     try {
       const r = await startAndDispatch(deps, row.orderId, 'mockup', 'auto', null, undefined, row.draftId);
       if (r.outcome === 'dispatched') c.started++;
       else if (r.outcome === 'dispatch_failed') {
         c.failed++; // startAndDispatch finished the build as failed and rang build_failed
         if (r.alertKey) run.raised.add(r.alertKey);
-      } else c.skipped++; // busy, wrong_stage, no_draft, limit, not_found
+      } else c.skipped++; // busy, wrong_stage, wrong_plan, no_draft, limit, not_found
     } catch (e) {
       c.failed++;
       console.warn('mockup_kick_failed', reason(e));
@@ -584,7 +596,8 @@ async function briefAuto(deps: Deps, run: Run) {
       const kind = d.fit === 'fits' ? 'recommended' as const : 'full' as const;
       const quote: QuoteBody | null = d.estimate_hours ? {
         hours: d.estimate_hours, claudeCents: AUTO_CLAUDE_CENTS, hostingCents: 0, kind,
-        items: kind === 'recommended' ? (d.suggestions ?? []).map(oneLine).filter(Boolean) : laterItems(d.brief_md),
+        // at most 10 items, as an owner's quote (owner-brief refuses more)
+        items: (kind === 'recommended' ? (d.suggestions ?? []).map(oneLine).filter(Boolean) : laterItems(d.brief_md)).slice(0, MAX_QUOTE_ITEMS),
       } : null;
       const r = await sendBrief(deps, {
         orderId: o.id, expectedVersion: 0, markdown: d.brief_md, draftId: d.id,
@@ -646,10 +659,10 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['retry', retry],
 ];
 
-/** The 10-minute job (POST { job: 'brief-auto' }): the mockup kick, then the brief auto-send. */
-const BRIEF_AUTO_STEPS: typeof STEPS = [['mockupKick', mockupKick], ['briefAuto', briefAuto]];
+/** The 10-minute job (POST { job: 'brief-auto' }): the brief auto-send, then the mockup kick. */
+const BRIEF_AUTO_STEPS: typeof STEPS = [['briefAuto', briefAuto], ['mockupKick', mockupKick]];
 
-/** Which steps a request runs: { job: 'brief-auto' } the mockup kick and brief auto-send, anything else (the hourly cron's {}) the rest. */
+/** Which steps a request runs: { job: 'brief-auto' } the brief auto-send and mockup kick, anything else (the hourly cron's {}) the rest. */
 async function stepsFor(req: Request): Promise<typeof STEPS> {
   const body = await req.json().catch(() => null) as { job?: unknown } | null;
   return body?.job === 'brief-auto' ? BRIEF_AUTO_STEPS : STEPS;

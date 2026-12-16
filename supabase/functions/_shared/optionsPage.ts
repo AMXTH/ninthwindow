@@ -26,6 +26,8 @@ const CARD_W = W - 2 * SIDE;
 const FOOT_Y = 26; // footer text baseline
 const FOOT_RULE = 41;
 const CARDS_FLOOR = FOOT_RULE + 16;
+/** The quoted card shows at most this many items; the rest are counted on a last line ("+N more on your order page"). */
+export const PAGE_ITEMS = 8;
 
 type Fonts = { regular: PDFFont; bold: PDFFont };
 type Palette = { bg: Color; surface: Color; text: Color; muted: Color; accent: Color; onAccent: Color; line: Color; tag: Color; box: Color };
@@ -383,7 +385,10 @@ function layout(page: PDFPage, f: Fonts, p: Palette, c: Quoted | null, hold: str
             ? `Your brief, plus ${WORDS[n] ?? n} ${n === 1 ? 'thing' : 'things'} we think would make it great:`
             : 'Your whole idea, finished by us.', font: f.regular,
         }], lede, leftW, p.muted), gap(7 * s),
-        ...(n ? [bullets(c.items, 9.5 * s, leftW)] : []),
+        ...(n ? [bullets(c.items.slice(0, PAGE_ITEMS), 9.5 * s, leftW)] : []),
+        ...(n > PAGE_ITEMS
+          ? [gap(4 * s), para([{ text: `+${n - PAGE_ITEMS} more on your order page`, font: f.regular }], 9 * s, leftW, p.muted)]
+          : []),
       ]),
       stack([
         ...(c.total ? [price(c.total, `after your ${hold} credit`, rightW, p.text), gap(5 * s)] : []),
@@ -411,7 +416,9 @@ function layout(page: PDFPage, f: Fonts, p: Palette, c: Quoted | null, hold: str
  * Page 6, "Your options", as a one-page PDF (Letter) in the theme's colours: the $39 version, the quoted version
  * ("Our pick" when recommended) when the brief carries one, and No thanks, each with its price, and the quoted version's
  * do-it-yourself box. `holdCents` is the order's hold (the $39 version's "more, held on your card"); the $24 by default.
- * The cards shrink together (and long items are cut at a line) so the page is always one page.
+ * The cards shrink together (and long items are cut at a line) so the page is always one page; the quoted card shows at
+ * most 8 items (PAGE_ITEMS), then "+N more on your order page". Throws options_page_overflow when even the smallest
+ * level does not fit (the send then goes as the plain PDF).
  */
 export async function optionsPage(card: OfferCard | null, theme: MockupTheme, holdCents: number = START_CREDIT_CENTS): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -462,18 +469,23 @@ export async function optionsPage(card: OfferCard | null, theme: MockupTheme, ho
   // layout() only measures: nothing is drawn until a level fits (or the last level is reached)
   let blocks: Block[] = [];
   let gapH = 0;
+  let fits = false;
   for (const [s, lines] of levels) {
     blocks = layout(page, f, p, q, hold, s, lines);
     gapH = 11 * s;
     const total = blocks.reduce((a, b) => a + b.height, 0) + gapH * (blocks.length - 1);
-    if (total <= room) break;
+    if (total <= room) {
+      fits = true;
+      break;
+    }
   }
+  if (!fits) throw new Error('options_page_overflow');
   let top = cardsTop;
   for (const b of blocks) {
     b.draw(top);
     top -= b.height + gapH;
   }
-  return await doc.save();
+  return await doc.save({ useObjectStreams: false });
 }
 
 /**
@@ -481,11 +493,12 @@ export async function optionsPage(card: OfferCard | null, theme: MockupTheme, ho
  * metadata). Throws when the robot's PDF is not exactly 5 pages or page 6 is not one page.
  */
 export async function designedPdf(robotPdf: Uint8Array, page6: Uint8Array): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(robotPdf);
+  // Edge CPU: no metadata rewrite on load, and no object streams on save (cheaper to write; the PDF is a little larger)
+  const doc = await PDFDocument.load(robotPdf, { updateMetadata: false });
   if (doc.getPageCount() !== 5) throw new Error('robot_pdf_pages');
-  const six = await PDFDocument.load(page6);
+  const six = await PDFDocument.load(page6, { updateMetadata: false });
   if (six.getPageCount() !== 1) throw new Error('options_page_pages');
   const [copied] = await doc.copyPages(six, [0]);
   doc.addPage(copied!);
-  return await doc.save();
+  return await doc.save({ useObjectStreams: false });
 }

@@ -25,7 +25,7 @@ async function setup(over = {}) {
   let t = new Date('2026-12-16T10:00:00Z');
   const clock = { set: (iso: string) => { t = new Date(iso); } };
   const db = createFakeDb(() => t);
-  const o = await seedOrder(db, { stage: 'submitted', payment_state: 'held', ...over });
+  const o = await seedOrder(db, { plan: 'basic', stage: 'submitted', payment_state: 'held', ...over });
   return { db, o, clock };
 }
 
@@ -46,8 +46,11 @@ Deno.test('startBuild mockup: not_found, wrong_stage, no_draft for each reason, 
   o.stage = 'brief';
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, d1)).outcome, 'wrong_stage');
   o.stage = 'submitted';
+  o.plan = 'two_weeks';
+  assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, d1)).outcome, 'wrong_plan', 'mockups only for $39 orders');
+  o.plan = 'basic';
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null)).outcome, 'no_draft');
-  const other = await seedOrder(db, { stage: 'submitted', number: 1002 });
+  const other = await seedOrder(db, { plan: 'basic', stage: 'submitted', number: 1002 });
   const od = await readyDraft(db, other.id);
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, od)).outcome, 'no_draft', "another order's draft");
   // a Redraft still running: the ready draft 1 is not the newest, and the newest is not ready
@@ -56,7 +59,7 @@ Deno.test('startBuild mockup: not_found, wrong_stage, no_draft for each reason, 
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, d1)).outcome, 'no_draft', 'not the newest');
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, d2)).outcome, 'no_draft', 'the newest is not ready');
   // the newest draft has no deck (made before 0040)
-  const n = await seedOrder(db, { stage: 'submitted', number: 1003 });
+  const n = await seedOrder(db, { plan: 'basic', stage: 'submitted', number: 1003 });
   const nd = await readyDraft(db, n.id, null, null);
   assertEquals((await db.startBuild(n.id, 'mockup', 'auto', null, nd)).outcome, 'no_draft', 'no deck');
   assertEquals(db.builds.length, 0);
@@ -124,7 +127,8 @@ Deno.test('a Redraft while a mockup runs: the old run fills the old draft only; 
   assertEquals(await db.finishBuild(a, { ...NONE, mockup: mockup('old') }), 'mockup_ready');
   assertEquals([(await db.getBriefDraft(d1))!.mockup_status, (await db.getBriefDraft(d1))!.mockup_pdf_path], ['ready', 'old/brief.pdf']);
   assertEquals([(await db.getBriefDraft(d2))!.mockup_status, (await db.getBriefDraft(d2))!.mockup_pdf_path], ['none', null]);
-  assertEquals(await db.mockupDue(), [{ orderId: o.id, number: o.number, draftId: d2 }]);
+  assertEquals((await db.mockupDue()).map(({ orderId, number, draftId }) => ({ orderId, number, draftId })),
+    [{ orderId: o.id, number: o.number, draftId: d2 }]);
   assertEquals((await db.startBuild(o.id, 'mockup', 'owner', null, d1)).outcome, 'no_draft');
   assertEquals((await db.startBuild(o.id, 'mockup', 'auto', null, d2)).outcome, 'started');
   assertEquals([(await db.getBriefDraft(d1))!.mockup_status, (await db.getBriefDraft(d2))!.mockup_status], ['ready', 'running']);
@@ -140,7 +144,7 @@ Deno.test('a brief sent while a mockup runs: the late report only updates its dr
     ['brief', 1, 'ready', 3]);
   assertEquals(db.briefs.length, 1);
 
-  const p = await seedOrder(db, { stage: 'submitted', number: 1002 });
+  const p = await seedOrder(db, { plan: 'basic', stage: 'submitted', number: 1002 });
   const pd = await readyDraft(db, p.id);
   const b = (await db.startBuild(p.id, 'mockup', 'auto', null, pd)).buildId!;
   p.stage = 'declined';
@@ -167,7 +171,7 @@ Deno.test('mockupDue: lists a paid submitted order whose newest draft is ready w
   const { db, o } = await setup({ number: 1001 });
   const due = await readyDraft(db, o.id);
   const mk = async (number: number, over = {}) => {
-    const x = await seedOrder(db, { stage: 'submitted', payment_state: 'held', number, ...over });
+    const x = await seedOrder(db, { plan: 'basic', stage: 'submitted', payment_state: 'held', number, ...over });
     return { x, d: await readyDraft(db, x.id) };
   };
   const failed = await mk(1002, { payment_state: 'hold_failed' });
@@ -177,9 +181,10 @@ Deno.test('mockupDue: lists a paid submitted order whose newest draft is ready w
   const notNewest = await mk(1006);
   const sent = await mk(1007);
   const unpaid = await mk(1008, { payment_state: 'fee_paid' });
-  const noDeck = await seedOrder(db, { stage: 'submitted', payment_state: 'held', number: 1009 });
+  const noDeck = await seedOrder(db, { plan: 'basic', stage: 'submitted', payment_state: 'held', number: 1009 });
   await readyDraft(db, noDeck.id, null, null);
   const limited = await mk(1010);
+  const oldPlan = await mk(1011, { plan: 'two_weeks' }); // mockups only for $39 orders
 
   await db.startBuild(running.x.id, 'mockup', 'auto', null, running.d);
   const fb = (await db.startBuild(failedStatus.x.id, 'mockup', 'auto', null, failedStatus.d)).buildId!;
@@ -192,9 +197,14 @@ Deno.test('mockupDue: lists a paid submitted order whose newest draft is ready w
   }
   assertEquals((await db.mockupDue()).map((r) => [r.number, r.draftId]),
     [[1001, due], [1002, failed.d], [1003, expired.d]]);
-  assertEquals((await db.mockupDue())[0], { orderId: o.id, number: 1001, draftId: due });
+  // dueAt: the draft's auto-send time (its finish + brief_auto_hours, 3 by default)
+  const fin = (await db.getBriefDraft(due))!.finished_at!;
+  assertEquals((await db.mockupDue())[0], {
+    orderId: o.id, number: 1001, draftId: due, dueAt: new Date(new Date(fin).getTime() + 3 * 3_600_000).toISOString(),
+  });
   // unpaid and the rest stay out
   assert(!(await db.mockupDue()).some((r) => r.orderId === unpaid.x.id));
+  assert(!(await db.mockupDue()).some((r) => r.orderId === oldPlan.x.id));
 });
 
 Deno.test('a mockup is not a build: hadOkBuild and autoBuildCandidates ignore it', async () => {
@@ -236,7 +246,9 @@ Deno.test('createDb: start_build and finish_build pass the mockup args only when
     calls.push({ method: r.method, path: u.pathname, search: u.search, headers: r.headers, body: text ? JSON.parse(text) : null });
     if (u.pathname === '/rest/v1/rpc/start_build') return Response.json([{ outcome: 'started', build_id: 4 }]);
     if (u.pathname === '/rest/v1/rpc/finish_build') return Response.json('mockup_ready');
-    if (u.pathname === '/rest/v1/rpc/mockup_due') return Response.json([{ order_id: 'o1', number: 1001, draft_id: 7 }]);
+    if (u.pathname === '/rest/v1/rpc/mockup_due') {
+      return Response.json([{ order_id: 'o1', number: 1001, draft_id: 7, due_at: '2026-12-16T13:00:00+00:00' }]);
+    }
     if (u.pathname === '/storage/v1/object/upload/sign/brief-mockups/o1/d7-b4/brief.pdf') {
       return Response.json({ url: '/object/upload/sign/brief-mockups/o1/d7-b4/brief.pdf?token=w' });
     }
@@ -252,7 +264,7 @@ Deno.test('createDb: start_build and finish_build pass the mockup args only when
   assertEquals(await db.startBuild('o1', 'mockup', 'auto', null, 7), { outcome: 'started', buildId: 4 });
   assertEquals(await db.finishBuild(4, NONE), 'mockup_ready');
   assertEquals(await db.finishBuild(4, { ...NONE, mockup: mockup('o1/d7-b4') }), 'mockup_ready');
-  assertEquals(await db.mockupDue(), [{ orderId: 'o1', number: 1001, draftId: 7 }]);
+  assertEquals(await db.mockupDue(), [{ orderId: 'o1', number: 1001, draftId: 7, dueAt: '2026-12-16T13:00:00.000Z' }]);
   const bodies = (name: string) => calls.filter((c) => c.path === `/rest/v1/rpc/${name}`).map((c) => c.body);
   assertEquals(bodies('start_build'), [
     { p_order: 'o1', p_kind: 'build', p_by: 'owner', p_note: null },
@@ -277,4 +289,41 @@ Deno.test('createDb: start_build and finish_build pass the mockup args only when
   assertEquals(await db.mockupObjectExists('o1/d7-b4/shot-2.png'), false);
   assertEquals(await db.downloadMockup('o1/d7-b4/brief.pdf'), new Uint8Array([1, 2, 3]));
   await assertRejects(() => db.downloadMockup('o1/d7-b4/missing.pdf'), Error, 'storage_error');
+});
+
+Deno.test('createDb removeOrderObjects: clears the brief mockups a run folder at a time (two levels), with the other buckets', async () => {
+  const store: Record<string, string[]> = {
+    uploads: ['orders/o1/0.jpg'], briefs: ['o1/v1.pdf'], 'note-photos': [],
+    'brief-mockups': ['o1/d1-b2/brief.pdf', 'o1/d1-b2/shot-1.png', 'o1/d3-b4/brief.pdf', 'o2/d5-b6/brief.pdf'],
+  };
+  const removed: string[] = [];
+  const f = (async (input: Request | string, init?: RequestInit) => {
+    const r = new Request(input, init);
+    const u = new URL(r.url);
+    const list = /^\/storage\/v1\/object\/list\/(.+)$/.exec(u.pathname);
+    if (list) {
+      const bucket = decodeURIComponent(list[1]!);
+      const prefix = String((await r.json()).prefix).replace(/\/$/, '');
+      const names = new Map<string, string | null>();
+      for (const p of store[bucket] ?? []) {
+        if (!p.startsWith(`${prefix}/`)) continue;
+        const rest = p.slice(prefix.length + 1).split('/');
+        names.set(rest[0]!, rest.length > 1 ? null : 'id'); // a folder has id null
+      }
+      return Response.json([...names].map(([name, id]) => ({ name, id })));
+    }
+    const rm = /^\/storage\/v1\/object\/(.+)$/.exec(u.pathname);
+    if (rm && r.method === 'DELETE') {
+      const bucket = decodeURIComponent(rm[1]!);
+      const paths: string[] = (await r.json()).prefixes;
+      store[bucket] = (store[bucket] ?? []).filter((p) => !paths.includes(p));
+      removed.push(...paths.map((p) => `${bucket}:${p}`));
+      return Response.json(paths.map((name) => ({ name })));
+    }
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  const db = createDb('https://proj.supabase.co', 'service-key', f);
+  assertEquals(await db.removeOrderObjects('o1'), 5);
+  assertEquals(store['brief-mockups'], ['o2/d5-b6/brief.pdf'], "another order's mockups stay");
+  assert(removed.includes('brief-mockups:o1/d1-b2/shot-1.png') && removed.includes('brief-mockups:o1/d3-b4/brief.pdf'));
 });

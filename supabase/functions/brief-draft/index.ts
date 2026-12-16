@@ -21,7 +21,9 @@ import {
  * `alert` (the order still waits for a brief), ready rings draft_ready "Draft brief ready: #<n> · Fits|Trimmed" and
  * failed rings draft_failed "Draft failed: write it in the Claude app: #<n>" (keys draft_ready:<id>, draft_failed:<id>).
  * A draft that finished ready with a deck then starts its mockup run (startAndDispatch kind 'mockup', by 'auto'); a busy,
- * limit or wrong_stage refusal is quiet (the 10-minute job's mockupKick tries again). It never changes this answer.
+ * limit, wrong_stage or wrong_plan (not a $39 order) refusal is quiet (the 10-minute job's mockupKick tries again). It
+ * never changes this answer. A draft whose deck was missing or invalid is still ready, with deck null (cleanDraft logs
+ * deck_invalid): it starts no mockup and its brief goes as the plain PDF.
  * A failed draft is final: the hourly job retries only crashes (drafts left queued or running).
  *
  * The call's timeout is 140 s, under the free plan's 150 s wall clock (docs/decisions.md). Answers 200 { outcome }:

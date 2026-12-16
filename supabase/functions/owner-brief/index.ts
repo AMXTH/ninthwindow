@@ -3,7 +3,7 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { MAX_BRIEF_CHARS } from '../_shared/markdown.ts';
 import { MAX_BUILD_PLAN_CHARS, MAX_ESTIMATE_HOURS, MAX_SUGGESTION, oneLine } from '../_shared/briefDraft.ts';
-import { type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
+import { MAX_QUOTE_ITEMS as MAX_ITEMS, type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** An 8 MB PDF as base64, plus room for the rest of the JSON. */
@@ -13,7 +13,6 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** A quote's Claude use or hosting: whole cents, at most $10,000. */
 const MAX_COST_CENTS = 1_000_000;
-const MAX_ITEMS = 10;
 
 /** The owner's quote from the body: hours (more than 0, at most 60), Claude use and hosting in whole cents, an optional kind
  * and items (at most 10, each one line of at most 120 characters once its whitespace and newlines are collapsed to single

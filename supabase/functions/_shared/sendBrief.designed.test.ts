@@ -167,6 +167,44 @@ Deno.test('sendBrief goes plain when the robot PDF cannot be read', async () => 
   }
 });
 
+Deno.test('sendBrief goes plain unless the hold is active (page 6 says "held on your card")', async () => {
+  for (const payment_state of ['hold_failed', 'hold_expired']) {
+    const s = setup();
+    const o = await seedOrder(s.db, { stage: 'submitted', brief_version: 0, brief_changes: 0, plan: 'basic', payment_state });
+    const d = await mockupDraft(s, o.id);
+    const logs = await captureLogs(async () => {
+      const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+      assert(r.ok && !r.designed, payment_state);
+    });
+    assertEquals((await sentPdf(s)).pages, 1, payment_state);
+    assert(!logs.includes('designed_pdf_failed') && !logs.includes('designed_pdf_ms'), 'not tried');
+  }
+});
+
+Deno.test('sendBrief logs the designed PDF time as a number only', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  const logs = await captureLogs(async () => {
+    const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+    assert(r.ok && r.designed);
+  });
+  assert(/^designed_pdf_ms \d+$/m.test(logs), logs);
+});
+
+Deno.test('sendBrief: a failed draft read logs designed_draft_read_failed and goes plain', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  s.db.getBriefDraft = () => Promise.reject(new Error('db_error'));
+  const logs = await captureLogs(async () => {
+    const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id });
+    assert(r.ok && !r.designed);
+  });
+  assert(logs.includes('designed_draft_read_failed'));
+  assertEquals((await sentPdf(s)).pages, 1);
+});
+
 Deno.test('sendBrief: an order on an old plan goes plain (page 6 offers the $39 version), and an uploaded PDF goes as given', async () => {
   const s = setup();
   const o = await seed(s, 'starter');

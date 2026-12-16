@@ -225,9 +225,9 @@ async function redraft(deps: Deps, orderId: string, raw: unknown, origin: string
 
 /**
  * Try the mockup again (plan 2026-12-16-brief-mockups, M6): a mockup run for the order's newest draft (start_build
- * 'mockup' checks it is ready with a deck at stage submitted, and at most 8 per order). The stage never moves.
- * 200 { buildId, draftId }; 404 not_found; 409 no_draft (no draft at all, or the newest is not ready with a deck),
- * busy (a build or mockup is open), limit, wrong_stage; 502 dispatch_failed (GitHub refused: the run is failed and
+ * 'mockup' checks it is ready with a deck at stage submitted, on a $39 order, and at most 8 per order). The stage never
+ * moves. 200 { buildId, draftId }; 404 not_found; 409 no_draft (no draft at all, or the newest is not ready with a deck),
+ * busy (a build or mockup is open), limit, wrong_stage, wrong_plan (not a $39 order: mockups are only for plan basic); 502 dispatch_failed (GitHub refused: the run is failed and
  * Mockup failed rings, as for the automatic start).
  */
 async function retryMockup(deps: Deps, orderId: string, origin: string | null): Promise<Response> {
@@ -425,7 +425,7 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *   { orderId, action: 'redraft', note }   Redraft (plan 3a-3): 200 { draftId } (brief-draft kicked); 400 note (blank or
  *                              over 500 characters once trimmed); 409 busy, limit, wrong_stage. See redraft.
  *   { orderId, action: 'mockup' }   Try the mockup again for the newest draft: 200 { buildId, draftId }; 404 not_found;
- *                              409 no_draft, busy, limit, wrong_stage; 502 dispatch_failed. See retryMockup.
+ *                              409 no_draft, busy, limit, wrong_stage, wrong_plan; 502 dispatch_failed. See retryMockup.
  *   { orderId, action: 'example', briefVersion, on }   Use as example on a sent brief: 200 { briefVersion, example };
  *                              404 not_found; 409 pdf_only.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;

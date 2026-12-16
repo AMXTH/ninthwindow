@@ -535,6 +535,9 @@ Deno.test('delete_test: removes the storage objects, then the order, lowers the 
   m.s.db.briefObjects.set(`${other.id}/v1-y.pdf`, new Uint8Array(1));
   m.s.db.notePhotos.add(`${o.id}/a.jpg`);
   m.s.db.notePhotos.add(`${other.id}/b.jpg`);
+  m.s.db.mockupObjects.set(`${o.id}/d1-b2/brief.pdf`, new Uint8Array(1));
+  m.s.db.mockupObjects.set(`${o.id}/d1-b2/shot-1.png`, new Uint8Array(1));
+  m.s.db.mockupObjects.set(`${other.id}/d3-b4/brief.pdf`, new Uint8Array(1));
   m.s.db.handoverZips.add('nw-abcdefghij/handover-b3.zip');
   m.s.db.handoverZips.add('nw-zzzzzzzzzz/handover-b4.zip');
   const res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
@@ -542,6 +545,7 @@ Deno.test('delete_test: removes the storage objects, then the order, lowers the 
   assertEquals([...m.s.db.objects], [`orders/${other.id}/0.jpg`]);
   assertEquals([...m.s.db.briefObjects.keys()], [`${other.id}/v1-y.pdf`]);
   assertEquals([...m.s.db.notePhotos], [`${other.id}/b.jpg`]);
+  assertEquals([...m.s.db.mockupObjects.keys()], [`${other.id}/d3-b4/brief.pdf`], "the order's brief mockups go too");
   assertEquals([...m.s.db.handoverZips], ['nw-zzzzzzzzzz/handover-b4.zip']);
   assertEquals(m.s.db.orders.map((x) => x.id), [other.id]);
   assertEquals(m.s.db.settings.paid_orders_count, 3);
@@ -694,7 +698,7 @@ const ghCalls = (s: ReturnType<typeof setupOwner>) => s.calls.filter((c) => c.ur
 
 Deno.test('owner-order (M6): each draft carries its mockup: null, running, failed, or ready with signed shots, the PDF and the screen names', async () => {
   const s = setupOwner();
-  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
   const d1 = await draft(s, o.id, null);
   let body = await (await call(s, { orderId: o.id })).json();
   assertEquals(body.drafts[0].mockup, null, 'never started');
@@ -727,7 +731,7 @@ Deno.test('owner-order (M6): each draft carries its mockup: null, running, faile
 
 Deno.test('mockup (M6): Try the mockup again starts a mockup run for the newest draft and dispatches it; the stage stays', async () => {
   const s = withGh();
-  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
   await draft(s, o.id, null);
   const d2 = await draft(s, o.id, 'simpler');
   const res = await call(s, { orderId: o.id, action: 'mockup' });
@@ -738,28 +742,28 @@ Deno.test('mockup (M6): Try the mockup again starts a mockup run for the newest 
   assertEquals(o.stage, 'submitted');
 });
 
-Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage and limit; 404 for an unknown order; 400 with reveal; nothing dispatched', async () => {
+Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage, wrong_plan and limit; 404 for an unknown order; 400 with reveal; nothing dispatched', async () => {
   const s = withGh();
-  const none = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const none = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
   let res = await call(s, { orderId: none.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'no draft at all');
   await s.db.queueBriefDraft(none.id, null); // the newest draft is still queued
   res = await call(s, { orderId: none.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'not ready yet');
 
-  const o = await seedOrder(s.db, { number: 2, stage: 'submitted', payment_state: 'held' });
+  const o = await seedOrder(s.db, { plan: 'basic', number: 2, stage: 'submitted', payment_state: 'held' });
   const d = await draft(s, o.id, null);
   await s.db.startBuild(o.id, 'mockup', 'auto', null, d);
   res = await call(s, { orderId: o.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [409, { error: 'busy' }]);
 
-  const late = await seedOrder(s.db, { number: 3, stage: 'submitted', payment_state: 'held' });
+  const late = await seedOrder(s.db, { plan: 'basic', number: 3, stage: 'submitted', payment_state: 'held' });
   await draft(s, late.id, null);
   late.stage = 'brief';
   res = await call(s, { orderId: late.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
 
-  const used = await seedOrder(s.db, { number: 4, stage: 'submitted', payment_state: 'held' });
+  const used = await seedOrder(s.db, { plan: 'basic', number: 4, stage: 'submitted', payment_state: 'held' });
   const du = await draft(s, used.id, null);
   for (let i = 0; i < 8; i++) {
     const id = (await s.db.startBuild(used.id, 'mockup', 'owner', null, du)).buildId!;
@@ -767,6 +771,12 @@ Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage and limit; 404 for an un
   }
   res = await call(s, { orderId: used.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [409, { error: 'limit' }]);
+
+  // mockups only for $39 orders (plan basic)
+  const old = await seedOrder(s.db, { plan: 'two_weeks', number: 5, stage: 'submitted', payment_state: 'held' });
+  await draft(s, old.id, null);
+  res = await call(s, { orderId: old.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_plan' }]);
 
   res = await call(s, { orderId: crypto.randomUUID(), action: 'mockup' });
   assertEquals(res.status, 404);
@@ -776,7 +786,7 @@ Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage and limit; 404 for an un
 
 Deno.test('mockup (M6): GitHub refusing the dispatch is 502 dispatch_failed; the run and the draft are failed and Mockup failed rings', async () => {
   const s = withGh(500);
-  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
   const d = await draft(s, o.id, null);
   const res = await call(s, { orderId: o.id, action: 'mockup' });
   assertEquals([res.status, await res.json()], [502, { error: 'dispatch_failed' }]);
@@ -787,7 +797,7 @@ Deno.test('mockup (M6): GitHub refusing the dispatch is 502 dispatch_failed; the
 
 Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {
   const { s, sent } = kicks();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   await draft(s, o.id, null);
   const res = await call(s, { orderId: o.id, action: 'redraft', note: '  simpler, 3 screens  ' });
   assertEquals([res.status, await res.json()], [200, { draftId: 2 }]);
@@ -817,7 +827,7 @@ Deno.test('redraft: 409 busy while a draft is open, limit after 5, wrong_stage p
 
 Deno.test('redraft: the note must be 1 to 500 characters once trimmed (400 note), checked before the database', async () => {
   const { s, sent } = kicks();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   for (const note of ['', '   ', 'x'.repeat(501), '🌱'.repeat(501)]) {
     const res = await call(s, { orderId: o.id, action: 'redraft', note });
     assertEquals([res.status, await res.json()], [400, { error: 'note' }], `${note.length}`);
@@ -832,7 +842,7 @@ Deno.test('redraft: the note must be 1 to 500 characters once trimmed (400 note)
 
 Deno.test('example: turns Use as example on and off for a brief version; 404 unknown version, 409 pdf_only, 400 bad bodies', async () => {
   const s = setupOwner();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: 'a.pdf', force: false });
   await s.db.sendBrief({ orderId: o.id, expectedVersion: 1, markdown: null, pdfPath: 'b.pdf', force: false });
   let res = await call(s, { orderId: o.id, action: 'example', briefVersion: 1, on: true });

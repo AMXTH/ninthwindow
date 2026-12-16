@@ -1,6 +1,6 @@
 -- 0040 (task M1): brief_drafts.deck, finish_brief_draft(..., p_deck); (task M2): mockup builds; (task M5): designed briefs
 begin;
-select plan(77);
+select plan(81);
 
 insert into orders(id, token_hash, plan, stage, payment_state) values
   ('00000000-0000-0000-0000-0000000040e1', 'h40e1', 'basic', 'submitted', 'fee_paid'),
@@ -85,6 +85,21 @@ select is((select string_agg(right(order_id::text, 2), ',' order by right(order_
   where order_id::text like '00000000-0000-0000-0000-0000000040%'), 'a1,a3,a4,a9,b0', 'mockup_due lists only the orders due');
 select is((select (number, draft_id)::text from mockup_due() where order_id = '00000000-0000-0000-0000-0000000040a1'),
   (select (number, 9040011)::text from orders where id = '00000000-0000-0000-0000-0000000040a1'), 'mockup_due: number and newest draft');
+
+select is((select due_at from mockup_due() where order_id = '00000000-0000-0000-0000-0000000040a1'),
+  (select d.finished_at + make_interval(hours => s.brief_auto_hours) from brief_drafts d, settings s where d.id = 9040011 and s.id = 1),
+  'mockup_due: due_at is the draft''s auto-send time');
+
+-- d1: a paid, submitted order on an old plan with a ready draft and a deck: never due, and start_build says wrong_plan
+insert into orders(id, token_hash, plan, stage, payment_state) values
+  ('00000000-0000-0000-0000-0000000040d1', 'h40d1', 'starter', 'submitted', 'held');
+insert into brief_drafts(id, order_id, n, status, deck, finished_at) values
+  (9040111, '00000000-0000-0000-0000-0000000040d1', 1, 'ready', '{"headline": "A"}', now());
+select ok(not exists (select 1 from mockup_due() where order_id = '00000000-0000-0000-0000-0000000040d1'), 'd1: not $39: not due');
+select is((select outcome from start_build('00000000-0000-0000-0000-0000000040d1', 'mockup', 'owner', null, 9040111)), 'wrong_plan',
+  'd1: not $39: wrong_plan');
+select is((select (mockup_status, (select count(*) from builds where order_id = '00000000-0000-0000-0000-0000000040d1'))::text
+  from brief_drafts where id = 9040111), '(none,0)', 'd1: no build opened, the draft untouched');
 
 -- start_build 'mockup': not_found, wrong_stage, no_draft
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000040ff', 'mockup', 'auto', null, 9040011)), 'not_found',

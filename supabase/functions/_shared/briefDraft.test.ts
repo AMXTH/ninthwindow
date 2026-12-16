@@ -1,5 +1,6 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import type { BriefDraftRow, OrderRow } from './db.ts';
+import { captureLogs } from './orderTestKit.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
 import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, checkDeck, cleanDraft, DRAFT_SCHEMA, laterItems, removeName } from './briefDraft.ts';
 
@@ -302,18 +303,28 @@ Deno.test('checkDeck scrubs the client name, emails and phone numbers from every
   assertEquals(r.headline, 'Your plants');
 });
 
-Deno.test('a draft without a valid deck fails as bad_output (cleanDraft is null)', () => {
-  assert(cleanDraft(ok(), 'Sam') !== null);
+Deno.test('a draft without a valid deck is still good, with deck null (it goes plain); deck_invalid is logged', async () => {
+  assert(cleanDraft(ok(), 'Sam')!.deck !== null);
   const { deck: _d, ...noDeck } = ok();
-  assertEquals(cleanDraft(noDeck, 'Sam'), null, 'no deck');
-  assertEquals(cleanDraft(ok({ deck: null }), 'Sam'), null, 'null deck');
-  assertEquals(cleanDraft(ok({ deck: D({ headline: 'x'.repeat(61) }) }), 'Sam'), null, 'a bad deck');
-  assertEquals(cleanDraft(ok({ deck: D({ steps: [] }) }), 'Sam'), null, 'no steps');
+  const logs = await captureLogs(() => {
+    for (const [raw, why] of [[noDeck, 'no deck'], [ok({ deck: null }), 'null deck'], [ok({ deck: D({ headline: 'x'.repeat(61) }) }), 'a bad deck'],
+      [ok({ deck: D({ steps: [] }) }), 'no steps']] as const) {
+      const r = cleanDraft(raw, 'Sam');
+      assert(r !== null, why);
+      assertEquals(r.deck, null, why);
+      assertEquals(r.brief, cleanDraft(ok(), 'Sam')!.brief, why);
+    }
+    return Promise.resolve();
+  });
+  assertEquals(logs.split('deck_invalid').length - 1, 4, 'one reason code per bad deck');
+  assert(!logs.includes('Sam'), 'nothing of the draft logged');
+  // any other unknown key still fails the draft
+  assertEquals(cleanDraft({ ...ok(), extra: 1 }, 'Sam'), null);
 });
 
 Deno.test('cleanDraft scrubs the deck with the brief', () => {
   const r = cleanDraft(ok({ deck: D({ pitch: 'Sam gets mail at sam@example.com' }) }), 'Sam')!;
-  assertEquals(r.deck.pitch, 'You gets mail at [removed]');
+  assertEquals(r.deck!.pitch, 'You gets mail at [removed]');
 });
 
 Deno.test('the prompt carries the deck line verbatim', () => {

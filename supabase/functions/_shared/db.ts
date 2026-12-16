@@ -107,7 +107,7 @@ export interface BuildRow {
   draft_id: number | null;
 }
 export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
-  | 'no_preview' | 'limit' | 'no_draft';
+  | 'no_preview' | 'limit' | 'no_draft' | 'wrong_plan';
 export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already'
   | 'sketch_ready' | 'mockup_ready';
 /** What a mockup run reports when it finished ok (0040): paths in the private `brief-mockups` bucket, and the checked theme. */
@@ -218,7 +218,7 @@ export interface BriefDeck {
 /** A checked draft from Claude, ready to store. */
 export interface DraftResult {
   brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string;
-  estimateHours: number; suggestions: string[]; deck: BriefDeck;
+  estimateHours: number; suggestions: string[]; deck: BriefDeck | null;
 }
 /** SQL queue_brief_draft (0029). draftId: the new draft (queued), or the open one / draft 1 (busy); null otherwise. */
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
@@ -465,16 +465,18 @@ export interface Db {
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
    * (R3). busy while the order has an open build. A mockup (0040) needs `draftId`: the order's newest draft, ready, with
-   * a deck (else no_draft), at stage submitted, at most 8 per order (limit); it sets the draft running. */
+   * a deck (else no_draft), at stage submitted, on a $39 order (plan basic, else wrong_plan), at most 8 per order (limit);
+   * it sets the draft running. */
   startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null, draftId?: number): Promise<{ outcome: StartOutcome; buildId: number | null }>;
   /** SQL build_run_started: starting -> running with the GitHub run id. False for any other status. */
   buildRunStarted(buildId: number, runId: number): Promise<boolean>;
   /** SQL finish_build (0023): the effect per kind (see FinishOutcome), 'reverted' on failure, or 'already' when the build
    * was not open or the order left the build's stage (the build is then failed with 'stage_changed'). */
   finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null; mockup?: MockupResult }): Promise<FinishOutcome>;
-  /** SQL mockup_due (0040): submitted, paid orders whose newest draft is ready with a deck and has no mockup yet, with no
-   * build open and fewer than 8 mockups; the 10-minute job starts one for each. */
-  mockupDue(): Promise<{ orderId: string; number: number; draftId: number }[]>;
+  /** SQL mockup_due (0040): submitted, paid $39 orders (plan basic) whose newest draft is ready with a deck and has no mockup
+   * yet, with no build open and fewer than 8 mockups; the 10-minute job starts one for each. dueAt (ISO) is the draft's
+   * auto-send time (finished_at + settings.brief_auto_hours, as brief_auto_due). */
+  mockupDue(): Promise<{ orderId: string; number: number; draftId: number; dueAt: string }[]>;
   /** A signed upload URL (Supabase's 2 hours, upsert) in the private `brief-mockups` bucket ('<orderId>/d<draftId>-b<buildId>/…'). */
   createMockupUploadUrl(path: string): Promise<string>;
   /** True when the object exists in the `brief-mockups` bucket. */
@@ -556,7 +558,7 @@ export interface Db {
   /** The clean-up row of a slug (one per slug), or null. */
   getCleanupBySlug(slug: string): Promise<CleanupRow | null>;
   /** Delete test order: removes every object of the order in the private buckets (uploads under 'orders/<id>/', briefs
-   * and note photos under '<id>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
+   * and note photos under '<id>/', brief mockups under '<id>/<run>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
   removeOrderObjects(orderId: string): Promise<number>;
   /** A 10-minute signed download URL for the handover zip (the private `handovers` bucket). */
   createHandoverUrl(path: string): Promise<string>;
@@ -1180,8 +1182,8 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       })) as FinishOutcome;
     },
     async mockupDue() {
-      const rows = (must(await sb.rpc('mockup_due')) as { order_id: string; number: number; draft_id: number }[] | null) ?? [];
-      return rows.map((r) => ({ orderId: r.order_id, number: r.number, draftId: r.draft_id }));
+      const rows = (must(await sb.rpc('mockup_due')) as { order_id: string; number: number; draft_id: number; due_at: string }[] | null) ?? [];
+      return rows.map((r) => ({ orderId: r.order_id, number: r.number, draftId: r.draft_id, dueAt: new Date(r.due_at).toISOString() }));
     },
     async createMockupUploadUrl(path) {
       const r = await sb.storage.from('brief-mockups').createSignedUploadUrl(path, { upsert: true });
@@ -1391,7 +1393,20 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         }
         throw new Error('storage_error');
       };
-      return await clear('uploads', `orders/${orderId}`) + await clear('briefs', orderId) + await clear('note-photos', orderId);
+      // brief-mockups (0040): '<orderId>/d<draftId>-b<buildId>/<file>', a folder per run: list the folders, clear each
+      const mockupDirs = async () => {
+        const list = await sb.storage.from('brief-mockups').list(orderId, { limit: 100 });
+        if (list.error) throw new Error('storage_error');
+        return (list.data ?? []).filter((f) => f.id === null).map((f) => `${orderId}/${f.name}`);
+      };
+      let mockups = 0;
+      let dirs = await mockupDirs();
+      for (let i = 0; dirs.length > 0; i++) {
+        if (i === 5) throw new Error('storage_error'); // bounded, as clear
+        for (const dir of dirs) mockups += await clear('brief-mockups', dir);
+        dirs = await mockupDirs();
+      }
+      return await clear('uploads', `orders/${orderId}`) + await clear('briefs', orderId) + await clear('note-photos', orderId) + mockups;
     },
     async createHandoverUrl(path) {
       const r = await sb.storage.from('handovers').createSignedUrl(path, 600);
@@ -2341,6 +2356,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (builds.filter((b) => b.order_id === orderId && b.kind === 'sketch').length >= 3) return no('limit');
       } else if (kind === 'mockup') {
         if (o.stage !== 'submitted') return no('wrong_stage');
+        if (o.plan !== 'basic') return no('wrong_plan'); // mockups only for the $39 start (page 6 offers the $39 version)
         const newest = briefDrafts.filter((d) => d.order_id === orderId).sort((a, b) => b.n - a.n)[0];
         if (draftId === undefined || !newest || newest.id !== draftId || newest.status !== 'ready' || newest.deck === null) return no('no_draft');
         if (builds.filter((b) => b.order_id === orderId && b.kind === 'mockup').length >= 8) return no('limit');
@@ -2395,16 +2411,18 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     },
     finishBuild: (buildId, r) => Promise.resolve(finish(buildId, r)),
     mockupDue() {
-      const out: { orderId: string; number: number; draftId: number; finished: string }[] = [];
+      const out: { orderId: string; number: number; draftId: number; dueAt: string; finished: string }[] = [];
       for (const o of orders) {
         const d = briefDrafts.filter((x) => x.order_id === o.id).sort((a, b) => b.n - a.n)[0];
-        if (o.stage !== 'submitted' || !['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) continue;
+        if (o.stage !== 'submitted' || o.plan !== 'basic' || !['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) continue;
         if (!d || d.status !== 'ready' || d.deck === null || d.mockup_status !== 'none' || isOpen(o.id)) continue;
         if (builds.filter((b) => b.order_id === o.id && b.kind === 'mockup').length >= 8) continue;
-        out.push({ orderId: o.id, number: o.number, draftId: d.id, finished: d.finished_at ?? '' });
+        const finished = d.finished_at ?? '';
+        const dueAt = new Date(new Date(finished || 0).getTime() + ownerSettings.briefAutoHours * HOUR).toISOString();
+        out.push({ orderId: o.id, number: o.number, draftId: d.id, dueAt, finished });
       }
       return Promise.resolve(out.sort((a, b) => a.finished.localeCompare(b.finished) || a.number - b.number)
-        .map(({ orderId, number, draftId }) => ({ orderId, number, draftId })));
+        .map(({ orderId, number, draftId, dueAt }) => ({ orderId, number, draftId, dueAt })));
     },
     createMockupUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/brief-mockups/${path}?token=t&upsert=true`),
     mockupObjectExists: (path) => Promise.resolve(mockupObjects.has(path)),
@@ -2755,6 +2773,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       for (const p of [...objects]) if (p.startsWith(`orders/${orderId}/`)) n += objects.delete(p) ? 1 : 0;
       for (const p of [...briefObjects.keys()]) if (p.startsWith(`${orderId}/`)) n += briefObjects.delete(p) ? 1 : 0;
       for (const p of [...notePhotos]) if (p.startsWith(`${orderId}/`)) n += notePhotos.delete(p) ? 1 : 0;
+      for (const p of [...mockupObjects.keys()]) if (p.startsWith(`${orderId}/`)) n += mockupObjects.delete(p) ? 1 : 0;
       return Promise.resolve(n);
     },
     createHandoverUrl: (path) => Promise.resolve(`https://signed.test/handovers/${path}?expiresIn=600`),

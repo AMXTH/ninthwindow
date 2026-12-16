@@ -10,6 +10,9 @@ import { hasTokenSecret, orderToken } from './orderToken.ts';
 import { dayLine, deadline, orderLink } from './orders.ts';
 import { oneLine } from './briefDraft.ts';
 
+/** A quote's items: at most 10 (owner-brief refuses more; the auto-send keeps the first 10 of the draft's). */
+export const MAX_QUOTE_ITEMS = 10;
+
 /** The owner's Path 2 quote for a brief (owner-brief checks its shape; the auto-send builds it from the draft). */
 export type QuoteBody = { hours: number; claudeCents: number; hostingCents: number; kind?: QuoteKind; items?: string[] };
 
@@ -135,17 +138,22 @@ const sameText = (a: string, b: string) => a.replace(/\r\n?/g, '\n').trim() === 
 /**
  * The designed brief (plan 2026-12-16-brief-mockups): the robot's pages 1-5 for this draft with page 6, "Your options",
  * drawn from this send's card in the mockup's colours, joined on. Only for a $39 order (plan basic: page 6 offers the $39
- * version) whose draft's mockup is ready and whose text is the draft's own, unedited (an edited brief would show old
+ * version) whose hold is active (payment_state held: page 6 says "held on your card"; a failed or expired hold goes
+ * plain), whose draft's mockup is ready and whose text is the draft's own, unedited (an edited brief would show old
  * words on the designed pages): otherwise null, and the brief goes as the plain PDF. Any failure (the robot's PDF
- * missing or unreadable, not 5 pages) logs designed_pdf_failed and is null too: a brief is never held back by a mockup.
+ * missing or unreadable, not 5 pages, page 6 not fitting one page) logs designed_pdf_failed and is null too: a brief is
+ * never held back by a mockup. A designed PDF logs its time, designed_pdf_ms <ms> (the number only), to watch Edge CPU.
  */
 async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: BriefDraftRow | null, card: OfferCard | null):
   Promise<{ pdf: Uint8Array; shots: string[] | null } | null> {
-  if (o.plan !== 'basic' || !draft || draft.mockup_status !== 'ready' || !draft.mockup_pdf_path || !draft.mockup_theme) return null;
+  if (o.plan !== 'basic' || o.payment_state !== 'held') return null;
+  if (!draft || draft.mockup_status !== 'ready' || !draft.mockup_pdf_path || !draft.mockup_theme) return null;
   if (!sameText(markdown, draft.brief_md ?? '')) return null;
   try {
+    const t0 = performance.now();
     const robot = await deps.db.downloadMockup(draft.mockup_pdf_path);
     const pdf = await designedPdf(robot, await optionsPage(card, draft.mockup_theme, o.hold_cents ?? START_CREDIT_CENTS));
+    console.log('designed_pdf_ms', Math.round(performance.now() - t0));
     return { pdf, shots: draft.mockup_shots ? [...draft.mockup_shots] : null };
   } catch {
     console.error('designed_pdf_failed');
@@ -168,8 +176,8 @@ async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: B
  * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
  * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
  *
- * The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order whose text is
- * the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
+ * The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order on an active
+ * hold whose text is the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
  * Each attempt's PDF gets its own object, briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; one send_brief refuses is
  * deleted. Then: the build plan saved, the preview refund owed, the quote frozen, the client's brief_ready or
  * brief_updated email (PDF attached, the card, the second chance on an expired hold) and text, and the order's
@@ -222,7 +230,10 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   const card: OfferCard | null = offer
     ? offerCard(offer.quote, offer.eta)
     : frozen?.eta ? offerCard(frozen.quote, frozen.eta) : null;
-  const designed = b.uploaded ? null : await designedBrief(deps, o, b.markdown!, await myDraft().catch(() => null), card);
+  const designed = b.uploaded ? null : await designedBrief(deps, o, b.markdown!, await myDraft().catch(() => {
+    console.warn('designed_draft_read_failed'); // the brief goes plain
+    return null;
+  }), card);
   const pdf = b.uploaded ?? designed?.pdf ?? await briefPdf(b.markdown!, {
     number: o.number, firstName: o.first_name, date: dayLine(now.toISOString()), offer: card,
   });

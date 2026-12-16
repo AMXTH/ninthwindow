@@ -57,7 +57,8 @@ grant execute on function
 --   run; mockup_pdf_path / mockup_shots: objects in the private `brief-mockups` bucket under
 --   '<orderId>/d<draftId>-b<buildId>/' (brief.pdf, shot-1..3.png); mockup_theme: the colours and font the robot used
 --   (checked by checkTheme in mockup.ts before it is stored).
--- start_build(..., p_draft) 'mockup': stage submitted (else wrong_stage), p_draft the order's newest draft, ready, with a
+-- start_build(..., p_draft) 'mockup': stage submitted (else wrong_stage), plan basic, the $39 start (else wrong_plan: page 6
+--   offers the $39 version, so another plan's brief always goes plain), p_draft the order's newest draft, ready, with a
 --   deck (else no_draft), fewer than 8 mockup builds of the order (else limit) -> started: app_slug set once, the draft
 --   running with this build (its earlier results cleared). busy and not_found as for every kind. Other kinds as 0029.
 -- finish_build(..., p_pdf, p_shots, p_theme) of a mockup: only the build's own draft changes, and only while this build
@@ -65,7 +66,8 @@ grant execute on function
 --   'reverted' (the draft failed, mockup_failed); the stage never moves. As for a sketch, the report is dropped
 --   ('already', build_dropped, and the draft failed) when the order has left submitted and brief. Other kinds as 0029.
 -- stop_build: as 0023, and a stopped mockup's draft is failed (it would otherwise read "running" for ever).
--- mockup_due(): the orders the 10-minute job should start a mockup for (order_id, number, draft_id): stage submitted,
+-- mockup_due(): the orders the 10-minute job should start a mockup for (order_id, number, draft_id, due_at: the draft's
+--   auto-send time, finished_at + settings.brief_auto_hours, as brief_auto_due): stage submitted, plan basic,
 --   paid as brief_auto_due (held, hold_failed, hold_expired), the newest draft ready with a deck and mockup_status none,
 --   no build starting or running, fewer than 8 mockup builds. Oldest draft first.
 -- auto_build_candidates(): as 0029, and a mockup is not a build either.
@@ -126,6 +128,8 @@ begin
 
   elsif p_kind = 'mockup' then
     if o.stage <> 'submitted' then return query select 'wrong_stage'::text, null::bigint; return; end if;
+    -- mockups only for the $39 start: page 6 offers the $39 version, so another plan's brief always goes plain
+    if o.plan is distinct from 'basic' then return query select 'wrong_plan'::text, null::bigint; return; end if;
     select * into v_newest from brief_drafts d where d.order_id = p_order order by d.n desc limit 1;
     if p_draft is null or v_newest.id is distinct from p_draft or v_newest.status <> 'ready' or v_newest.deck is null then
       return query select 'no_draft'::text, null::bigint; return;
@@ -315,15 +319,17 @@ begin
   return query select 'stopped'::text, b.run_id;
 end $$;
 
-create function public.mockup_due() returns table(order_id uuid, number int, draft_id bigint)
+create function public.mockup_due() returns table(order_id uuid, number int, draft_id bigint, due_at timestamptz)
 language plpgsql security invoker set search_path = public, pg_temp as $$
 #variable_conflict use_column
 begin
   return query
-    select o.id, o.number, d.id
+    select o.id, o.number, d.id, d.finished_at + make_interval(hours => s.brief_auto_hours)
     from orders o
+    join settings s on s.id = 1
     join lateral (select x.* from brief_drafts x where x.order_id = o.id order by x.n desc limit 1) d on true
     where o.stage = 'submitted'
+      and o.plan = 'basic'
       and o.payment_state in ('held', 'hold_failed', 'hold_expired')
       and d.status = 'ready' and d.deck is not null and d.mockup_status = 'none'
       and not exists (select 1 from builds b where b.order_id = o.id and b.status in ('starting', 'running'))

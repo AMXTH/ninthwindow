@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects, assertStringIncludes } from 'jsr:@std/assert@1';
 import { PDFArray, PDFDocument, PDFRawStream, type PDFRef } from 'npm:pdf-lib@1.17.1';
-import { designedPdf, optionsPage } from './optionsPage.ts';
+import { designedPdf, optionsPage, PAGE_ITEMS } from './optionsPage.ts';
 import { offerCard } from './offer.ts';
 import { priceQuote } from './quote.ts';
 import type { MockupTheme } from './mockup.ts';
@@ -93,6 +93,29 @@ Deno.test('optionsPage: hostile items (emoji, long words, ten of them) stay on o
   assertStringIncludes(t, 'Idea 0');
   assertStringIncludes(t, "No thanks, I'll keep my brief");
   assert(!t.includes('🌱'));
+});
+
+Deno.test('optionsPage: 14 items show the first 8 and "+6 more on your order page", on one page', async () => {
+  assertEquals(PAGE_ITEMS, 8);
+  for (const kind of ['recommended', 'full'] as const) {
+    const items = Array.from({ length: 14 }, (_, i) => `**Idea ${i + 1}** ${'word '.repeat(20)}`);
+    const pdf = await optionsPage(offerCard({ ...QUOTE, kind, items }, '2026-12-22'), THEME, 2400);
+    await letter(pdf);
+    const t = await pageText(pdf);
+    for (let i = 1; i <= 8; i++) assertStringIncludes(t, `Idea ${i}`);
+    for (let i = 9; i <= 14; i++) assert(!t.includes(`Idea ${i}`), `Idea ${i} (${kind})`);
+    assertStringIncludes(t, '+6 more on your order page');
+    assertStringIncludes(t, "No thanks, I'll keep my brief");
+  }
+  // exactly 8: no "more" line
+  const t8 = await pageText(await optionsPage(offerCard({ ...QUOTE, kind: 'full', items: Array.from({ length: 8 }, (_, i) => `Idea ${i + 1}`) }, '2026-12-22'), THEME));
+  assert(t8.includes('Idea 8') && !t8.includes('more on your order page'));
+});
+
+Deno.test('optionsPage throws options_page_overflow when even the smallest level does not fit', async () => {
+  const card = offerCard({ ...QUOTE, kind: 'full', items: ['One'] }, '2026-12-22');
+  const huge = { ...card, lines: [...Array.from({ length: 80 }, (_, i) => `Line ${i}: $1.00`), ...card.lines] };
+  await assertRejects(() => optionsPage(huge, THEME, 2400), Error, 'options_page_overflow');
 });
 
 Deno.test('designedPdf makes 6 pages', async () => {
