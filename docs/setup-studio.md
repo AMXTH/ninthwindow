@@ -685,9 +685,11 @@ and the check number.
 
 ## Brief mockups: the designed brief with pictures of the app
 
-Every brief draft now gets a **mockup**: the studio robot builds 2 or 3 still screens of the client's app, and a second
-job lays the brief out as a designed PDF in the app's own colours, with the NinthWindow logo on page 1. A $39 order's
-brief goes out as that designed PDF, with the "Your options" page added at the end. The order page shows the same
+Every brief draft of a **$39 order** now gets a **mockup**: the studio robot builds 2 or 3 still screens of the client's
+app, and a second job lays the brief out as a designed PDF in the app's own colours, with the NinthWindow logo on page 1.
+Mockups are only made for $39 orders (plan `basic`); any other order's brief stays plain. The brief goes out as that
+designed PDF, with the "Your options" page added at the end: the first picture (the hero) is on page 1, the other
+pictures on page 4, all of them small on page 5, and page 6 is **Your options**. The order page shows the same
 pictures on the brief card. If the mockup is missing, failed or still running, or you edited the draft text, the brief
 goes out as the plain PDF instead; a brief is never late because of a mockup. A mockup costs about $1 to $2 and takes
 10 to 20 minutes. It never changes an order's stage and never publishes anything.
@@ -711,15 +713,18 @@ goes out as the plain PDF instead; a brief is never late because of a mockup. A 
 
 ### What you will notice
 
-- A draft that becomes ready starts a mockup by itself within about 10 minutes (the 10-minute job). The Floor's brief
-  card shows **Mockup: making it...**, then **ready** with the pictures. The 1-hour and 30-minute reminders before the
-  auto-send end with **mockup ready** or **no mockup yet**.
-- **Send** and the auto-send use the designed PDF only when the draft is unedited, the mockup is ready and the order is
-  a $39 one. The Floor says so before you send. An edited draft goes out plain, because the pictures would show the
-  old words.
+- A draft that becomes ready starts its mockup **at once**. The 10-minute job is only a fallback: it starts one for a
+  draft whose order was busy, or after a Redraft while the old run was still going; it starts none when the brief goes
+  out by itself in under 25 minutes (it would come too late), and never starts a failed one again. The Floor's brief
+  card shows **Making the mockup…** (with **Stop the mockup**), then **Mockup ready** with the pictures, or **Mockup
+  failed**. The 1-hour and 30-minute reminders before the auto-send end with **mockup ready** or **no mockup yet**.
+- **Send** and the auto-send use the designed PDF only when the draft is unedited, the mockup is ready, the order is a
+  $39 one and its card hold is active. Once the mockup is ready, the Floor says before you send when your edits mean
+  the brief goes plain: an edited draft goes out plain, because the pictures would show the old words.
 - If the mockup fails you get the alert **Mockup failed: #n**; open the order and tap **Try the mockup again**. That
   never holds the brief back.
-- **Redraft** starts a fresh mockup so the pictures match the new words.
+- **Redraft** starts a fresh mockup so the pictures match the new words, but only before the first brief is sent:
+  after that a Redraft's brief goes plain.
 - The first real build starts from the mockup's code, like a build from a sketch.
 
 ---
@@ -729,13 +734,17 @@ goes out as the plain PDF instead; a brief is never late because of a mockup. A 
 Stripe is in test mode. Use your own phone and email as the client. Run one build at a time.
 
 - [ ] Place a test order and pay the $15 (hold the $24). Wait for the draft to be ready (about 5 minutes).
-- [ ] Wait about 15 more minutes. In the Floor, open the order: the brief card shows the mockup pictures and
-      **ready**. (Over 30 minutes with nothing: check the studio repo's Actions for a failed run.)
-- [ ] Send the brief by hand. Open the PDF from the email: page 1 has the NinthWindow logo and the app's own colours,
-      pages 2 to 5 have the pictures, and page 6 is **Your options**.
+- [ ] The mockup starts as soon as the draft is ready: the Floor's brief card shows **Making the mockup…**. Wait about
+      15 more minutes until it shows **Mockup ready** and the pictures. (Over 30 minutes with nothing: check the studio
+      repo's Actions for a failed run.)
+- [ ] Send the brief by hand. Open the PDF from the email: page 1 has the NinthWindow logo, the app's own colours and
+      the first picture, page 4 has the other pictures, page 5 shows them all small, and page 6 is **Your options**.
+- [ ] Check how long the designed send took: in Supabase, **Edge Functions**, `owner-brief`, **Logs**, find the line
+      `designed_pdf_ms` and its number (milliseconds). Tell Claude the number, and any `designed_pdf_failed` or
+      CPU-time error you see there.
 - [ ] Open the order page from the email link: the brief card shows the same pictures.
-- [ ] Place a second test order; when the draft is ready, edit a word in it before the mockup finishes or before
-      sending, then send. The brief must be the plain PDF, and the Floor must have said so first.
+- [ ] Place a second test order; wait for **Mockup ready**, then edit a word in the draft. The Floor shows the note
+      that the brief goes as the plain PDF. Send: the brief must be the plain PDF.
 - [ ] Optional: approve an order that has a ready mockup and start its build. The preview should start from the
       mockup's look.
 
