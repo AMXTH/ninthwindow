@@ -209,7 +209,7 @@ function BriefAutoHours({ hours, save }: { hours: number; save: Save }) {
   return (
     <Card className="fl-set">
       <label htmlFor={id}><h2>Brief wait (hours)</h2></label>
-      <p className="nw-sm">After a draft brief is ready, it goes to the client by itself after this many hours: 1 to 23. You get reminders at 2 hours and 30 minutes left.</p>
+      <p className="nw-sm">After a draft brief is ready, it goes to the client by itself after this many hours: 1 to 23. You get reminders at 1 hour and 30 minutes left.</p>
       <div className="nw-row">
         <input id={id} className="nw-field fl-hours" type="number" inputMode="numeric" min={1} max={23} step={1} value={value}
           onChange={(e) => { setValue(e.target.value); setNote(null); }} />

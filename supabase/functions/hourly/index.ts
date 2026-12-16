@@ -76,8 +76,8 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  * POST { job: 'brief-auto' } (Plan 4a Task 6b), every 10 minutes by pg_cron (migration 0031, invoke_brief_auto: the same
  * Vault 'hourly_url' and 'cron_secret'), runs only this step, as { ok, steps: { briefAuto } }:
  *   briefAuto   briefAutoDue (0031): each order still waiting for its first brief whose newest draft is ready, due at the
- *               draft's finish + settings.brief_auto_hours. At due - 2 h it rings brief_auto_soon:2h:<draft> "Brief goes
- *               out in 2 hours: #<n>" (not when the wait is under 2 h), at due - 30 min brief_auto_soon:30m:<draft> "...
+ *               draft's finish + settings.brief_auto_hours. At due - 1 h it rings brief_auto_soon:1h:<draft> "Brief goes
+ *               out in 1 hour: #<n>" (not when the wait is under 1 h), at due - 30 min brief_auto_soon:30m:<draft> "...
  *               in 30 minutes: #<n>", and at due it sends the draft's brief and build plan (sendBrief, auto) with the
  *               Path 2 quote { hours: estimateHours, claudeCents 1500, hostingCents 0 }: a trimmed draft offers the full
  *               version with its "Later, if you want it" bullets, one that fits the recommended version with its
@@ -521,16 +521,16 @@ async function briefAuto(deps: Deps, run: Run) {
     const now = deps.now().getTime();
     const due = new Date(row.dueAt).getTime();
     const order = { number: row.number, plan: row.plan };
-    const soon = (left: '2h' | '30m', words: string) => ring({
+    const soon = (left: '1h' | '30m', words: string) => ring({
       orderId: row.orderId, kind: 'brief_auto_soon', dedupeKey: `brief_auto_soon:${left}:${row.draftId}`, order,
       title: `Brief goes out in ${words}: #${row.number}`,
     });
     if (now < due) {
-      // the latest reminder that applies; the 2-hour one only when the wait is at least 2 hours
+      // the latest reminder that applies; the 1-hour one only when the wait is at least 1 hour
       if (now >= due - 30 * MINUTE) {
         if (await soon('30m', '30 minutes')) c.reminded++;
-      } else if (due - 2 * HOUR >= new Date(row.finishedAt).getTime()) {
-        if (await soon('2h', '2 hours')) c.reminded++;
+      } else if (due - HOUR >= new Date(row.finishedAt).getTime()) {
+        if (await soon('1h', '1 hour')) c.reminded++;
       }
       continue;
     }

@@ -16,7 +16,7 @@ update settings set brief_auto_hours = 3 where id = 1;
 -- 0035: only drafts finished since brief_auto_since are auto-sent; this test's drafts finished before the migration ran
 update settings set brief_auto_since = now() - interval '1 day' where id = 1;
 
--- orders (all paid unless said): b1 draft ready 1 h 30 min ago (due in 1 h 30 min: listed); b2 draft ready 30 min ago (due in
+-- orders (all paid unless said): b1 draft ready 2 h 10 min ago (due in 50 min: listed, 0039's 1-hour window); b2 draft ready 30 min ago (due in
 -- 2 h 30 min: not yet); b3 draft failed; b4 draft 1 ready, a Redraft running; b5 brief already sent (stage brief); b6 not
 -- paid (fee_paid); b7 Clickable preview, no sketch, no choice; b8 a preview whose $20 is already owed (listed); b9 a brief
 -- row since the draft (listed only by stage otherwise); b10 a draft ready 4 h ago (overdue: listed, first)
@@ -32,7 +32,7 @@ insert into orders(id, token_hash, plan, stage, payment_state, add_preview, prev
   ('00000000-0000-0000-0000-0000000031b9', 'h31b9', 'basic', 'submitted', 'held', false, null),
   ('00000000-0000-0000-0000-000000031b10', 'h31b10', 'basic', 'submitted', 'held', false, null);
 insert into brief_drafts(order_id, n, status, brief_md, created_at, finished_at) values
-  ('00000000-0000-0000-0000-0000000031b1', 1, 'ready', '# B1', now() - interval '95 minutes', now() - interval '90 minutes'),
+  ('00000000-0000-0000-0000-0000000031b1', 1, 'ready', '# B1', now() - interval '135 minutes', now() - interval '130 minutes'),
   ('00000000-0000-0000-0000-0000000031b2', 1, 'ready', '# B2', now() - interval '35 minutes', now() - interval '30 minutes'),
   ('00000000-0000-0000-0000-0000000031b3', 1, 'failed', null, now() - interval '5 hours', now() - interval '4 hours'),
   ('00000000-0000-0000-0000-0000000031b4', 1, 'ready', '# B4', now() - interval '5 hours', now() - interval '4 hours'),
@@ -40,7 +40,7 @@ insert into brief_drafts(order_id, n, status, brief_md, created_at, finished_at)
   ('00000000-0000-0000-0000-0000000031b5', 1, 'ready', '# B5', now() - interval '5 hours', now() - interval '4 hours'),
   ('00000000-0000-0000-0000-0000000031b6', 1, 'ready', '# B6', now() - interval '5 hours', now() - interval '4 hours'),
   ('00000000-0000-0000-0000-0000000031b7', 1, 'ready', '# B7', now() - interval '5 hours', now() - interval '4 hours'),
-  ('00000000-0000-0000-0000-0000000031b8', 1, 'ready', '# B8', now() - interval '95 minutes', now() - interval '90 minutes'),
+  ('00000000-0000-0000-0000-0000000031b8', 1, 'ready', '# B8', now() - interval '135 minutes', now() - interval '130 minutes'),
   ('00000000-0000-0000-0000-0000000031b9', 1, 'ready', '# B9', now() - interval '5 hours', now() - interval '4 hours'),
   ('00000000-0000-0000-0000-000000031b10', 1, 'ready', '# B10', now() - interval '245 minutes', now() - interval '4 hours');
 insert into briefs(order_id, version, markdown, pdf_path, counted) values
@@ -49,13 +49,13 @@ insert into briefs(order_id, version, markdown, pdf_path, counted) values
 create temp table due as
   select * from brief_auto_due() where order_id::text like '00000000-0000-0000-0000-0000000%31b%';
 select is((select array_agg(right(order_id::text, 4) order by due_at, number) from due), array['1b10', '31b1', '31b8'],
-  'listed: b10 (overdue), b1 and b8 (2 h or less left); soonest first');
+  'listed: b10 (overdue), b1 and b8 (1 h or less left); soonest first');
 select is((select due_at - finished_at from due where order_id = '00000000-0000-0000-0000-0000000031b1'), interval '3 hours',
   'due_at = the draft''s finished_at + brief_auto_hours');
 select is((select (number, plan, draft_id)::text from due where order_id = '00000000-0000-0000-0000-0000000031b1'),
   (select (o.number, o.plan, d.id)::text from orders o join brief_drafts d on d.order_id = o.id
    where o.id = '00000000-0000-0000-0000-0000000031b1'), 'carries the number, plan and draft');
-select ok(not exists (select 1 from due where order_id = '00000000-0000-0000-0000-0000000031b2'), 'b2: more than 2 h left, not yet');
+select ok(not exists (select 1 from due where order_id = '00000000-0000-0000-0000-0000000031b2'), 'b2: more than 1 h left, not yet');
 select ok(not exists (select 1 from due where order_id = '00000000-0000-0000-0000-0000000031b3'), 'b3: a failed draft is never auto-sent');
 select ok(not exists (select 1 from due where order_id = '00000000-0000-0000-0000-0000000031b4'), 'b4: the newest draft is still running');
 select ok(not exists (select 1 from due where order_id = '00000000-0000-0000-0000-0000000031b5'), 'b5: a brief already went out');
