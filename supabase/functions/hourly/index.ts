@@ -262,13 +262,16 @@ const STALE_HOURS = 3;
 
 async function staleBuilds(deps: Deps, run: Run) {
   const rows = await deps.db.failStaleBuilds(STALE_HOURS);
-  // A sketch's row says so ("Preview failed: #<n>"); a failed lookup falls back to the build wording.
+  // A sketch's or a mockup's row says so ("Preview failed: #<n>", "Mockup failed: #<n>"); a failed lookup falls back to the build wording.
   const kinds = await Promise.all(rows.map((b) => deps.db.getBuild(b.buildId).then((x) => x?.kind ?? 'build', () => 'build' as const)));
-  return raiseAll(deps, run, rows.map((b, i) => ({
-    orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
-    title: kinds[i] === 'sketch' ? `${alertTitle('sketch', FAILED_TITLE.sketch, b)} (no report)`
-      : `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
-  })));
+  return raiseAll(deps, run, rows.map((b, i) => {
+    const k = kinds[i];
+    return {
+      orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
+      title: k === 'sketch' || k === 'mockup' ? `${alertTitle(k, FAILED_TITLE[k], b)} (no report)`
+        : `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
+    };
+  }));
 }
 
 async function autoBuild(deps: Deps, run: Run) {

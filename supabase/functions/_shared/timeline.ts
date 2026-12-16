@@ -41,13 +41,13 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'stuck_hold_orphaned': return 'Stuck: a hold could not be cancelled';
     case 'build_plan_saved': return 'Build plan saved';
     case 'build_started': {
-      const what = detail.kind === 'sketch' ? 'Preview' : 'Build';
+      const what = detail.kind === 'sketch' ? 'Preview' : detail.kind === 'mockup' ? 'Mockup' : 'Build';
       const by = detail.by === 'auto' ? 'automatically' : detail.by === 'owner' ? 'by you' : null;
       return by ? `${what} started ${by}` : `${what} started`;
     }
     case 'build_ok': return 'Build finished: the preview is ready';
     case 'build_failed': return 'Build failed';
-    case 'build_stopped': return detail.kind === 'sketch' ? 'Preview stopped' : 'Build stopped';
+    case 'build_stopped': return detail.kind === 'sketch' ? 'Preview stopped' : detail.kind === 'mockup' ? 'Mockup stopped' : 'Build stopped';
     case 'build_dropped': return 'Build dropped: the order moved on';
     // plan 3a-3: Claude's drafts, example briefs, the Clickable preview (a sketch) and its $20
     case 'draft_queued': return detail.redraft === true ? 'Redraft asked' : 'Claude is drafting the brief';
@@ -58,6 +58,9 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'brief_example': return detail.on === true ? 'Brief marked as an example' : 'Brief no longer an example';
     case 'sketch_ok': return 'Preview ready';
     case 'sketch_failed': return 'Preview failed';
+    // brief mockups (plan 2026-12-16-brief-mockups): the robot's still screens for the designed brief
+    case 'mockup_ok': return 'Mockup ready';
+    case 'mockup_failed': return 'Mockup failed';
     case 'preview_refund': return detail.state === 'refunded' ? 'Preview $20 refunded' : 'Sent without the preview: $20 refund owed';
     // Plan 4a: the full (Path 2) build
     case 'path2_offered': return 'Full-version quote sent with the brief';

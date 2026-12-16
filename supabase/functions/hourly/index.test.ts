@@ -901,6 +901,27 @@ Deno.test('staleBuilds: a sketch with no report after 3 h rings "Preview failed:
   assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Preview failed: #1006 (no report)']]);
 });
 
+Deno.test('staleBuilds: a mockup with no report after 3 h rings "Mockup failed: #<n> (no report)"; the stage stays', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held', number: 1008 });
+  const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
+  await s.db.claimBriefDraft(draftId);
+  await s.db.finishBriefDraft(draftId, {
+    brief: '# Plant app', buildPlan: '## Screens', fit: 'fits', fitNote: 'Fits', title: 'Plant pal', model: 'claude-opus-5-5',
+    estimateHours: 8, suggestions: [], deck: {
+      headline: 'h', pitch: 'p', why: 'w', success: ['s'], goals: ['g'], notNow: [], failure: ['f'], steps: [{ title: 't', text: 'x' }],
+      screens: ['Today', 'Plants'],
+    },
+  });
+  assertEquals((await s.db.startBuild(o.id, 'mockup', 'auto', null, draftId)).outcome, 'started');
+  s.db.builds[0].started_at = ago(4);
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds.raised, 1);
+  assertEquals([o.stage, s.db.builds[0].status], ['submitted', 'failed']);
+  assertEquals(s.db.ownerAlerts.filter((a) => a.kind === 'build_failed').map((a) => [a.dedupe_key, a.title]),
+    [['build_failed:1', 'Mockup failed: #1008 (no report)']]);
+});
+
 Deno.test('autoBuild: an approved order whose only builds are sketches is still auto-built', async () => {
   const s = setup();
   const o = await seedOrder(s.db, AUTO({ add_preview: true, stage: 'submitted' }));

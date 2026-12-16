@@ -57,6 +57,15 @@ Deno.test('timelineText (3a-3): drafts, examples, the preview refund and sketche
   assertEquals(timelineText('build_dropped', {}), 'Build dropped: the order moved on');
 });
 
+Deno.test('timelineText (brief mockups): a mockup run in plain words', () => {
+  assertEquals(timelineText('mockup_ok', { build: 3, draft: 2, shots: 3 }), 'Mockup ready');
+  assertEquals(timelineText('mockup_failed', { build: 3, draft: 2, summary: 'bad_mockup' }), 'Mockup failed');
+  assertEquals(timelineText('build_started', { kind: 'mockup', by: 'auto' }), 'Mockup started automatically');
+  assertEquals(timelineText('build_started', { kind: 'mockup', by: 'owner' }), 'Mockup started by you');
+  assertEquals(timelineText('build_stopped', { kind: 'mockup' }), 'Mockup stopped');
+  assertEquals(timelineText('build_started', { kind: 'build', by: 'owner' }), 'Build started by you');
+});
+
 Deno.test('timelineText: the halfway check, the client\'s stop (with where they stopped) and the finished app (0038)', () => {
   assertEquals(timelineText('path2_halfway', { job: 1 }), 'Halfway check sent: second half asked for');
   assertEquals(timelineText('path2_stopped', { job: 1, by: 'client', from: 'in_progress' }),

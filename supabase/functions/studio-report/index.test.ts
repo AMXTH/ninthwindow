@@ -1,6 +1,8 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
 import { makeHandler } from './index.ts';
+import type { BriefDeck, DraftResult } from '../_shared/db.ts';
+import type { MockupTheme } from '../_shared/mockup.ts';
 
 const KEY = 'studio-key-abcdefghijklmnopqrstuvwxyz0123456';
 const req = (body: unknown, key = KEY) => new Request('https://x/fn', {
@@ -313,4 +315,120 @@ Deno.test('studio-report: a failed sketch keeps the stage and the last good sket
   const res = await h(req({ buildId: 1, event: 'finished', ok: false, summary: 'tests failed' }));
   assertEquals([res.status, o.stage, o.sketch_url, s.db.builds[0].status], [200, 'submitted', `https://sketch.${o.app_slug}.pages.dev`, 'failed']);
   assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Preview failed: #1006']]);
+});
+
+// ---- Plan 2026-12-16-brief-mockups Task M3: a mockup report ----
+const DECK: BriefDeck = {
+  headline: 'Water your plants on time', pitch: 'A calm app.', why: 'You forget.', success: ['Never miss'], goals: ['See today'],
+  notNow: [], failure: ['Still forget'], steps: [{ title: 'Add', text: 'Add plants.' }], screens: ['Today', 'Plants'],
+};
+const DRAFT: DraftResult = { brief: '# Plant app', buildPlan: '## Screens', fit: 'fits', fitNote: 'Fits', title: 'Plant pal',
+  model: 'claude-opus-5-5', estimateHours: 8, suggestions: [], deck: DECK };
+const THEME: MockupTheme = { bg: '#f7f3ea', surface: '#ffffff', text: '#1d2b1f', muted: '#6b7a6d', accent: '#2e7d4f', font: 'system-rounded' };
+const PNG = new Uint8Array([137, 80, 78, 71]);
+
+/** A submitted order (#1007) with a ready draft and a running mockup for it; every object already uploaded. */
+async function mockupSetup(screens = DECK.screens) {
+  const s = setupOwner({ env: { STUDIO_KEY: KEY } });
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held', number: 1007 });
+  const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
+  await s.db.claimBriefDraft(draftId);
+  await s.db.finishBriefDraft(draftId, { ...DRAFT, deck: { ...DECK, screens } });
+  const { buildId } = await s.db.startBuild(o.id, 'mockup', 'auto', null, draftId);
+  const prefix = `${o.id}/d${draftId}-b${buildId}`;
+  const mockup = { pdf: `${prefix}/brief.pdf`, shots: screens.map((_, i) => `${prefix}/shot-${i + 1}.png`), theme: THEME };
+  for (const p of [mockup.pdf, ...mockup.shots]) s.db.mockupObjects.set(p, PNG);
+  const draft = () => s.db.briefDrafts.find((d) => d.id === draftId)!;
+  return { s, o, h: makeHandler(s.deps), buildId: buildId!, draftId, prefix, mockup, draft };
+}
+const mockupReq = (buildId: number, mockup: unknown) =>
+  req({ buildId, event: 'finished', ok: true, commit: COMMIT, summary: 'two screens', mockup });
+
+Deno.test('studio-report: a good mockup report readies its draft (paths, theme) with no preview, no alert and no client message', async () => {
+  const { s, o, h, buildId, mockup, draft } = await mockupSetup();
+  const res = await h(mockupReq(buildId, mockup));
+  assertEquals([res.status, await res.json()], [200, { ok: true }]);
+  const d = draft();
+  assertEquals([d.mockup_status, d.mockup_pdf_path, d.mockup_shots, d.mockup_theme], ['ready', mockup.pdf, mockup.shots, THEME]);
+  assertEquals([o.stage, s.db.builds[0].status, s.db.builds[0].preview_url, s.db.builds[0].summary], ['submitted', 'ok', null, 'two screens']);
+  assertEquals(s.db.ownerAlerts.length, 0, 'the Floor shows it');
+  assertEquals(s.calls.filter((c) => /resend|twilio/.test(c.url)).length, 0);
+  const again = await h(mockupReq(buildId, mockup));
+  assertEquals([again.status, await again.json()], [200, { already: true }]);
+});
+
+Deno.test('studio-report: three screens need three shots', async () => {
+  const { h, buildId, mockup, draft } = await mockupSetup(['Today', 'Plants', 'Settings']);
+  assertEquals(mockup.shots.length, 3);
+  assertEquals((await h(mockupReq(buildId, mockup))).status, 200);
+  assertEquals(draft().mockup_shots, mockup.shots);
+});
+
+Deno.test('studio-report: a report with a path under another build\'s prefix is bad_mockup', async () => {
+  const { s, h, buildId, draftId, o, mockup, draft } = await mockupSetup();
+  const other = `${o.id}/d${draftId}-b${buildId + 1}`;
+  for (const p of [`${other}/brief.pdf`, `${other}/shot-1.png`]) s.db.mockupObjects.set(p, PNG);
+  const res = await h(mockupReq(buildId, { ...mockup, pdf: `${other}/brief.pdf`, shots: [`${other}/shot-1.png`, mockup.shots[1]] }));
+  assertEquals([res.status, await res.json()], [200, { ok: false, error: 'bad_mockup' }]);
+  assertEquals([s.db.builds[0].status, s.db.builds[0].summary, draft().mockup_status, draft().mockup_pdf_path], ['failed', 'bad_mockup', 'failed', null]);
+});
+
+Deno.test('studio-report: every other bad mockup is bad_mockup: wrong count, order, names, missing object, bad theme, none', async () => {
+  const cases: [string, (m: { pdf: string; shots: string[]; theme: MockupTheme }, prefix: string, orderId: string) => unknown][] = [
+    ['no mockup', () => undefined],
+    ['not an object', () => 'brief.pdf'],
+    ['an array', (m) => [m.pdf]],
+    ['one shot', (m) => ({ ...m, shots: m.shots.slice(0, 1) })],
+    ['an extra shot', (m, p) => ({ ...m, shots: [...m.shots, `${p}/shot-3.png`] })],
+    ['shots out of order', (m) => ({ ...m, shots: [...m.shots].reverse() })],
+    ['another order\'s prefix', (m, p, id) => ({ ...m, pdf: m.pdf.replace(id, crypto.randomUUID()) })],
+    ['another draft\'s prefix', (m) => ({ ...m, pdf: m.pdf.replace(/\/d\d+-/, '/d99-') })],
+    ['a renamed pdf', (m, p) => ({ ...m, pdf: `${p}/other.pdf` })],
+    ['a path that climbs', (m, p) => ({ ...m, pdf: `${p}/../brief.pdf` })],
+    ['shots not strings', (m) => ({ ...m, shots: [1, 2] })],
+    ['a bad colour', (m) => ({ ...m, theme: { ...m.theme, accent: 'red' } })],
+    ['a web font', (m) => ({ ...m, theme: { ...m.theme, font: 'Inter' } })],
+    ['an extra theme key', (m) => ({ ...m, theme: { ...m.theme, url: 'https://x' } })],
+    ['no theme', (m) => ({ pdf: m.pdf, shots: m.shots })],
+  ];
+  for (const [name, make] of cases) {
+    const { s, o, h, buildId, mockup, prefix, draft } = await mockupSetup();
+    const res = await h(mockupReq(buildId, make(mockup, prefix, o.id)));
+    assertEquals([res.status, await res.json()], [200, { ok: false, error: 'bad_mockup' }], name);
+    assertEquals([s.db.builds[0].summary, draft().mockup_status], ['bad_mockup', 'failed'], name);
+  }
+  // an object that was never uploaded
+  const { s, h, buildId, mockup, draft } = await mockupSetup();
+  s.db.mockupObjects.delete(mockup.shots[1]);
+  assertEquals(await (await h(mockupReq(buildId, mockup))).json(), { ok: false, error: 'bad_mockup' });
+  assertEquals(draft().mockup_status, 'failed');
+});
+
+Deno.test('studio-report: a mockup failure rings Mockup failed: #<n> (a bad report or the robot\'s own ok false); the stage stays', async () => {
+  const bad = await mockupSetup();
+  await bad.h(mockupReq(bad.buildId, { ...bad.mockup, theme: null }));
+  assertEquals(bad.s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', `build_failed:${bad.buildId}`, 'Mockup failed: #1007']]);
+  assertEquals(bad.o.stage, 'submitted');
+  const failed = await mockupSetup();
+  const res = await failed.h(req({ buildId: failed.buildId, event: 'finished', ok: false, summary: 'tests failed' }));
+  assertEquals([res.status, await res.json()], [200, { ok: true }]);
+  assertEquals(failed.s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', `build_failed:${failed.buildId}`, 'Mockup failed: #1007']]);
+  assertEquals([failed.o.stage, failed.draft().mockup_status, failed.s.db.builds[0].summary], ['submitted', 'failed', 'tests failed']);
+});
+
+Deno.test('studio-report: a storage error while checking a mockup is 500 and the build stays open (the robot reports again)', async () => {
+  const { s, h, buildId, mockup } = await mockupSetup();
+  s.db.mockupObjectExists = () => Promise.reject(new Error('storage_error'));
+  const res = await h(mockupReq(buildId, mockup));
+  assertEquals(res.status, 500);
+  await res.body?.cancel();
+  assertEquals([s.db.builds[0].status, s.db.ownerAlerts.length], ['starting', 0]);
+});
+
+Deno.test('studio-report: a mockup on an order that moved on is already: the draft fails, no alert', async () => {
+  const { s, o, h, buildId, mockup, draft } = await mockupSetup();
+  o.stage = 'approved';
+  const res = await h(mockupReq(buildId, mockup));
+  assertEquals([res.status, await res.json()], [200, { already: true }]);
+  assertEquals([s.db.builds[0].status, draft().mockup_status, s.db.ownerAlerts.length], ['failed', 'failed', 0]);
 });

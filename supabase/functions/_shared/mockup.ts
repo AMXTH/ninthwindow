@@ -27,3 +27,10 @@ export function checkTheme(v: unknown): MockupTheme | null {
     font: o.font as MockupFont,
   };
 }
+
+/** A mockup run's storage paths in `brief-mockups` (studio-order hands out upload URLs for them, studio-report accepts
+ * exactly these): the robot's PDF and one shot per screen, in screen order, under `<orderId>/d<draftId>-b<buildId>/`. */
+export function mockupPaths(orderId: string, draftId: number, buildId: number, screens: number): { pdf: string; shots: string[] } {
+  const prefix = `${orderId.toLowerCase()}/d${draftId}-b${buildId}`;
+  return { pdf: `${prefix}/brief.pdf`, shots: Array.from({ length: screens }, (_, i) => `${prefix}/shot-${i + 1}.png`) };
+}
