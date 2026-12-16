@@ -459,3 +459,26 @@ Deno.test('studio-order: a mockup whose draft has no deck of 2-3 screens, or is 
   s.db.briefDrafts.splice(s.db.briefDrafts.indexOf(d), 1);
   assertEquals(await ask(s, { buildId }), [409, { error: 'no_draft' }]);
 });
+
+Deno.test('studio-order: a first build after an ok mockup is fromSketch, and the mockup\'s note is never a sketch note', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  await s.db.finishBuild(buildId, OK(SKETCH));
+  const again = await s.db.startBuild(o.id, 'mockup', 'owner', 'Try warmer colours', draftId);
+  await s.db.finishBuild(again.buildId!, OK(SKETCH));
+  o.stage = 'approved';
+  const { buildId: id } = await s.db.startBuild(o.id, 'build', 'owner', null);
+  const [st, body] = await ask(s, { buildId: id! });
+  assertEquals(st, 200, JSON.stringify(body));
+  assertEquals([body.firstBuild, body.fromSketch, body.sketchNotes], [true, true, []]);
+});
+
+Deno.test('studio-order: a first build after only a failed mockup starts from the template', async () => {
+  const s = setup();
+  const { o, buildId } = await mockupSeed(s);
+  await s.db.finishBuild(buildId, FAIL);
+  o.stage = 'approved';
+  const { buildId: id } = await s.db.startBuild(o.id, 'build', 'owner', null);
+  const body = (await ask(s, { buildId: id! }))[1];
+  assertEquals([body.firstBuild, body.fromSketch], [true, false]);
+});

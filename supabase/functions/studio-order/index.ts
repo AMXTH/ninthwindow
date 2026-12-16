@@ -180,11 +180,12 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow, draft?: Bri
  */
 async function sketchPart(deps: Deps, o: OrderRow, build: BuildRow, firstBuild: boolean) {
   if (!firstBuild) return { fromSketch: false };
-  const sketches = (await deps.db.listBuilds(o.id))
-    .filter((b) => b.kind === 'sketch' && b.status === 'ok' && b.id < build.id)
+  // An ok mockup counts like an ok sketch (its code is the start), but its note is a retry hint, never a sketch note.
+  const earlier = (await deps.db.listBuilds(o.id))
+    .filter((b) => (b.kind === 'sketch' || b.kind === 'mockup') && b.status === 'ok' && b.id < build.id)
     .sort((a, b) => a.id - b.id);
-  if (sketches.length === 0) return { fromSketch: false };
-  const sketchNotes = sketches.map((b) => (b.note ?? '').trim()).filter((n) => n !== '');
+  if (earlier.length === 0) return { fromSketch: false };
+  const sketchNotes = earlier.filter((b) => b.kind === 'sketch').map((b) => (b.note ?? '').trim()).filter((n) => n !== '');
   return { fromSketch: true, sketchNotes };
 }
 
