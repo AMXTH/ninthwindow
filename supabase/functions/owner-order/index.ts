@@ -481,8 +481,9 @@ export function makeHandler(deps: Deps) {
       deps.db.path2Job(o.id),
       deps.db.path2Busy(),
     ]);
-    // the latest build that is not a sketch (sketches have their own list below); listBuilds is oldest first
-    const build = builds.filter((x) => x.kind !== 'sketch').at(-1) ?? null;
+    // the latest build that is not a sketch (sketches have their own list below) or a mockup (shown on its draft, 0040);
+    // listBuilds is oldest first
+    const build = builds.filter((x) => x.kind !== 'sketch' && x.kind !== 'mockup').at(-1) ?? null;
     const rounds = await Promise.all(roundRows.map(async (r) => ({
       id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
       notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({

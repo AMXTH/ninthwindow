@@ -194,6 +194,7 @@ Deno.test('createDb: draft and preview rpc names, arguments and row mapping', as
     id: 7, order_id: 'o1', n: 2, status: 'ready', brief_md: '# B', build_plan: '## P', fit: 'fits', fit_note: 'Fits', title: 'T',
     owner_note: 'simpler', model: 'claude-opus-5-5', error_code: null, attempts: 1, created_at: 'c', started_at: 's', finished_at: 'f',
     estimate_hours: 8, suggestions: ['**A**: b', '**C**: d'], deck: DECK,
+    mockup_status: 'none', mockup_build_id: null, mockup_pdf_path: null, mockup_shots: null, mockup_theme: null,
   };
   const replies: Record<string, unknown> = {
     queue_brief_draft: [{ outcome: 'busy', draft_id: 7 }],

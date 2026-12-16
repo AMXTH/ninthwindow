@@ -225,7 +225,7 @@ Deno.test('owner-order: handover is null until ready; then readyAt, the auto-sen
   // the zip's contents: the first build (ok, id 1) and delivered round 1 (its last ok round build, id 3; id 2 was a failed try)
   const build = (id: number, kind: 'build' | 'round', status: 'ok' | 'failed', round_ids: number[]) => ({
     id, order_id: o.id, kind, from_stage: 'delivered', started_by: 'owner' as const, status, run_id: null, note: null, preview_url: null,
-    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null,
+    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null, draft_id: null,
   });
   s.db.builds.push(build(1, 'build', 'ok', []), build(2, 'round', 'failed', [7]), build(3, 'round', 'ok', [7]));
   s.db.rounds.push(
@@ -506,6 +506,7 @@ Deno.test('cancel_refund: a build report that lands after the cancel changes not
     m.s.db.builds.push({
       id: 7, order_id: o.id, kind: 'build', from_stage: 'testing', started_by: 'owner', status: 'running', run_id: 70, note: null,
       preview_url: null, commit_sha: null, summary: null, started_at: '2026-12-06T09:00:00.000Z', finished_at: null, round_ids: [], purpose: null,
+      draft_id: null,
     });
     return ok();
   });
@@ -668,6 +669,17 @@ Deno.test('owner-order: build ignores sketches (null with only sketches; the rea
   body = await (await call(s, { orderId: o.id })).json();
   assertEquals([body.build.id, body.build.kind, body.build.status], [3, 'build', 'starting']);
   assertEquals(body.sketches.map((x: { id: number }) => x.id), [2, 1]);
+});
+
+Deno.test('owner-order: build ignores mockups (0040): null with only a mockup', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  const id = (await s.db.startBuild(o.id, 'mockup', 'auto', null, d)).buildId!;
+  await s.db.finishBuild(id, { ok: true, previewUrl: null, commit: null, summary: null,
+    mockup: { pdf: 'p/brief.pdf', shots: ['p/shot-1.png', 'p/shot-2.png'], theme: { bg: '#ffffff', surface: '#ffffff', text: '#000000', muted: '#666666', accent: '#ff0000', font: 'system-sans' } } });
+  const body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.build, body.sketches], [null, []]);
 });
 
 Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {

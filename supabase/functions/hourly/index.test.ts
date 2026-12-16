@@ -668,7 +668,7 @@ Deno.test('handoverSend: never while a build is open on the order (a handover bu
   const o = await seedOrder(s.db, READY(7));
   s.db.builds.push({
     id: 1, order_id: o.id, kind: 'handover', from_stage: 'delivered', started_by: 'owner', status: 'running', run_id: 5, note: null,
-    preview_url: null, commit_sha: null, summary: null, started_at: ago(1), finished_at: null, round_ids: [], purpose: null,
+    preview_url: null, commit_sha: null, summary: null, started_at: ago(1), finished_at: null, round_ids: [], purpose: null, draft_id: null,
   });
   const r = await run(s);
   assertEquals(r.body.steps.handoverSend, { started: 0, failed: 0, skipped: 0 });
@@ -933,7 +933,8 @@ async function autoOrder(s: ReturnType<typeof setup>, finished: Date, over: Reco
     id: s.db.briefDrafts.length + 1, order_id: o.id, n: 1, status: 'ready', brief_md: TRIMMED_MD, build_plan: 'Look: calm\n\n## Screens',
     fit: 'trimmed', fit_note: 'Trimmed', title: 'Plant pal', owner_note: null, model: 'claude-opus-5-5', error_code: null, attempts: 1,
     created_at: new Date(finished.getTime() - 5 * M).toISOString(), started_at: new Date(finished.getTime() - 4 * M).toISOString(),
-    finished_at: finished.toISOString(), estimate_hours: 5, suggestions: [], deck: null, ...over,
+    finished_at: finished.toISOString(), estimate_hours: 5, suggestions: [], deck: null,
+    mockup_status: 'none', mockup_build_id: null, mockup_pdf_path: null, mockup_shots: null, mockup_theme: null, ...over,
   });
   return o;
 }

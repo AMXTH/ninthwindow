@@ -22,7 +22,7 @@ function setup(respond: () => Response | Error, env: Record<string, string> = {}
 }
 
 Deno.test('constants', () => {
-  assertEquals(WORKFLOW_FOR, { build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml' });
+  assertEquals(WORKFLOW_FOR, { build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml', mockup: 'build.yml' });
   assert(SLUG.test('nw-abcdefghij'));
   assert(!SLUG.test('nw-abcdefghi'));
 });
@@ -152,11 +152,13 @@ Deno.test('startAndDispatch: a refused deliver dispatch fails the build row only
 Deno.test('FAILED_TITLE names each kind of failure', () => {
   assertEquals(FAILED_TITLE, {
     build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Preview failed',
+    mockup: 'Mockup failed',
   });
 });
 
 Deno.test('alertTitle: a sketch names the order only ("Preview failed: #1006"); other kinds add the plan', () => {
   assertEquals(alertTitle('sketch', 'Preview failed', { number: 1006, plan: 'two_weeks' }), 'Preview failed: #1006');
+  assertEquals(alertTitle('mockup', 'Mockup failed', { number: 1006, plan: 'two_weeks' }), 'Mockup failed: #1006');
   assertEquals(alertTitle('build', 'Build failed', { number: 1006, plan: 'two_weeks' }), 'Build failed: #1006 two_weeks');
   assertEquals(alertTitle('build', 'Build failed', { number: 1006, plan: null }), 'Build failed: #1006');
 });

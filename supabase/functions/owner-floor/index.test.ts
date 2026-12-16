@@ -143,3 +143,17 @@ Deno.test('owner-floor (3a-3): a sketch made before approval does not clear the 
   const body = await (await get(s)).json();
   assertEquals(body.queues.builds.map((x: { autoStartsAt: string | null }) => x.autoStartsAt), ['2026-12-05T16:00:00.000Z']);
 });
+
+Deno.test('owner-floor (0040): a mockup made before approval does not clear the Builds queue\'s auto-start time either', async () => {
+  const s = setupOwner();
+  s.db.settings.auto_build_hours = 6;
+  const o = await seedOrder(s.db, { number: 25, stage: 'approved', payment_state: 'captured', approved_at: '2026-12-05T10:00:00.000Z',
+    build_due_at: '2026-12-07T10:00:00.000Z' });
+  s.db.builds.push({
+    id: 1, order_id: o.id, kind: 'mockup', from_stage: 'submitted', started_by: 'auto', status: 'ok', run_id: 3, note: null, preview_url: null,
+    commit_sha: null, summary: null, started_at: '2026-12-05T08:00:00.000Z', finished_at: '2026-12-05T08:20:00.000Z', round_ids: [], purpose: null,
+    draft_id: 1,
+  });
+  const body = await (await get(s)).json();
+  assertEquals(body.queues.builds.map((x: { autoStartsAt: string | null }) => x.autoStartsAt), ['2026-12-05T16:00:00.000Z']);
+});

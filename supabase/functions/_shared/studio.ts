@@ -7,18 +7,20 @@ import { secretMatches } from './cron.ts';
  * The studio workflow for each kind of build: Claude's runs in build.yml (a sketch too: the Clickable preview, plan 3a-3),
  * the redeploys and the handover in ops.yml (R2, R4).
  */
-export type StudioKind = 'build' | 'round' | 'deliver' | 'handover' | 'sketch';
+export type StudioKind = 'build' | 'round' | 'deliver' | 'handover' | 'sketch' | 'mockup';
 export const WORKFLOW_FOR: Record<StudioKind, 'build.yml' | 'ops.yml'> = {
-  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml',
+  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml', mockup: 'build.yml',
 };
 /** What failed, by build kind: the head of the owner's build_failed alert title (dispatch failures and the robot's reports). */
 export const FAILED_TITLE: Record<StudioKind, string> = {
   build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Preview failed',
+  mockup: 'Mockup failed',
 };
 
-/** An owner alert title for a build of `kind`: `<head>: #<n> <plan>`; a sketch's names the order only (`Preview ready: #1006`). */
+/** An owner alert title for a build of `kind`: `<head>: #<n> <plan>`; a sketch's or a mockup's names the order only
+ * (`Preview ready: #1006`, `Mockup failed: #1006`). */
 export function alertTitle(kind: BuildKind, head: string, o: { number: number; plan: string | null }): string {
-  return (kind === 'sketch' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
+  return (kind === 'sketch' || kind === 'mockup' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
 }
 export const SLUG = /^nw-[a-z]{10}$/;
 
