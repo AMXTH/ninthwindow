@@ -933,7 +933,7 @@ async function autoOrder(s: ReturnType<typeof setup>, finished: Date, over: Reco
     id: s.db.briefDrafts.length + 1, order_id: o.id, n: 1, status: 'ready', brief_md: TRIMMED_MD, build_plan: 'Look: calm\n\n## Screens',
     fit: 'trimmed', fit_note: 'Trimmed', title: 'Plant pal', owner_note: null, model: 'claude-opus-5-5', error_code: null, attempts: 1,
     created_at: new Date(finished.getTime() - 5 * M).toISOString(), started_at: new Date(finished.getTime() - 4 * M).toISOString(),
-    finished_at: finished.toISOString(), estimate_hours: 5, suggestions: [], ...over,
+    finished_at: finished.toISOString(), estimate_hours: 5, suggestions: [], deck: null, ...over,
   });
   return o;
 }

@@ -1,4 +1,4 @@
-import type { BriefDraftRow, Deps, DraftResult, ExampleBrief, OrderRow } from './db.ts';
+import type { BriefDeck, BriefDraftRow, Deps, DraftResult, ExampleBrief, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
 import { MAX_BRIEF_CHARS } from './markdown.ts';
 import { refLinks } from './orderRefs.ts';
@@ -35,8 +35,34 @@ export const DRAFT_SCHEMA = {
     title: { type: 'string', description: "The app's working name." },
     estimateHours: { type: 'integer', description: "The owner's hours for the quoted job, 1 to 60." },
     suggestions: { type: 'array', items: { type: 'string' }, description: '2 or 3 additions when the idea fits; empty when trimmed.' },
+    deck: {
+      type: 'object',
+      description: 'The brief cut into short pieces for the designed PDF.',
+      properties: {
+        headline: { type: 'string', description: 'At most 60 characters.' },
+        pitch: { type: 'string', description: 'At most 280 characters.' },
+        why: { type: 'string', description: 'At most 400 characters.' },
+        success: { type: 'array', items: { type: 'string' }, description: '3 or 4 items, each at most 120 characters.' },
+        goals: { type: 'array', items: { type: 'string' }, description: '2 to 5 items, each at most 120 characters.' },
+        notNow: { type: 'array', items: { type: 'string' }, description: '0 to 5 items, each at most 120 characters.' },
+        failure: { type: 'array', items: { type: 'string' }, description: '2 to 4 items, each at most 120 characters.' },
+        steps: {
+          type: 'array',
+          description: '3 to 5 steps.',
+          items: {
+            type: 'object',
+            properties: { title: { type: 'string', description: 'At most 40 characters.' }, text: { type: 'string', description: 'At most 160 characters.' } },
+            required: ['title', 'text'],
+            additionalProperties: false,
+          },
+        },
+        screens: { type: 'array', items: { type: 'string' }, description: '2 or 3 screen names from the build plan, each at most 40 characters.' },
+      },
+      required: ['headline', 'pitch', 'why', 'success', 'goals', 'notNow', 'failure', 'steps', 'screens'],
+      additionalProperties: false,
+    },
   },
-  required: ['brief', 'buildPlan', 'fit', 'fitNote', 'title', 'estimateHours', 'suggestions'],
+  required: ['brief', 'buildPlan', 'fit', 'fitNote', 'title', 'estimateHours', 'suggestions', 'deck'],
   additionalProperties: false,
 };
 
@@ -62,6 +88,7 @@ The other fields:
 - "title": the app's working name, a few words.
 - estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. The owner builds with Claude Code, so jobs go fast: most quoted jobs take 5 to 12 hours, about 10 is typical for a trimmed idea, 3 to 6 for an idea that fits, and only a large multi-user system goes past 20. 1 to 24.
 - suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed.
+- deck: the same brief cut into short pieces for a designed PDF, in the client's terms, no new features; screens: 2 or 3 of the build plan's main screens to show as mockups, the hero gadget's screen first.
 
 When the data holds an owner note and a previous draft, write a new draft that follows the note, within these rules.
 
@@ -197,8 +224,50 @@ export function laterItems(md: string): string[] {
     .map((x) => (x.length > MAX_SUGGESTION ? `${x.slice(0, MAX_SUGGESTION - 1).trimEnd()}…` : x));
 }
 
+const DECK_KEYS = 'failure,goals,headline,notNow,pitch,screens,steps,success,why';
+const DECK_MAX = { headline: 60, pitch: 280, why: 400, item: 120, stepTitle: 40, stepText: 160, screen: 40 };
+
 /**
- * Checks Claude's answer (the five string fields, estimateHours and suggestions, nothing else; lengths; fit) and cleans
+ * Checks the deck (the brief cut into pieces for the designed PDF) and cleans it: every string trimmed, collapsed to one
+ * line, with emails and phone numbers and the client's first name out (as for the brief). Limits: headline 60, pitch 280,
+ * why 400; success 3-4, goals 2-5, notNow 0-5, failure 2-4 items of at most 120; steps 3-5 (title 40, text 160); screens
+ * 2-3 names of at most 40. Null when anything is off, an empty string included (also after the scrub).
+ */
+export function checkDeck(v: unknown, firstName = ''): BriefDeck | null {
+  if (!isObj(v) || Object.keys(v).sort().join(',') !== DECK_KEYS) return null;
+  const one = (x: unknown, max: number): string | null => {
+    if (typeof x !== 'string') return null;
+    const t = oneLine(removeName(scrubOutput(oneLine(x)), firstName));
+    return t && t.length <= max ? t : null;
+  };
+  const list = (x: unknown, min: number, max: number, len: number): string[] | null => {
+    if (!Array.isArray(x) || x.length < min || x.length > max) return null;
+    const out = x.map((i) => one(i, len));
+    return out.every((i): i is string => i !== null) ? out : null;
+  };
+  const headline = one(v.headline, DECK_MAX.headline);
+  const pitch = one(v.pitch, DECK_MAX.pitch);
+  const why = one(v.why, DECK_MAX.why);
+  const success = list(v.success, 3, 4, DECK_MAX.item);
+  const goals = list(v.goals, 2, 5, DECK_MAX.item);
+  const notNow = list(v.notNow, 0, 5, DECK_MAX.item);
+  const failure = list(v.failure, 2, 4, DECK_MAX.item);
+  const screens = list(v.screens, 2, 3, DECK_MAX.screen);
+  if (!Array.isArray(v.steps) || v.steps.length < 3 || v.steps.length > 5) return null;
+  const steps: { title: string; text: string }[] = [];
+  for (const st of v.steps) {
+    if (!isObj(st) || Object.keys(st).sort().join(',') !== 'text,title') return null;
+    const title = one(st.title, DECK_MAX.stepTitle);
+    const text = one(st.text, DECK_MAX.stepText);
+    if (title === null || text === null) return null;
+    steps.push({ title, text });
+  }
+  if (headline === null || pitch === null || why === null || !success || !goals || !notNow || !failure || !screens) return null;
+  return { headline, pitch, why, success, goals, notNow, failure, steps, screens };
+}
+
+/**
+ * Checks Claude's answer (the five string fields, estimateHours and suggestions and the deck, nothing else; lengths; fit) and cleans
  * it: scrubOutput (emails and phone numbers; code, arrows, quotes and number lists kept) and the client's first name out
  * of every text. A trimmed draft must end with the Later section and has no suggestions; one that fits has 2 or 3, each
  * 1 to 120 characters. estimateHours is a whole number, 1 to 60, cut to 24 (MAX_DRAFT_HOURS). Null when anything is off. `model` is left '' for the
@@ -207,7 +276,7 @@ export function laterItems(md: string): string[] {
 export function cleanDraft(raw: unknown, firstName: string): DraftResult | null {
   if (!isObj(raw)) return null;
   const keys = Object.keys(raw).sort().join(',');
-  if (keys !== 'brief,buildPlan,estimateHours,fit,fitNote,suggestions,title') return null;
+  if (keys !== 'brief,buildPlan,deck,estimateHours,fit,fitNote,suggestions,title') return null;
   const { brief, buildPlan, fit, fitNote, title, estimateHours, suggestions } = raw;
   if (typeof brief !== 'string' || typeof buildPlan !== 'string' || typeof fitNote !== 'string' || typeof title !== 'string') return null;
   if (fit !== 'fits' && fit !== 'trimmed') return null;
@@ -218,6 +287,8 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   const tips = (suggestions as string[]).map((x) => oneLine(removeName(scrubOutput(oneLine(x)), firstName)));
   if (fit === 'trimmed' ? tips.length !== 0 : tips.length < 2 || tips.length > 3) return null;
   if (tips.some((x) => !x || x.length > MAX_SUGGESTION)) return null;
+  const deck = checkDeck(raw.deck, firstName);
+  if (!deck) return null;
   const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();
   const out = { brief: fix(brief), buildPlan: fix(buildPlan), fitNote: fix(fitNote), title: fix(title) };
   if (!out.brief || out.brief.length > MAX_BRIEF_CHARS) return null;
@@ -227,7 +298,7 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   if (out.brief !== brief.trim() || out.buildPlan !== buildPlan.trim() || out.fitNote !== fitNote.trim() || out.title !== title.trim()) {
     console.warn('draft_scrubbed'); // a reason code only
   }
-  return { ...out, fit, estimateHours: Math.min(estimateHours, MAX_DRAFT_HOURS), suggestions: tips, model: '' };
+  return { ...out, fit, estimateHours: Math.min(estimateHours, MAX_DRAFT_HOURS), suggestions: tips, deck, model: '' };
 }
 
 /** The owner's alert for a draft that failed (shared by brief-draft and the hourly job): "Draft failed: write it in the Claude app: #<n>". */

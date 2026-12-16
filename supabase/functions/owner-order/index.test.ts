@@ -588,8 +588,16 @@ Deno.test('delete_test: busy while a build is open (nothing removed); a storage 
 
 // ---------- Plan 3a-3 Task 6: drafts, Redraft, examples, the preview's money ----------
 
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5',
-  estimateHours: 12, suggestions: [] };
+  estimateHours: 12, suggestions: [], deck: DECK };
 /** A finished draft of the order: queued, claimed, then ready (or failed with an error code). */
 async function draft(s: ReturnType<typeof setupOwner>, orderId: string, note: string | null, ok = true) {
   const { draftId } = await s.db.queueBriefDraft(orderId, note);

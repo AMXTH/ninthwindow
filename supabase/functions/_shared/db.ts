@@ -190,11 +190,18 @@ export interface BriefDraftRow {
   error_code: string | null; attempts: number; created_at: string; started_at: string | null; finished_at: string | null;
   /** Plan 4a (0032): the hours estimate for the quoted job and the suggestions (null on drafts made before). */
   estimate_hours: number | null; suggestions: string[] | null;
+  /** Brief mockups (0040): the brief cut into pieces for the designed PDF (null on drafts made before). */
+  deck: BriefDeck | null;
+}
+/** The brief cut into short pieces for the designed PDF (checked by checkDeck in briefDraft.ts). */
+export interface BriefDeck {
+  headline: string; pitch: string; why: string; success: string[]; goals: string[]; notNow: string[]; failure: string[];
+  steps: { title: string; text: string }[]; screens: string[];
 }
 /** A checked draft from Claude, ready to store. */
 export interface DraftResult {
   brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string;
-  estimateHours: number; suggestions: string[];
+  estimateHours: number; suggestions: string[]; deck: BriefDeck;
 }
 /** SQL queue_brief_draft (0029). draftId: the new draft (queued), or the open one / draft 1 (busy); null otherwise. */
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
@@ -720,7 +727,7 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
   + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test,'
   + 'add_preview,sketch_url,preview_refund';
-const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions';
+const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions,deck';
 
 const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
@@ -1361,7 +1368,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('finish_brief_draft', {
         p_id: id, p_ok: ok, p_brief: ok ? r.brief : null, p_plan: ok ? r.buildPlan : null, p_fit: ok ? r.fit : null,
         p_fit_note: ok ? r.fitNote : null, p_title: ok ? r.title : null, p_model: r.model, p_error: ok ? null : r.error,
-        p_estimate_hours: ok ? r.estimateHours : null, p_suggestions: ok ? r.suggestions : null,
+        p_estimate_hours: ok ? r.estimateHours : null, p_suggestions: ok ? r.suggestions : null, p_deck: ok ? r.deck : null,
       })) as DraftFinishOutcome;
     },
     async staleBriefDrafts() {
@@ -2653,7 +2660,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const row: BriefDraftRow = {
         id: briefDrafts.reduce((m, d) => Math.max(m, d.id), 0) + 1, order_id: orderId, n, status: 'queued', brief_md: null,
         build_plan: null, fit: null, fit_note: null, title: null, owner_note: note, model: null, error_code: null, attempts: 0,
-        created_at: now().toISOString(), started_at: null, finished_at: null, estimate_hours: null, suggestions: null,
+        created_at: now().toISOString(), started_at: null, finished_at: null, estimate_hours: null, suggestions: null, deck: null,
       };
       briefDrafts.push(row);
       ev(orderId, 'draft_queued', { draft: row.id, n, redraft: note !== null });
@@ -2683,7 +2690,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else {
         Object.assign(d, {
           status: 'ready', brief_md: r.brief, build_plan: r.buildPlan, fit: r.fit, fit_note: r.fitNote, title: r.title, error_code: null,
-          estimate_hours: r.estimateHours, suggestions: [...r.suggestions],
+          estimate_hours: r.estimateHours, suggestions: [...r.suggestions], deck: structuredClone(r.deck),
         });
         ev(d.order_id, 'draft_ready', { draft: id, n: d.n, fit: r.fit, model: r.model });
       }

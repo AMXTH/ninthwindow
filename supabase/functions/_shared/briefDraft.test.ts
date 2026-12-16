@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import type { BriefDraftRow, OrderRow } from './db.ts';
 import { HOUSE_STYLE, SCOPE_CAP } from './houseStyle.ts';
-import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, laterItems, removeName } from './briefDraft.ts';
+import { BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, checkDeck, cleanDraft, DRAFT_SCHEMA, laterItems, removeName } from './briefDraft.ts';
 
 const ORDER = {
   id: '11111111-2222-3333-4444-555555555555', number: 1006, token_hash: 'tokhash-secret', client_email: 'sam.jones@example.com',
@@ -19,19 +19,27 @@ const ORDER = {
   uploads: [{ path: '11111111-2222-3333-4444-555555555555/0.jpg' }],
 } as OrderRow;
 
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const ok = (over: Record<string, unknown> = {}) => ({
   brief: '# Your plant app\n\nIt reminds you to water.', buildPlan: '## Screens\n\n1. Home', fit: 'fits', fitNote: '', title: 'Plant pal',
-  estimateHours: 8, suggestions: ['**Streaks**: a little flame for every day you water', '**Plant photos**: see each plant grow'], ...over,
+  estimateHours: 8, suggestions: ['**Streaks**: a little flame for every day you water', '**Plant photos**: see each plant grow'], deck: DECK, ...over,
 });
 
 Deno.test('models are the two constants', () => {
   assertEquals([BRIEF_MODEL, BRIEF_RETRY_MODEL], ['claude-opus-5-5', 'claude-sonnet-5-5']);
 });
 
-Deno.test('DRAFT_SCHEMA: seven required fields, nothing else', () => {
+Deno.test('DRAFT_SCHEMA: eight required fields, nothing else', () => {
   const s = DRAFT_SCHEMA as { type: string; properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
   assertEquals(s.type, 'object');
-  const keys = ['brief', 'buildPlan', 'estimateHours', 'fit', 'fitNote', 'suggestions', 'title'];
+  const keys = ['brief', 'buildPlan', 'deck', 'estimateHours', 'fit', 'fitNote', 'suggestions', 'title'];
   assertEquals(Object.keys(s.properties).sort(), keys);
   assertEquals([...s.required].sort(), keys);
   assertEquals((s.properties.estimateHours as { type: string }).type, 'integer');
@@ -202,7 +210,7 @@ Deno.test('buildDraftRequest: a Redraft carries the previous estimate and sugges
   const prev = {
     id: 1, order_id: ORDER.id, n: 1, status: 'ready', brief_md: '# B', build_plan: '## P', fit: 'fits', fit_note: '', title: 'T',
     owner_note: null, model: 'm', error_code: null, attempts: 1, created_at: '', started_at: null, finished_at: null,
-    estimate_hours: 9, suggestions: ['**Streaks**: for Sam'],
+    estimate_hours: 9, suggestions: ['**Streaks**: for Sam'], deck: null,
   } as BriefDraftRow;
   const t = (buildDraftRequest(ORDER, [], [], { previous: prev, note: 'cheaper' }).content.at(-1) as { text: string }).text;
   assert(t.includes('"estimateHours": 9'), t);
@@ -225,4 +233,90 @@ Deno.test('laterItems: the bullets under "Later, if you want it", one line each,
   assertEquals(laterItems('# No later section\n\n- One'), []);
   const many = '## Later, if you want it\n' + Array.from({ length: 12 }, (_, i) => `- Item ${i + 1}`).join('\n');
   assertEquals(laterItems(many).length, 10);
+});
+
+const D = (over: Record<string, unknown> = {}) => ({ ...DECK, ...over });
+
+Deno.test('checkDeck accepts a full deck', () => {
+  assertEquals(checkDeck(DECK), DECK);
+  assertEquals(checkDeck(D({ notNow: [] }))?.notNow, [], 'notNow may be empty');
+});
+
+Deno.test('checkDeck refuses 6 steps', () => {
+  const step = { title: 'Step', text: 'Do it.' };
+  assertEquals(checkDeck(D({ steps: Array(6).fill(step) })), null);
+  assertEquals(checkDeck(D({ steps: Array(5).fill(step) }))?.steps.length, 5);
+  assertEquals(checkDeck(D({ steps: [step, step] })), null, 'two steps are too few');
+});
+
+Deno.test('checkDeck refuses a 61-char headline', () => {
+  assertEquals(checkDeck(D({ headline: 'x'.repeat(61) })), null);
+  assertEquals(checkDeck(D({ headline: 'x'.repeat(60) }))?.headline.length, 60);
+});
+
+Deno.test('checkDeck holds every other limit', () => {
+  assertEquals(checkDeck(D({ pitch: 'x'.repeat(281) })), null);
+  assertEquals(checkDeck(D({ why: 'x'.repeat(401) })), null);
+  assertEquals(checkDeck(D({ success: ['a', 'b'] })), null);
+  assertEquals(checkDeck(D({ success: ['a', 'b', 'c', 'd', 'e'] })), null);
+  assertEquals(checkDeck(D({ goals: ['a'] })), null);
+  assertEquals(checkDeck(D({ goals: Array(6).fill('a') })), null);
+  assertEquals(checkDeck(D({ notNow: Array(6).fill('a') })), null);
+  assertEquals(checkDeck(D({ failure: ['a'] })), null);
+  assertEquals(checkDeck(D({ failure: Array(5).fill('a') })), null);
+  assertEquals(checkDeck(D({ goals: ['a', 'x'.repeat(121)] })), null);
+  assertEquals(checkDeck(D({ steps: [{ title: 'x'.repeat(41), text: 't' }, ...DECK.steps.slice(1)] })), null);
+  assertEquals(checkDeck(D({ steps: [{ title: 't', text: 'x'.repeat(161) }, ...DECK.steps.slice(1)] })), null);
+  assertEquals(checkDeck(D({ screens: ['Today'] })), null);
+  assertEquals(checkDeck(D({ screens: ['a', 'b', 'c', 'd'] })), null);
+  assertEquals(checkDeck(D({ screens: ['Today', 'x'.repeat(41)] })), null);
+});
+
+Deno.test('checkDeck trims whitespace and refuses empty items', () => {
+  const r = checkDeck(D({ headline: '  Water\n your plants  ', goals: ['  one ', 'two'] }))!;
+  assertEquals([r.headline, r.goals], ['Water your plants', ['one', 'two']]);
+  assertEquals(checkDeck(D({ goals: ['one', '   '] })), null);
+  assertEquals(checkDeck(D({ headline: '' })), null);
+  assertEquals(checkDeck(D({ steps: [{ title: ' ', text: 't' }, ...DECK.steps.slice(1)] })), null);
+});
+
+Deno.test('checkDeck refuses the wrong shape', () => {
+  assertEquals(checkDeck(null), null);
+  assertEquals(checkDeck([]), null);
+  assertEquals(checkDeck(D({ extra: 'x' })), null);
+  const { why: _w, ...noWhy } = DECK;
+  assertEquals(checkDeck(noWhy), null);
+  assertEquals(checkDeck(D({ headline: 5 })), null);
+  assertEquals(checkDeck(D({ success: 'abc' })), null);
+  assertEquals(checkDeck(D({ steps: [{ title: 't', text: 'x', more: 1 }, ...DECK.steps.slice(1)] })), null);
+});
+
+Deno.test('checkDeck scrubs the client name, emails and phone numbers from every string', () => {
+  const r = checkDeck(D({
+    headline: "Sam's plants", pitch: 'Mail sam@example.com', why: 'Call 555-123-4567 for Sam',
+    success: ['Sam is happy', 'b', 'c'], steps: [{ title: 'Sam', text: 'ring +1 415 555 0100' }, ...DECK.steps.slice(1)],
+    screens: ['Sam home', 'Plants'],
+  }), 'Sam')!;
+  const text = JSON.stringify(r);
+  assert(!/sam|@|555/i.test(text), text);
+  assertEquals(r.headline, 'Your plants');
+});
+
+Deno.test('a draft without a valid deck fails as bad_output (cleanDraft is null)', () => {
+  assert(cleanDraft(ok(), 'Sam') !== null);
+  const { deck: _d, ...noDeck } = ok();
+  assertEquals(cleanDraft(noDeck, 'Sam'), null, 'no deck');
+  assertEquals(cleanDraft(ok({ deck: null }), 'Sam'), null, 'null deck');
+  assertEquals(cleanDraft(ok({ deck: D({ headline: 'x'.repeat(61) }) }), 'Sam'), null, 'a bad deck');
+  assertEquals(cleanDraft(ok({ deck: D({ steps: [] }) }), 'Sam'), null, 'no steps');
+});
+
+Deno.test('cleanDraft scrubs the deck with the brief', () => {
+  const r = cleanDraft(ok({ deck: D({ pitch: 'Sam gets mail at sam@example.com' }) }), 'Sam')!;
+  assertEquals(r.deck.pitch, 'You gets mail at [removed]');
+});
+
+Deno.test('the prompt carries the deck line verbatim', () => {
+  const r = buildDraftRequest(ORDER, [], [], null);
+  assert(r.system.includes("- deck: the same brief cut into short pieces for a designed PDF, in the client's terms, no new features; screens: 2 or 3 of the build plan's main screens to show as mockups, the hero gadget's screen first."));
 });

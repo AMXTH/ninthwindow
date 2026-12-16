@@ -9,10 +9,19 @@ const CRON = 'cron-secret-'.padEnd(40, 'c');
 type Claude = (body: Record<string, unknown>) => Response;
 const answer = (obj: unknown, stop = 'end_turn') =>
   Response.json({ stop_reason: stop, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(obj) }] });
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const DRAFT = {
   brief: "# Sam's plant app\n\nIt reminds you to water. Questions: sam@example.com", buildPlan: '## Screens\n\n1. Home',
   fit: 'fits', fitNote: '', title: "Sam's plants",
   estimateHours: 7, suggestions: ['**Streaks**: a flame for each day you water', "**Photos**: see Sam's plants grow"],
+  deck: DECK,
 };
 
 async function setup(claude: Claude = () => answer(DRAFT), stage = 'submitted') {
