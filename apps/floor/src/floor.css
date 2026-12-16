@@ -138,6 +138,15 @@ textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMon
 .fl-trim { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 0; padding: 12px 14px; border-radius: 16px; background: #fff4d6; color: #4a3500; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .fl-usedraft { display: grid; gap: 8px; padding: 12px 14px; border-radius: 16px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
 textarea.fl-brief__plan { min-height: 140px; }
+/* The draft's mockup: phone-shaped thumbnails (the shots are 780 x 1688), each a 96 x 208 tap target. */
+.fl-mockup { display: grid; gap: 8px; justify-items: start; }
+.fl-mockup p { margin: 0; }
+.fl-mockup__shots { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.fl-mockup__shot { display: block; width: 96px; aspect-ratio: 780 / 1688; border-radius: 14px; overflow: hidden; background: #f7f8f9;
+  box-shadow: inset 0 0 0 1px var(--line), 0 2px 6px rgba(0, 0, 0, 0.12); }
+.fl-mockup__shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.fl-mockup__shot:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+.fl-mockup__pdf { text-decoration: none; }
 .fl-redraft { display: grid; gap: 8px; }
 textarea.fl-redraft__note { min-height: 72px; resize: vertical; }
 .fl-brief .fl-keys .nw-key { flex: 1 1 120px; }

@@ -639,11 +639,11 @@ Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sket
   assertEquals(body.drafts.map((d: { n: number }) => d.n), [5, 4, 3, 2, 1]);
   assertEquals(body.drafts[0], {
     id: 5, n: 5, status: 'failed', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: 'bolder', createdAt: T0ISO,
-    estimateHours: null, suggestions: null,
+    estimateHours: null, suggestions: null, mockup: null,
   });
   assertEquals(body.drafts[4], {
     id: first, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', brief: READY.brief, buildPlan: READY.buildPlan,
-    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [],
+    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [], mockup: null,
   });
   assertEquals([body.addPreview, body.sketchUrl, body.previewRefund], [true, 'https://sketch.nw-abcdefghij.pages.dev', null]);
   assertEquals(body.sketches, [{ id: 2, status: 'starting', createdAt: T0ISO }, { id: 1, status: 'ok', createdAt: T0ISO }], 'newest first');
@@ -680,6 +680,109 @@ Deno.test('owner-order: build ignores mockups (0040): null with only a mockup', 
     mockup: { pdf: 'p/brief.pdf', shots: ['p/shot-1.png', 'p/shot-2.png'], theme: { bg: '#ffffff', surface: '#ffffff', text: '#000000', muted: '#666666', accent: '#ff0000', font: 'system-sans' } } });
   const body = await (await call(s, { orderId: o.id })).json();
   assertEquals([body.build, body.sketches], [null, []]);
+});
+
+// ---------- Brief mockups (M6): the draft's mockup on the order view, and Try the mockup again ----------
+
+const THEME = { bg: '#ffffff', surface: '#ffffff', text: '#000000', muted: '#666666', accent: '#ff0000', font: 'system-sans' } as const;
+const GH_ENV = { STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', STUDIO_KEY: 'k'.repeat(40) };
+/** The owner kit with GitHub's dispatch answering `status` (recorded in s.calls). */
+const withGh = (status = 204) => setupOwner({
+  env: GH_ENV, other: (url) => url.startsWith('https://api.github.com/') ? new Response(null, { status }) : undefined,
+});
+const ghCalls = (s: ReturnType<typeof setupOwner>) => s.calls.filter((c) => c.url.startsWith('https://api.github.com/'));
+
+Deno.test('owner-order (M6): each draft carries its mockup: null, running, failed, or ready with signed shots, the PDF and the screen names', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const d1 = await draft(s, o.id, null);
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, null, 'never started');
+
+  const b1 = (await s.db.startBuild(o.id, 'mockup', 'auto', null, d1)).buildId!;
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, { status: 'running', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+
+  await s.db.finishBuild(b1, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, { status: 'failed', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+
+  const b2 = (await s.db.startBuild(o.id, 'mockup', 'owner', null, d1)).buildId!;
+  const p = `${o.id}/d${d1}-b${b2}`;
+  await s.db.finishBuild(b2, { ok: true, previewUrl: null, commit: null, summary: null,
+    mockup: { pdf: `${p}/brief.pdf`, shots: [`${p}/shot-1.png`, `${p}/shot-2.png`], theme: THEME } });
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, {
+    status: 'ready',
+    shots: [`https://signed.test/brief-mockups/${p}/shot-1.png?expiresIn=600`, `https://signed.test/brief-mockups/${p}/shot-2.png?expiresIn=600`],
+    pdfUrl: `https://signed.test/brief-mockups/${p}/brief.pdf?expiresIn=600`, screens: ['Today', 'Plants'],
+  });
+
+  // a shot that cannot be signed is left out, a PDF that cannot be signed is null; the order still loads
+  s.db.signMockupUrl = (path) => path.endsWith('shot-2.png') || path.endsWith('.pdf') ? Promise.reject(new Error('storage_error'))
+    : Promise.resolve(`https://signed.test/brief-mockups/${path}?expiresIn=600`);
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.drafts[0].mockup.shots.length, body.drafts[0].mockup.pdfUrl], [1, null]);
+});
+
+Deno.test('mockup (M6): Try the mockup again starts a mockup run for the newest draft and dispatches it; the stage stays', async () => {
+  const s = withGh();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  await draft(s, o.id, null);
+  const d2 = await draft(s, o.id, 'simpler');
+  const res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [200, { buildId: 1, draftId: d2 }]);
+  assertEquals(s.db.builds.map((b) => [b.kind, b.started_by, b.draft_id, b.status]), [['mockup', 'owner', d2, 'starting']]);
+  assertEquals(s.db.briefDrafts.find((d) => d.id === d2)!.mockup_status, 'running');
+  assertEquals(ghCalls(s).length, 1);
+  assertEquals(o.stage, 'submitted');
+});
+
+Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage and limit; 404 for an unknown order; 400 with reveal; nothing dispatched', async () => {
+  const s = withGh();
+  const none = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  let res = await call(s, { orderId: none.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'no draft at all');
+  await s.db.queueBriefDraft(none.id, null); // the newest draft is still queued
+  res = await call(s, { orderId: none.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'not ready yet');
+
+  const o = await seedOrder(s.db, { number: 2, stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  await s.db.startBuild(o.id, 'mockup', 'auto', null, d);
+  res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'busy' }]);
+
+  const late = await seedOrder(s.db, { number: 3, stage: 'submitted', payment_state: 'held' });
+  await draft(s, late.id, null);
+  late.stage = 'brief';
+  res = await call(s, { orderId: late.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
+
+  const used = await seedOrder(s.db, { number: 4, stage: 'submitted', payment_state: 'held' });
+  const du = await draft(s, used.id, null);
+  for (let i = 0; i < 8; i++) {
+    const id = (await s.db.startBuild(used.id, 'mockup', 'owner', null, du)).buildId!;
+    await s.db.finishBuild(id, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
+  }
+  res = await call(s, { orderId: used.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'limit' }]);
+
+  res = await call(s, { orderId: crypto.randomUUID(), action: 'mockup' });
+  assertEquals(res.status, 404);
+  assertEquals((await call(s, { orderId: o.id, action: 'mockup', reveal: true })).status, 400);
+  assertEquals(ghCalls(s).length, 0);
+});
+
+Deno.test('mockup (M6): GitHub refusing the dispatch is 502 dispatch_failed; the run and the draft are failed and Mockup failed rings', async () => {
+  const s = withGh(500);
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  const res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [502, { error: 'dispatch_failed' }]);
+  assertEquals(s.db.builds.map((b) => b.status), ['failed']);
+  assertEquals(s.db.briefDrafts.find((x) => x.id === d)!.mockup_status, 'failed');
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Mockup failed: #1001']]);
 });
 
 Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {

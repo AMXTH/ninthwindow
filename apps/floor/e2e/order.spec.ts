@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockAuth, mockFunctions } from './mock.ts';
+import { mockAuth, mockFunctions, mockMockupFiles, MOCKUP } from './mock.ts';
 
 // A phone set to Pacific time: the Floor still shows Eastern (ET), the business's time zone.
 test.use({ timezoneId: 'America/Los_Angeles' });
@@ -465,6 +465,65 @@ test('a ready draft fills the brief and the build plan; Send brief carries draft
   expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({
     orderId: ID, expectedVersion: 0, markdown: DRAFT_2.brief, draftId: 7, buildPlan: 'Screens (2): Today, Plant',
   });
+});
+
+// Brief mockups (M6): the draft's mockup on the brief card.
+test('the mockup: Making the mockup…, then Mockup ready with phone thumbnails and the designed PDF; edits say it goes plain', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mockAuth(page);
+  const asked = await mockMockupFiles(page);
+  let mockup: unknown = MOCKUP.running;
+  await mockFunctions(page, { 'owner-order': () => ({ json: orderView({ plan: 'basic' }, { drafts: [{ ...DRAFT_2, mockup }] }) }) });
+  await page.clock.install();
+  await open(page);
+  await expect(page.getByText('Making the mockup…')).toBeVisible();
+  mockup = MOCKUP.ready;
+  await page.clock.runFor(15_000); // the order screen looks again while the mockup is made
+  await expect(page.getByText('Mockup ready')).toBeVisible();
+  const shots = page.locator('.fl-mockup__shots a');
+  await expect(shots).toHaveCount(2);
+  await expect(page.getByRole('link', { name: 'Today' })).toHaveAttribute('href', MOCKUP.ready.shots[0]);
+  await expect(page.getByRole('img', { name: 'Shelf' })).toHaveAttribute('loading', 'lazy');
+  for (const i of [0, 1]) {
+    const b = (await shots.nth(i).boundingBox())!;
+    expect(b.width).toBeGreaterThanOrEqual(44);
+    expect(b.height).toBeGreaterThan(b.width * 2); // phone-shaped
+  }
+  const pdf = page.getByRole('link', { name: 'Open designed PDF' });
+  await expect(pdf).toHaveAttribute('href', MOCKUP.ready.pdfUrl);
+  await expect(pdf).toHaveAttribute('target', '_blank');
+  expect((await pdf.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.getByRole('img', { name: 'Today' }).scrollIntoViewIfNeeded();
+  await expect.poll(() => asked.filter((p) => p.endsWith('.png')).length).toBeGreaterThan(0);
+  const note = 'You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.';
+  await expect(page.getByText(note)).toHaveCount(0);
+  await page.getByRole('textbox', { name: /Brief text/ }).fill(`${DRAFT_2.brief}\n\nOne more line.`);
+  await expect(page.getByText(note)).toBeVisible();
+  await page.getByRole('textbox', { name: /Brief text/ }).fill(DRAFT_2.brief);
+  await expect(page.getByText(note)).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});
+
+test('Mockup failed: Try the mockup again asks owner-order, then shows Making the mockup…', async ({ page }) => {
+  await mockAuth(page);
+  let mockup: unknown = MOCKUP.failed;
+  const fns = await mockFunctions(page, {
+    'owner-order': (body) => {
+      if (sentAt(body).action === 'mockup') {
+        mockup = MOCKUP.running;
+        return { json: { buildId: 3, draftId: 7 } };
+      }
+      return { json: orderView({ plan: 'basic' }, { drafts: [{ ...DRAFT_2, mockup }] }) };
+    },
+  });
+  await open(page);
+  await expect(page.getByText('Mockup failed')).toBeVisible();
+  const retry = page.getByRole('button', { name: 'Try the mockup again' });
+  expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await retry.click();
+  await expect(page.getByText('Making the mockup…')).toBeVisible();
+  expect(fns.find((c) => sentAt(c.body)?.action === 'mockup')?.body).toEqual({ orderId: ID, action: 'mockup' });
+  await expect(page.getByRole('button', { name: 'Try the mockup again' })).toHaveCount(0);
 });
 
 test('text already on the phone stays; Use draft swaps the draft in', async ({ page }) => {

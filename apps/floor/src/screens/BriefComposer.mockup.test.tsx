@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { BriefDraft, DraftMockup, OwnerOrder } from '../api.ts';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const fetchMock = vi.fn();
+vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), ownerFetch: (...a: unknown[]) => fetchMock(...a) }));
+const { BriefComposer, sameText } = await import('./BriefComposer.tsx');
+const { OwnerError } = await import('../api.ts');
+const { orderView } = await import('./fixtures.ts');
+
+const BRIEF = '# Plants\n\nA plant tracker.';
+const SHOTS = ['/test-signed/o1/d7-b3/shot-1.png?token=a',
+  '/test-signed/o1/d7-b3/shot-2.png?token=b'];
+const PDF = '/test-signed/o1/d7-b3/brief.pdf?token=c';
+const READY: DraftMockup = { status: 'ready', shots: SHOTS, pdfUrl: PDF, screens: ['Today', 'Plants'] };
+const draft = (mockup: DraftMockup | null, over: Partial<BriefDraft> = {}): BriefDraft => ({
+  id: 7, n: 1, status: 'ready', fit: 'fits', fitNote: null, title: 'Plants', brief: BRIEF, buildPlan: 'plan', ownerNote: null,
+  createdAt: '2026-12-10T10:00:00Z', estimateHours: 6, suggestions: [], mockup, ...over,
+});
+const view = (drafts: BriefDraft[]) => orderView({ stage: 'submitted', paymentState: 'held', briefVersion: 0, plan: 'basic' },
+  { buildPlan: null, drafts, path2: null });
+const NOTE = 'You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.';
+
+let host: HTMLDivElement;
+let root: Root;
+let changed: ReturnType<typeof vi.fn>;
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const render = (v: OwnerOrder) => act(() => root.render(<BriefComposer view={v} onSent={() => {}} onStale={() => {}} onChanged={changed} />));
+const button = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === name) as HTMLButtonElement | undefined;
+const link = (name: string) => [...host.querySelectorAll('a')].find((a) => a.textContent === name) as HTMLAnchorElement | undefined;
+const box = () => [...host.querySelectorAll('textarea')][0] as HTMLTextAreaElement;
+const type = (el: HTMLTextAreaElement, value: string) => {
+  act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); });
+};
+
+beforeEach(() => {
+  fetchMock.mockReset().mockResolvedValue({ buildId: 3, draftId: 7 });
+  changed = vi.fn();
+  localStorage.clear();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+describe('BriefComposer: the mockup', () => {
+  it('no mockup yet: nothing about it', () => {
+    render(view([draft(null)]));
+    expect(host.textContent).not.toMatch(/Mockup|mockup/);
+  });
+
+  it('running: "Making the mockup…"', () => {
+    render(view([draft({ status: 'running', shots: [], pdfUrl: null, screens: ['Today'] })]));
+    expect(host.textContent).toContain('Making the mockup…');
+    expect(button('Try the mockup again')).toBeUndefined();
+    expect(link('Open designed PDF')).toBeUndefined();
+  });
+
+  it('ready: "Mockup ready", phone thumbnails (lazy, alt from the screens, each opening the full picture), Open designed PDF', () => {
+    render(view([draft(READY)]));
+    expect(host.textContent).toContain('Mockup ready');
+    const imgs = [...host.querySelectorAll<HTMLImageElement>('.fl-mockup__shots img')];
+    expect(imgs.map((i) => [i.getAttribute('src'), i.alt, i.getAttribute('loading')])).toEqual([[SHOTS[0], 'Today', 'lazy'], [SHOTS[1], 'Plants', 'lazy']]);
+    const anchors = imgs.map((i) => i.closest('a')!);
+    expect(anchors.map((a) => [a.getAttribute('href'), a.target, a.rel])).toEqual(SHOTS.map((u) => [u, '_blank', 'noopener noreferrer']));
+    const pdf = link('Open designed PDF')!;
+    expect([pdf.getAttribute('href'), pdf.target]).toEqual([PDF, '_blank']);
+    expect(host.textContent).not.toContain(NOTE);
+  });
+
+  it('ready with fewer screen names than shots: a plain alt for the rest', () => {
+    render(view([draft({ ...READY, screens: ['Today'] })]));
+    expect([...host.querySelectorAll<HTMLImageElement>('.fl-mockup__shots img')].map((i) => i.alt)).toEqual(['Today', 'Screen 2']);
+  });
+
+  it('failed: "Mockup failed" and Try the mockup again asks owner-order for the newest draft, then reloads', async () => {
+    render(view([draft({ status: 'failed', shots: [], pdfUrl: null, screens: [] })]));
+    expect(host.textContent).toContain('Mockup failed');
+    act(() => button('Try the mockup again')!.click());
+    await flush();
+    expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({ orderId: 'o1', action: 'mockup' }) });
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('Try the mockup again refused: the reason in words', async () => {
+    fetchMock.mockRejectedValue(new OwnerError(409, 'limit'));
+    render(view([draft({ status: 'failed', shots: [], pdfUrl: null, screens: [] })]));
+    act(() => button('Try the mockup again')!.click());
+    await flush();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('All 8 mockups for this order are used.');
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('no Try the mockup again while a Redraft is being written (it brings its own mockup)', () => {
+    const queued = draft(null, { id: 8, n: 2, status: 'queued', brief: null, buildPlan: null, createdAt: '2026-12-10T11:00:00Z' });
+    render(view([queued, draft({ status: 'failed', shots: [], pdfUrl: null, screens: [] })]));
+    expect(host.textContent).toContain('Mockup failed');
+    expect(button('Try the mockup again')).toBeUndefined();
+  });
+
+  it('the edited-text note: only once the box differs from the draft (as the server compares), and only with the mockup ready', () => {
+    render(view([draft(READY)]));
+    expect(box().value).toBe(BRIEF);
+    expect(host.textContent).not.toContain(NOTE);
+    type(box(), `  ${BRIEF.replace(/\n/g, '\r\n')}\n\n`); // line endings and the ends: the same text to the server
+    expect(host.textContent).not.toContain(NOTE);
+    type(box(), `${BRIEF} More.`);
+    expect(host.textContent).toContain(NOTE);
+    type(box(), BRIEF);
+    expect(host.textContent).not.toContain(NOTE);
+  });
+
+  it('the edited-text note is not shown while the mockup is running or failed', () => {
+    for (const status of ['running', 'failed'] as const) {
+      localStorage.clear();
+      render(view([draft({ status, shots: [], pdfUrl: null, screens: [] })]));
+      type(box(), `${BRIEF} More.`);
+      expect(host.textContent).not.toContain(NOTE);
+    }
+  });
+
+  it('the owner\'s own text in the box (not from the draft): the note says it goes plain', () => {
+    localStorage.setItem('nw-floor-brief-o1', '# Mine');
+    render(view([draft(READY)]));
+    expect(host.textContent).toContain('Use draft');
+    expect(host.textContent).toContain(NOTE);
+  });
+});
+
+describe('sameText mirrors the server', () => {
+  it('ignores line endings and the ends, nothing else', () => {
+    expect(sameText('a \r\nb', 'a\nb')).toBe(false); // a space inside the text stays
+    expect(sameText('a\r\nb\rc  ', '\na\nb\nc')).toBe(true);
+    expect(sameText('a  b', 'a b')).toBe(false);
+  });
+});
