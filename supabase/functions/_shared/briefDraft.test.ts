@@ -161,20 +161,22 @@ Deno.test('removeName: a lower-case name goes too, unless the name is also a com
 
 Deno.test('the prompt carries the estimate and suggestions lines verbatim', () => {
   const r = buildDraftRequest(ORDER, [], [], null);
-  assert(r.system.includes("estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. 1 to 60."));
+  assert(r.system.includes("estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. The owner builds with Claude Code, so jobs go fast: most quoted jobs take 5 to 12 hours, about 10 is typical for a trimmed idea, 3 to 6 for an idea that fits, and only a large multi-user system goes past 20. 1 to 24."));
   assert(r.system.includes("suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed."));
 });
 
 const LATER = '# App\n\nText.\n\n## Later, if you want it\n\n- Sharing';
 
-Deno.test('cleanDraft: estimateHours 1 to 60, a whole number; suggestions 2 or 3 when fits, none when trimmed', () => {
+Deno.test('cleanDraft: estimateHours 1 to 60, a whole number, cut to 24; suggestions 2 or 3 when fits, none when trimmed', () => {
   const r = cleanDraft(ok(), 'Sam')!;
   assertEquals(r.estimateHours, 8);
   assertEquals(r.suggestions, ['**Streaks**: a little flame for every day you water', '**Plant photos**: see each plant grow']);
   const t = cleanDraft(ok({ fit: 'trimmed', brief: LATER, estimateHours: 14, suggestions: [] }), 'Sam')!;
   assertEquals([t.fit, t.estimateHours, t.suggestions], ['trimmed', 14, []]);
   assertEquals(cleanDraft(ok({ estimateHours: 1 }), 'Sam')?.estimateHours, 1);
-  assertEquals(cleanDraft(ok({ estimateHours: 60 }), 'Sam')?.estimateHours, 60);
+  assertEquals(cleanDraft(ok({ estimateHours: 24 }), 'Sam')?.estimateHours, 24);
+  assertEquals(cleanDraft(ok({ estimateHours: 56 }), 'Sam')?.estimateHours, 24, '56 is cut to 24');
+  assertEquals(cleanDraft(ok({ estimateHours: 60 }), 'Sam')?.estimateHours, 24);
   assertEquals(cleanDraft(ok({ fit: 'trimmed', brief: LATER, estimateHours: 0, suggestions: [] }), 'Sam'), null, '0 with trimmed');
   assertEquals(cleanDraft(ok({ estimateHours: 61 }), 'Sam'), null, '61');
   assertEquals(cleanDraft(ok({ estimateHours: 4.5 }), 'Sam'), null, 'not whole');

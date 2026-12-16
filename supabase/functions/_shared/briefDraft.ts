@@ -21,6 +21,8 @@ const MAX_CARDS = 30;
 /** The draft's hours estimate for the quoted job, and its suggestions (an idea that fits: 2 or 3, each at most 120 characters). */
 export const MIN_ESTIMATE_HOURS = 1;
 export const MAX_ESTIMATE_HOURS = 60;
+/** The most hours a draft may estimate (owner, 2026-12-16: estimates ran far too high); more is cut to this. The owner can still quote up to 60. */
+export const MAX_DRAFT_HOURS = 24;
 export const MAX_SUGGESTION = 120;
 
 export const DRAFT_SCHEMA = {
@@ -58,7 +60,7 @@ The other fields:
 - "fit": "fits" when the whole idea fits the scope cap, "trimmed" when something moved to "${LATER_HEADING}".
 - "fitNote": one short line for the owner, e.g. "Trimmed: sharing with friends needs a server; moved to Later". It may be empty when the idea fits.
 - "title": the app's working name, a few words.
-- estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. 1 to 60.
+- estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. The owner builds with Claude Code, so jobs go fast: most quoted jobs take 5 to 12 hours, about 10 is typical for a trimmed idea, 3 to 6 for an idea that fits, and only a large multi-user system goes past 20. 1 to 24.
 - suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed.
 
 When the data holds an owner note and a previous draft, write a new draft that follows the note, within these rules.
@@ -199,7 +201,7 @@ export function laterItems(md: string): string[] {
  * Checks Claude's answer (the five string fields, estimateHours and suggestions, nothing else; lengths; fit) and cleans
  * it: scrubOutput (emails and phone numbers; code, arrows, quotes and number lists kept) and the client's first name out
  * of every text. A trimmed draft must end with the Later section and has no suggestions; one that fits has 2 or 3, each
- * 1 to 120 characters. estimateHours is a whole number, 1 to 60. Null when anything is off. `model` is left '' for the
+ * 1 to 120 characters. estimateHours is a whole number, 1 to 60, cut to 24 (MAX_DRAFT_HOURS). Null when anything is off. `model` is left '' for the
  * caller to fill in.
  */
 export function cleanDraft(raw: unknown, firstName: string): DraftResult | null {
@@ -225,7 +227,7 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   if (out.brief !== brief.trim() || out.buildPlan !== buildPlan.trim() || out.fitNote !== fitNote.trim() || out.title !== title.trim()) {
     console.warn('draft_scrubbed'); // a reason code only
   }
-  return { ...out, fit, estimateHours, suggestions: tips, model: '' };
+  return { ...out, fit, estimateHours: Math.min(estimateHours, MAX_DRAFT_HOURS), suggestions: tips, model: '' };
 }
 
 /** The owner's alert for a draft that failed (shared by brief-draft and the hourly job): "Draft failed: write it in the Claude app: #<n>". */
