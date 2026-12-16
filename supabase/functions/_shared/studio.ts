@@ -92,9 +92,9 @@ export async function requireStudio(deps: Deps, req: Request, origin: string | n
  * landed in between: it has put things back, so nothing more to report). `alertKey` is the alert's dedupe key.
  */
 export async function startAndDispatch(
-  deps: Deps, orderId: string, kind: StudioKind, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>,
+  deps: Deps, orderId: string, kind: StudioKind, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>, draftId?: number,
 ): Promise<{ outcome: StartOutcome | 'dispatch_failed' | 'dispatched'; buildId: number | null; alertKey: string | null }> {
-  const { outcome, buildId } = await deps.db.startBuild(orderId, kind, by, note);
+  const { outcome, buildId } = await deps.db.startBuild(orderId, kind, by, note, draftId);
   if (outcome !== 'started' || buildId === null) return { outcome, buildId: null, alertKey: null };
   if (onStarted) await onStarted();
   if (await dispatchBuild(deps, buildId, kind)) return { outcome: 'dispatched', buildId, alertKey: null };

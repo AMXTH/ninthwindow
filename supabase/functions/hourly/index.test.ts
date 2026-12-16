@@ -973,12 +973,13 @@ Deno.test('briefAuto: a draft finished at 12:00 rings at 14:00 and 14:30 and sen
     const before = autoAlerts(s).length;
     const r = await runBriefAuto(s);
     assertEquals(r.status, 200, `run at +${min}m`);
-    assert(!('briefDue' in r.body.steps), 'the 10-minute run is the brief auto-send only');
+    assert(!('briefDue' in r.body.steps), 'the 10-minute run is the mockup kick and the brief auto-send only');
+    assertEquals(Object.keys(r.body.steps), ['mockupKick', 'briefAuto']);
     for (const a of autoAlerts(s).slice(before)) seen.push(`+${min}m ${a[2]}`);
   }
   assertEquals(seen, [
-    `+120m Brief goes out in 1 hour: #${o.number}`,
-    `+150m Brief goes out in 30 minutes: #${o.number}`,
+    `+120m Brief goes out in 1 hour: #${o.number} · no mockup yet`,
+    `+150m Brief goes out in 30 minutes: #${o.number} · no mockup yet`,
     `+180m Brief sent by itself: #${o.number}`,
   ]);
   assertEquals(autoAlerts(s).map((a) => a[1]), ['brief_auto_soon:1h:1', 'brief_auto_soon:30m:1', 'brief_auto_sent:1']);
@@ -1134,7 +1135,7 @@ Deno.test('briefAuto: follows settings.briefAutoHours; at 1 hour the 1-hour remi
     await runBriefAuto(s);
     for (const a of autoAlerts(s).slice(before)) seen.push(`+${min}m ${a[2]}`);
   }
-  assertEquals(seen, [`+0m Brief goes out in 1 hour: #${o.number}`, `+30m Brief goes out in 30 minutes: #${o.number}`,
+  assertEquals(seen, [`+0m Brief goes out in 1 hour: #${o.number} · no mockup yet`, `+30m Brief goes out in 30 minutes: #${o.number} · no mockup yet`,
     `+60m Brief sent by itself: #${o.number}`]);
 });
 
@@ -1165,4 +1166,69 @@ Deno.test('briefAuto: the full hourly run does not auto-send briefs (the 10-minu
   const r = await run(s);
   assert(!('briefAuto' in r.body.steps));
   assertEquals(s.db.briefs.length, 0);
+});
+
+// ---- mockups (M4): the 10-minute job's mockupKick step, and the reminder words ----
+const DECK_STUB = { headline: 'h', pitch: 'p', why: 'w', success: [], goals: [], notNow: [], failure: [], steps: [], screens: [] } as unknown as never;
+
+Deno.test('mockupKick: a ready draft with a deck and no mockup starts one, once, before the auto-send step', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB });
+  const r = await runBriefAuto(s);
+  assertEquals(r.body.steps.mockupKick, { due: 1, started: 1, skipped: 0, failed: 0 });
+  assertEquals(s.db.builds.map((b) => [b.kind, b.order_id, b.draft_id, b.started_by]), [['mockup', o.id, 1, 'auto']]);
+  assertEquals(s.ghDispatches, ['build.yml {"build_id":"1"}']);
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 });
+  assertEquals(s.db.builds.length, 1);
+});
+
+Deno.test('a busy order starts none and the kick starts it after the running build ends', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB });
+  s.db.builds.push({ id: 50, order_id: o.id, kind: 'sketch', status: 'running' } as unknown as (typeof s.db.builds)[number]);
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 }); // not due while a build is open
+  assertEquals(s.db.builds.filter((b) => b.kind === 'mockup').length, 0);
+  s.db.builds[0].status = 'ok';
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 1, started: 1, skipped: 0, failed: 0 });
+  assertEquals(s.db.builds.filter((b) => b.kind === 'mockup').map((b) => b.draft_id), [1]);
+});
+
+Deno.test('after a Redraft the kick starts the new draft\'s mockup, and the old run stays with the old draft', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB });
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick.started, 1); // draft 1's mockup is running
+  s.db.briefDrafts.push({ ...s.db.briefDrafts[0], id: 2, n: 2, owner_note: 'shorter', deck: DECK_STUB, mockup_status: 'none', mockup_build_id: null });
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 0, started: 0, skipped: 0, failed: 0 }); // order busy: not due yet
+  s.db.builds[0].status = 'ok'; // the old run ends
+  s.db.briefDrafts[0].mockup_status = 'ready';
+  assertEquals((await runBriefAuto(s)).body.steps.mockupKick, { due: 1, started: 1, skipped: 0, failed: 0 });
+  assertEquals(s.db.builds.map((b) => [b.draft_id, o.id === b.order_id]), [[1, true], [2, true]]);
+  assertEquals([s.db.briefDrafts[0].mockup_status, s.db.briefDrafts[1].mockup_status], ['ready', 'running']);
+});
+
+Deno.test('mockupKick: a refused dispatch is failed and rings build_failed; the budget defers the rest', async () => {
+  const s = setup({ github: 500 });
+  await autoOrder(s, T0, { deck: DECK_STUB });
+  const r = await runBriefAuto(s);
+  assertEquals(r.body.steps.mockupKick, { due: 1, started: 0, skipped: 0, failed: 1 });
+  assert(s.db.ownerAlerts.some((a) => a.kind === 'build_failed'));
+});
+
+Deno.test('reminder says mockup ready', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB, mockup_status: 'ready' });
+  s.setClock(new Date(T0.getTime() + 120 * M));
+  await runBriefAuto(s);
+  s.setClock(new Date(T0.getTime() + 150 * M));
+  await runBriefAuto(s);
+  assertEquals(autoAlerts(s).map((a) => a[2]),
+    [`Brief goes out in 1 hour: #${o.number} · mockup ready`, `Brief goes out in 30 minutes: #${o.number} · mockup ready`]);
+});
+
+Deno.test('reminder says no mockup yet', async () => {
+  const s = setup();
+  const o = await autoOrder(s, T0, { deck: DECK_STUB, mockup_status: 'running' });
+  s.setClock(new Date(T0.getTime() + 120 * M));
+  await runBriefAuto(s);
+  assertEquals(autoAlerts(s).map((a) => a[2]), [`Brief goes out in 1 hour: #${o.number} · no mockup yet`]);
 });

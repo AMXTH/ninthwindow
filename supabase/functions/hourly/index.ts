@@ -74,7 +74,12 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               rest are counted as `deferred` and wait for the next hour.
  *
  * POST { job: 'brief-auto' } (Plan 4a Task 6b), every 10 minutes by pg_cron (migration 0031, invoke_brief_auto: the same
- * Vault 'hourly_url' and 'cron_secret'), runs only this step, as { ok, steps: { briefAuto } }:
+ * Vault 'hourly_url' and 'cron_secret'), runs only these two steps, in this order, as { ok, steps: { mockupKick, briefAuto } }:
+ *   mockupKick  mockupDue (0040): each paid, submitted order whose newest draft is ready with a deck and has no mockup yet
+ *               (mockup_status none) gets one mockup run started (by 'auto', startAndDispatch kind 'mockup' with the draft):
+ *               it catches a Redraft whose old run was still going, and an order that was busy when its draft finished.
+ *               busy, limit and wrong_stage count as skipped; a refused dispatch is failed (build_failed rings). Bounded by the
+ *               run budget (deferred past it). Counts { due, started, skipped } (+ failed, deferred when any).
  *   briefAuto   briefAutoDue (0031): each order still waiting for its first brief whose newest draft is ready, due at the
  *               draft's finish + settings.brief_auto_hours. At due - 1 h it rings brief_auto_soon:1h:<draft> "Brief goes
  *               out in 1 hour: #<n>" (not when the wait is under 1 h), at due - 30 min brief_auto_soon:30m:<draft> "...
@@ -499,6 +504,31 @@ const HOUR = 60 * MINUTE;
 /** The auto-send's quote: Claude use $15, no hosting (the hours are the draft's estimate). */
 export const AUTO_CLAUDE_CENTS = 1500;
 
+/** Starts the mockup run for each draft that is due one (mockupDue), under the run's budget. */
+async function mockupKick(deps: Deps, run: Run) {
+  const rows = await deps.db.mockupDue();
+  const c = { due: rows.length, started: 0, skipped: 0, failed: 0 };
+  let deferred = 0;
+  for (const row of rows) {
+    if (overBudget(deps, run)) {
+      deferred++; // still due on the next run
+      continue;
+    }
+    try {
+      const r = await startAndDispatch(deps, row.orderId, 'mockup', 'auto', null, undefined, row.draftId);
+      if (r.outcome === 'dispatched') c.started++;
+      else if (r.outcome === 'dispatch_failed') {
+        c.failed++; // startAndDispatch finished the build as failed and rang build_failed
+        if (r.alertKey) run.raised.add(r.alertKey);
+      } else c.skipped++; // busy, wrong_stage, no_draft, limit, not_found
+    } catch (e) {
+      c.failed++;
+      console.warn('mockup_kick_failed', reason(e));
+    }
+  }
+  return deferred > 0 ? { ...c, deferred } : c;
+}
+
 async function briefAuto(deps: Deps, run: Run) {
   const rows = await deps.db.briefAutoDue();
   const c = { due: rows.length, reminded: 0, sent: 0, skipped: 0, failed: 0 };
@@ -524,11 +554,18 @@ async function briefAuto(deps: Deps, run: Run) {
     const now = deps.now().getTime();
     const due = new Date(row.dueAt).getTime();
     const order = { number: row.number, plan: row.plan };
+    // the reminder says whether the mockup is ready, from the draft's mockup_status when the reminder rings
+    let mockupWords = 'no mockup yet';
     const soon = (left: '1h' | '30m', words: string) => ring({
       orderId: row.orderId, kind: 'brief_auto_soon', dedupeKey: `brief_auto_soon:${left}:${row.draftId}`, order,
-      title: `Brief goes out in ${words}: #${row.number}`,
+      title: `Brief goes out in ${words}: #${row.number} · ${mockupWords}`,
     });
     if (now < due) {
+      try {
+        if ((await deps.db.getBriefDraft(row.draftId))?.mockup_status === 'ready') mockupWords = 'mockup ready';
+      } catch {
+        console.warn('mockup_status_failed', 'error');
+      }
       // the latest reminder that applies; the 1-hour one only when the wait is at least 1 hour
       if (now >= due - 30 * MINUTE) {
         if (await soon('30m', '30 minutes')) c.reminded++;
@@ -609,10 +646,10 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['retry', retry],
 ];
 
-/** The 10-minute job (POST { job: 'brief-auto' }): the brief auto-send only. */
-const BRIEF_AUTO_STEPS: typeof STEPS = [['briefAuto', briefAuto]];
+/** The 10-minute job (POST { job: 'brief-auto' }): the mockup kick, then the brief auto-send. */
+const BRIEF_AUTO_STEPS: typeof STEPS = [['mockupKick', mockupKick], ['briefAuto', briefAuto]];
 
-/** Which steps a request runs: { job: 'brief-auto' } the brief auto-send, anything else (the hourly cron's {}) the rest. */
+/** Which steps a request runs: { job: 'brief-auto' } the mockup kick and brief auto-send, anything else (the hourly cron's {}) the rest. */
 async function stepsFor(req: Request): Promise<typeof STEPS> {
   const body = await req.json().catch(() => null) as { job?: unknown } | null;
   return body?.job === 'brief-auto' ? BRIEF_AUTO_STEPS : STEPS;
