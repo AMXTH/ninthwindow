@@ -203,7 +203,7 @@ export type DraftFinishOutcome = 'alert' | 'quiet' | 'already';
 /** SQL stale_brief_drafts (0029): failed is true for a draft this call just failed (its second stale sighting: nothing to kick). alert is true
  * only for such a draft whose order still waits for a brief with none sent since the draft was created (finish_brief_draft's rule). */
 export interface StaleDraft { id: number; orderId: string; attempts: number; failed: boolean; alert: boolean }
-/** SQL brief_auto_due (0031): an order still waiting for its first brief whose newest draft is ready, from 2 hours before
+/** SQL brief_auto_due (0031): an order still waiting for its first brief whose newest draft is ready, from 1 hour before (0039)
  * its auto-send (dueAt = the draft's finishedAt + settings.brief_auto_hours). ISO times. */
 export interface BriefAutoDue { orderId: string; number: number; plan: string | null; draftId: number; finishedAt: string; dueAt: string }
 
@@ -2896,7 +2896,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (new Date(d.finished_at).getTime() < new Date(settings.brief_auto_since).getTime()) continue; // 0035: ready before the deploy
         if (briefs.some((b) => b.order_id === o.id && b.created_at >= d.created_at)) continue;
         const due = new Date(d.finished_at).getTime() + ownerSettings.briefAutoHours * HOUR;
-        if (due - 2 * HOUR > now().getTime()) continue;
+        if (due - HOUR > now().getTime()) continue; // 0039: from 1 hour before
         out.push({ orderId: o.id, number: o.number, plan: o.plan, draftId: d.id, finishedAt: new Date(d.finished_at).toISOString(), dueAt: new Date(due).toISOString() });
       }
       return Promise.resolve(out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.number - b.number));

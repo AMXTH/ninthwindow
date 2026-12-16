@@ -10,7 +10,7 @@ select ok((select brief_auto_since <= now() from settings where id = 1), 'the se
 select throws_ok($$update settings set brief_auto_since = null where id = 1$$, '23502', null, 'brief_auto_since null refused');
 
 -- s1: draft finished 4 h ago; s2: draft finished 2 h 30 min ago; s3: draft finished 90 min ago. All paid, all waiting
--- for their first brief, all inside the auto-send window (2 h or less left, or overdue).
+-- for their first brief; with a 2-hour wait all are inside the auto-send window (1 h or less left, or overdue).
 insert into orders(id, token_hash, plan, stage, payment_state) values
   ('00000000-0000-0000-0000-0000000035a1', 'h35a1', 'basic', 'submitted', 'held'),
   ('00000000-0000-0000-0000-0000000035a2', 'h35a2', 'basic', 'submitted', 'held'),
@@ -21,7 +21,7 @@ insert into brief_drafts(order_id, n, status, brief_md, created_at, finished_at)
   ('00000000-0000-0000-0000-0000000035a3', 1, 'ready', '# A3', now() - interval '95 minutes', now() - interval '90 minutes');
 
 -- deployed 2 hours ago: only the drafts finished since (s3) are listed
-update settings set brief_auto_hours = 3, brief_auto_since = now() - interval '2 hours' where id = 1;
+update settings set brief_auto_hours = 2, brief_auto_since = now() - interval '2 hours' where id = 1;
 select is((select array_agg(right(order_id::text, 4) order by due_at) from brief_auto_due() where order_id::text like '%35a%'),
   array['35a3'], 'since 2 h ago: s1 and s2 (ready before) are left out, s3 is listed');
 

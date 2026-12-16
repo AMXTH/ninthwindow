@@ -666,13 +666,12 @@ Finish **Trial 3** first (resume it at step 4, which is now written for Plan 4a)
 **5. The auto-send (test order E)**
 
 - [ ] Place a test order and leave its draft alone. Do not tap **Send brief**.
-- [ ] You get a reminder with **2 hours left** and another with **30 minutes left** (the draft time plus 3 hours, in ET).
+- [ ] You get a reminder with **1 hour left** and another with **30 minutes left** (the draft time plus 3 hours, in ET).
 - [ ] At 3 hours the brief **sends itself**. The order moves to **Brief** and the client gets the brief email.
 - [ ] The auto-sent brief carries a standard quote: Claude use $15, hosting $0, and the draft's estimated hours.
       Check the price on the order page looks right for that.
-- [ ] **Brief wait (hours)** in Settings is 3 by default, which shows both reminders. For a shorter wait, set it to
-      **2**: you still get the 2-hours-left reminder. Do not set it to **1**: with a wait under 2 hours the
-      2-hours-left reminder is skipped. Put it back to 3 after.
+- [ ] **Brief wait (hours)** in Settings is 3 by default, which shows both reminders. At **1** you get the
+      1-hour-left reminder as soon as the draft is ready. Put it back to 3 after.
 
 **6. Problems with payment (look only, don't force them)**
 
