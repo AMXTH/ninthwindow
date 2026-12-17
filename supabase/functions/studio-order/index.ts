@@ -1,5 +1,5 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, handoverZipPath, type BriefDraftRow, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
+import { dbFromEnv, handoverZipPath, type BriefDeck, type BriefDraftRow, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
 import { requireStudio } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
@@ -101,9 +101,12 @@ export function makeHandler(deps: Deps) {
       if (build.kind !== 'mockup') return json({ error: 'wrong_kind' }, 409, origin);
       const d = await mockupDraft(deps, o, build);
       if (!d) return json({ error: 'no_draft' }, 409, origin);
-      const paths = mockupPaths(o.id, d.id, build.id, d.deck!.screens.length);
-      const [pdf, ...shots] = await Promise.all([paths.pdf, ...paths.shots].map((p) => deps.db.createMockupUploadUrl(p)));
-      return json({ buildId, uploads: { pdf, shots }, paths }, 200, origin);
+      const all = mockupPaths(o.id, d.id, build.id, d.deck!.screens.length);
+      // the bigger version's 2 shots only when the robot was asked for them (robotDeck); studio-report takes them as optional
+      const full = (await robotDeck(deps, o, d)).full ? all.full : [];
+      const paths = { pdf: all.pdf, shots: all.shots, full };
+      const [pdf, ...rest] = await Promise.all([all.pdf, ...all.shots, ...full].map((p) => deps.db.createMockupUploadUrl(p)));
+      return json({ buildId, uploads: { pdf, shots: rest.slice(0, all.shots.length), full: rest.slice(all.shots.length) }, paths }, 200, origin);
     }
     if (build.kind === 'mockup') {
       const d = await mockupDraft(deps, o, build);
@@ -169,8 +172,22 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow, draft?: Bri
     links: refLinks(o.answers),
     houseStyle: HOUSE_STYLE,
     ...(build.kind === 'build' ? await sketchPart(deps, o, build, firstBuild) : {}),
-    ...(draft ? { deck: draft.deck, draftId: draft.id } : {}),
+    ...(draft ? { deck: await robotDeck(deps, o, draft), draftId: draft.id } : {}),
   };
+}
+
+/**
+ * The deck the robot gets for a mockup: the draft's, without `full` (the quoted bigger version's 2 preview screens) when
+ * no quote would go with the brief: an order that is not $39 (plan basic) or full-version offers paused. Then the robot
+ * draws only the brief's own screens.
+ */
+async function robotDeck(deps: Deps, o: OrderRow, draft: BriefDraftRow): Promise<BriefDeck> {
+  const deck = draft.deck!;
+  if (!deck.full) return deck;
+  const offers = o.plan === 'basic' && !(await deps.db.getOwnerSettings()).path2.paused;
+  if (offers) return deck;
+  const { full: _drop, ...own } = deck;
+  return own;
 }
 
 /**

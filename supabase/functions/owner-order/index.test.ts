@@ -705,11 +705,11 @@ Deno.test('owner-order (M6): each draft carries its mockup: null, running, faile
 
   const b1 = (await s.db.startBuild(o.id, 'mockup', 'auto', null, d1)).buildId!;
   body = await (await call(s, { orderId: o.id })).json();
-  assertEquals(body.drafts[0].mockup, { status: 'running', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+  assertEquals(body.drafts[0].mockup, { status: 'running', shots: [], pdfUrl: null, screens: ['Today', 'Plants'], fullShots: [], fullScreens: [] });
 
   await s.db.finishBuild(b1, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
   body = await (await call(s, { orderId: o.id })).json();
-  assertEquals(body.drafts[0].mockup, { status: 'failed', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+  assertEquals(body.drafts[0].mockup, { status: 'failed', shots: [], pdfUrl: null, screens: ['Today', 'Plants'], fullShots: [], fullScreens: [] });
 
   const b2 = (await s.db.startBuild(o.id, 'mockup', 'owner', null, d1)).buildId!;
   const p = `${o.id}/d${d1}-b${b2}`;
@@ -719,8 +719,18 @@ Deno.test('owner-order (M6): each draft carries its mockup: null, running, faile
   assertEquals(body.drafts[0].mockup, {
     status: 'ready',
     shots: [`https://signed.test/brief-mockups/${p}/shot-1.png?expiresIn=600`, `https://signed.test/brief-mockups/${p}/shot-2.png?expiresIn=600`],
-    pdfUrl: `https://signed.test/brief-mockups/${p}/brief.pdf?expiresIn=600`, screens: ['Today', 'Plants'],
+    pdfUrl: `https://signed.test/brief-mockups/${p}/brief.pdf?expiresIn=600`, screens: ['Today', 'Plants'], fullShots: [], fullScreens: [],
   });
+
+  // the bigger version's 2 shots come apart from the screens' (owner 2026-12-17), named from deck.full
+  const dd = s.db.briefDrafts.find((x) => x.id === d1)!;
+  dd.deck = { ...dd.deck!, full: { kind: 'full', screens: ['Sign in', 'Shared list'], adds: ['a', 'b'] } };
+  dd.mockup_shots = [...dd.mockup_shots!, `${p}/full-1.png`, `${p}/full-2.png`];
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup.shots.length, 2);
+  assertEquals(body.drafts[0].mockup.fullShots, [1, 2].map((i) => `https://signed.test/brief-mockups/${p}/full-${i}.png?expiresIn=600`));
+  assertEquals(body.drafts[0].mockup.fullScreens, ['Sign in', 'Shared list']);
+  dd.mockup_shots = dd.mockup_shots.slice(0, 2);
 
   // a shot that cannot be signed is left out, a PDF that cannot be signed is null; the order still loads
   s.db.signMockupUrl = (path) => path.endsWith('shot-2.png') || path.endsWith('.pdf') ? Promise.reject(new Error('storage_error'))

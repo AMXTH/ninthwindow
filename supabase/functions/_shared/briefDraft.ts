@@ -57,8 +57,18 @@ export const DRAFT_SCHEMA = {
           },
         },
         screens: { type: 'array', items: { type: 'string' }, description: '2 or 3 screen names from the build plan, each at most 40 characters.' },
+        full: {
+          type: 'object',
+          description: 'The quoted bigger version (the whole idea when trimmed; the brief plus your suggestions when it fits), for 2 preview pictures.',
+          properties: {
+            screens: { type: 'array', items: { type: 'string' }, description: 'Exactly 2 screen names of the bigger version, each at most 40 characters.' },
+            adds: { type: 'array', items: { type: 'string' }, description: '2 to 4 things the bigger version adds, each at most 120 characters.' },
+          },
+          required: ['screens', 'adds'],
+          additionalProperties: false,
+        },
       },
-      required: ['headline', 'pitch', 'why', 'success', 'goals', 'notNow', 'failure', 'steps', 'screens'],
+      required: ['headline', 'pitch', 'why', 'success', 'goals', 'notNow', 'failure', 'steps', 'screens', 'full'],
       additionalProperties: false,
     },
   },
@@ -89,6 +99,7 @@ The other fields:
 - estimateHours: for a trimmed idea, the owner's hours to build the whole idea as a quoted job (sign-in, sync, sharing as asked); for an idea that fits, the hours to build the brief plus your suggestions. The owner builds with Claude Code, so jobs go fast: most quoted jobs take 5 to 12 hours, about 10 is typical for a trimmed idea, 3 to 6 for an idea that fits, and only a large multi-user system goes past 20. 1 to 24.
 - suggestions: when the idea fits, 2 or 3 additions of your own that would make the app clearly better and still fit one phone app (each a bold name and a short reason, in the client's terms); keep them moderate: aim for 1 to 3 hours of extra work. Empty when trimmed.
 - deck: the same brief cut into short pieces for a designed PDF, in the client's terms, no new features; screens: 2 or 3 of the build plan's main screens to show as mockups, the hero gadget's screen first.
+- deck.full: the bigger version we quote with the brief, shown as 2 preview pictures so the client sees what they would pay for. When trimmed, the whole idea (what went to "${LATER_HEADING}"); when it fits, the brief plus your suggestions. screens: exactly 2 screens of that version that show what it adds (for example the sign-in, a shared list); adds: 2 to 4 short lines, in the client's terms, of what it adds to the first version.
 
 When the data holds an owner note and a previous draft, write a new draft that follows the note, within these rules.
 
@@ -225,6 +236,7 @@ export function laterItems(md: string): string[] {
 }
 
 const DECK_KEYS = 'failure,goals,headline,notNow,pitch,screens,steps,success,why';
+const DECK_KEYS_FULL = 'failure,full,goals,headline,notNow,pitch,screens,steps,success,why';
 const DECK_MAX = { headline: 60, pitch: 280, why: 400, item: 120, stepTitle: 40, stepText: 160, screen: 40 };
 
 /**
@@ -232,9 +244,13 @@ const DECK_MAX = { headline: 60, pitch: 280, why: 400, item: 120, stepTitle: 40,
  * line, with emails and phone numbers and the client's first name out (as for the brief). Limits: headline 60, pitch 280,
  * why 400; success 3-4, goals 2-5, notNow 0-5, failure 2-4 items of at most 120; steps 3-5 (title 40, text 160); screens
  * 2-3 names of at most 40. Null when anything is off, an empty string included (also after the scrub).
+ * `full` (the quoted bigger version's 2 preview screens, owner 2026-12-17) is optional and never fails the deck: exactly 2
+ * screen names of at most 40 and 2-4 adds of at most 120, with `kind` 'full' or 'recommended' kept when given (cleanDraft
+ * sets it from the fit); a bad or missing one leaves the key out.
  */
 export function checkDeck(v: unknown, firstName = ''): BriefDeck | null {
-  if (!isObj(v) || Object.keys(v).sort().join(',') !== DECK_KEYS) return null;
+  const keys = isObj(v) ? Object.keys(v).sort().join(',') : '';
+  if (!isObj(v) || (keys !== DECK_KEYS && keys !== DECK_KEYS_FULL)) return null;
   const one = (x: unknown, max: number): string | null => {
     if (typeof x !== 'string') return null;
     const t = oneLine(removeName(scrubOutput(oneLine(x)), firstName));
@@ -263,7 +279,18 @@ export function checkDeck(v: unknown, firstName = ''): BriefDeck | null {
     steps.push({ title, text });
   }
   if (headline === null || pitch === null || why === null || !success || !goals || !notNow || !failure || !screens) return null;
-  return { headline, pitch, why, success, goals, notNow, failure, steps, screens };
+  const deck: BriefDeck = { headline, pitch, why, success, goals, notNow, failure, steps, screens };
+  const f = v.full;
+  if (isObj(f)) {
+    const fk = Object.keys(f).sort().join(',');
+    const kind = f.kind === 'full' || f.kind === 'recommended' ? f.kind : undefined;
+    const fScreens = list(f.screens, 2, 2, DECK_MAX.screen);
+    const adds = list(f.adds, 2, 4, DECK_MAX.item);
+    if ((fk === 'adds,screens' || (fk === 'adds,kind,screens' && kind)) && fScreens && adds) {
+      deck.full = { ...(kind ? { kind } : {}), screens: fScreens, adds };
+    } else console.warn('deck_full_invalid'); // a reason code only: the brief keeps its own pictures
+  }
+  return deck;
 }
 
 /**
@@ -295,6 +322,8 @@ export function cleanDraft(raw: unknown, firstName: string): DraftResult | null 
   // started for it, and its brief goes as the plain PDF
   const deck = checkDeck(raw.deck, firstName);
   if (!deck) console.warn('deck_invalid'); // a reason code only
+  // the quoted version the pictures show: the whole idea when trimmed, the recommended one when it fits
+  if (deck?.full) deck.full = { kind: fit === 'fits' ? 'recommended' : 'full', screens: deck.full.screens, adds: deck.full.adds };
   const fix = (s: string) => removeName(scrubOutput(s.trim()), firstName).trim();
   const out = { brief: fix(brief), buildPlan: fix(buildPlan), fitNote: fix(fitNote), title: fix(title) };
   if (!out.brief || out.brief.length > MAX_BRIEF_CHARS) return null;

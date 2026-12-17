@@ -364,6 +364,16 @@ Deno.test('studio-report: three screens need three shots', async () => {
   assertEquals(draft().mockup_shots, mockup.shots);
 });
 
+Deno.test('studio-report: a mockup with the bigger version\'s 2 shots stores them after the screens\' shots', async () => {
+  const { s, h, buildId, mockup, prefix, draft } = await mockupSetup();
+  const full = [`${prefix}/full-1.png`, `${prefix}/full-2.png`];
+  for (const p of full) s.db.mockupObjects.set(p, PNG);
+  const res = await h(mockupReq(buildId, { ...mockup, full }));
+  assertEquals([res.status, await res.json()], [200, { ok: true }]);
+  assertEquals(draft().mockup_shots, [...mockup.shots, ...full]);
+  assertEquals(draft().mockup_status, 'ready');
+});
+
 Deno.test('studio-report: a report with a path under another build\'s prefix is bad_mockup', async () => {
   const { s, h, buildId, draftId, o, mockup, draft } = await mockupSetup();
   const other = `${o.id}/d${draftId}-b${buildId + 1}`;
@@ -390,6 +400,11 @@ Deno.test('studio-report: every other bad mockup is bad_mockup: wrong count, ord
     ['a web font', (m) => ({ ...m, theme: { ...m.theme, font: 'Inter' } })],
     ['an extra theme key', (m) => ({ ...m, theme: { ...m.theme, url: 'https://x' } })],
     ['no theme', (m) => ({ pdf: m.pdf, shots: m.shots })],
+    ['one full shot', (m, p) => ({ ...m, full: [`${p}/full-1.png`] })],
+    ['full shots swapped', (m, p) => ({ ...m, full: [`${p}/full-2.png`, `${p}/full-1.png`] })],
+    ['a full shot under another build', (m, p) => ({ ...m, full: [`${p}/full-1.png`, `${p.replace(/-b(\d+)$/, '-b9$1')}/full-2.png`] })],
+    ['full not a list', (m, p) => ({ ...m, full: `${p}/full-1.png` })],
+    ['full shots not uploaded', (m, p) => ({ ...m, full: [`${p}/full-1.png`, `${p}/full-2.png`] })],
   ];
   for (const [name, make] of cases) {
     const { s, o, h, buildId, mockup, prefix, draft } = await mockupSetup();

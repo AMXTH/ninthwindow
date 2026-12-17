@@ -108,6 +108,19 @@ describe('BriefComposer: the mockup', () => {
     expect(host.textContent).not.toContain(NOTE);
   });
 
+  it('ready with the full version\'s 2 pictures: a labelled second row, named from fullScreens', () => {
+    render(view([draft({ ...READY, fullShots: ['/f1.png?t=1', '/f2.png?t=2'], fullScreens: ['Sign in', 'Shared list'] })]));
+    expect(host.textContent).toContain('Full version preview');
+    const row = host.querySelector('[aria-label="Full version screens"]')!;
+    expect([...row.querySelectorAll('img')].map((i) => i.getAttribute('alt'))).toEqual(['Sign in', 'Shared list']);
+    expect(host.querySelectorAll('[aria-label="Mockup screens"] img').length).toBe(2);
+  });
+
+  it('ready without full pictures: no second row', () => {
+    render(view([draft(READY)]));
+    expect(host.textContent).not.toContain('Full version preview');
+  });
+
   it('ready with fewer screen names than shots: a plain alt for the rest', () => {
     render(view([draft({ ...READY, screens: ['Today'] })]));
     expect([...host.querySelectorAll<HTMLImageElement>('.fl-mockup__shots img')].map((i) => i.alt)).toEqual(['Today', 'Screen 2']);

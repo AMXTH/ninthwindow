@@ -508,3 +508,13 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 
 - **Reuse these answers** (Floor, a test order's Money and clean-up card) and **Test ideas** (Floor Settings: plant list, family chore chart, workout timer) make a fresh questionnaire draft on the server (`owner-order` `{ orderId, action: 'reuse' }` / `{ sample }`) and show its 7-day resume link. Opening it fills every answer in on the client site; the owner checks them and pays as usual.
 - Test orders only for Reuse (409 `not_test` otherwise), so a real client's answers are never copied into a new draft. The draft has no email (no save-for-later or day-5 email) and no photos (they belong to the old draft's folder); link references and the summary come along. Source `floor`.
+
+## Full version preview pictures (2026-12-17)
+
+- **Owner ask:** the brief shows 2 preview pictures of the quoted bigger version ("same rules: it should look so good a person wants to touch it"), without building it.
+- **Where they come from:** the brief draft's deck gains `full` (exactly 2 screen names, 2-4 "adds"); `cleanDraft` sets `kind` from the fit (`full` when trimmed, `recommended` when it fits). A bad or missing `full` never fails the deck.
+- **Same robot run:** studio-order hands the robot the deck with `full` only for a $39 order with full-version offers on; the robot draws those 2 extra still screens (`mockup-full-1.png`, `-2.png`), and the brief job adds the page "The full version" (or "Our recommended version") before Your options. If the 2 extra pictures are missing or bad, the brief is laid out without them (5 pages).
+- **Storage:** the 2 shots are stored after the screens' shots as `full-1.png` / `full-2.png` in the same `mockup_shots` list (studio-report checks the exact paths); migration 0041 lets `briefs.mockup_shots` hold 5.
+- **Send:** with a quote, the robot's 6 pages + Your options = 7 pages; without a quote at send time (offers paused, or a job already chosen and no card), the full page and its 2 shots are left out, so a brief never shows a version it does not offer.
+- **Order page:** the 2 pictures sit on the quoted card, under "A peek at the full version", above its price and button. The Floor shows them as a second row on the mockup card.
+- **Order page (same day):** the brief card's PDF button moved right under the pictures, above the brief's text, black, "Download your brief (PDF)" (owner: the long text could be taken for the whole brief).

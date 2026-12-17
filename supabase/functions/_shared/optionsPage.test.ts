@@ -118,12 +118,28 @@ Deno.test('optionsPage throws options_page_overflow when even the smallest level
   await assertRejects(() => optionsPage(huge, THEME, 2400), Error, 'options_page_overflow');
 });
 
-Deno.test('designedPdf makes 6 pages', async () => {
-  const joined = await designedPdf(await blank(5), await optionsPage(null, THEME));
-  const doc = await PDFDocument.load(joined);
-  assertEquals(doc.getPageCount(), 6);
-  assertStringIncludes(await pageText(joined, 5), 'Your options');
-  await assertRejects(async () => designedPdf(await blank(4), await optionsPage(null, THEME)), Error, 'robot_pdf_pages');
-  await assertRejects(async () => designedPdf(await blank(6), await optionsPage(null, THEME)), Error, 'robot_pdf_pages');
-  await assertRejects(async () => designedPdf(new TextEncoder().encode('not a pdf'), await optionsPage(null, THEME)));
+Deno.test('designedPdf: 5 robot pages make 6, the options page numbered 6', async () => {
+  const asked: number[] = [];
+  const opts = (n: number) => { asked.push(n); return optionsPage(null, THEME, 2400, n); };
+  const joined = await designedPdf(await blank(5), opts);
+  assertEquals(joined.full, false);
+  assertEquals((await PDFDocument.load(joined.pdf)).getPageCount(), 6);
+  assertEquals(asked, [6]);
+  const t = await pageText(joined.pdf, 5);
+  assertStringIncludes(t, 'Your options');
+  assertStringIncludes(t, '06');
+  await assertRejects(async () => designedPdf(await blank(4), opts), Error, 'robot_pdf_pages');
+  await assertRejects(async () => designedPdf(await blank(7), opts), Error, 'robot_pdf_pages');
+  await assertRejects(async () => designedPdf(new TextEncoder().encode('not a pdf'), opts));
+});
+
+Deno.test('designedPdf: 6 robot pages (the full version) make 7 with options numbered 7; without a quote the 6th is taken out', async () => {
+  const asked: number[] = [];
+  const opts = (n: number) => { asked.push(n); return optionsPage(null, THEME, 2400, n); };
+  const kept = await designedPdf(await blank(6), opts, true);
+  assertEquals([kept.full, (await PDFDocument.load(kept.pdf)).getPageCount()], [true, 7]);
+  assertStringIncludes(await pageText(kept.pdf, 6), '07');
+  const dropped = await designedPdf(await blank(6), opts, false);
+  assertEquals([dropped.full, (await PDFDocument.load(dropped.pdf)).getPageCount()], [false, 6]);
+  assertEquals(asked, [7, 6]);
 });

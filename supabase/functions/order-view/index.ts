@@ -1,3 +1,4 @@
+import { splitShots } from '../_shared/mockup.ts';
 import { endpoint, json } from '../_shared/http.ts';
 import { type BriefRow, dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
@@ -116,25 +117,30 @@ async function path2View(deps: Deps, orderId: string) {
 
 /**
  * The brief's pictures (brief mockups, M7): for a designed brief, 10-minute signed URLs of its shots with the deck's screen
- * names as alt text (the same order), and the deck's headline for the hero. A shot that cannot be signed is dropped; any
+ * names as alt text (the same order), and the deck's headline for the hero; fullMockups the quoted bigger version's 2
+ * pictures (both or none), named from deck.full.screens. A shot that cannot be signed is dropped; any
  * failure gives no pictures (a plain brief, an unreadable draft or a signing hiccup never breaks the page).
  */
-async function mockupsOf(deps: Deps, row: BriefRow | undefined): Promise<{ mockups: { url: string; alt: string }[]; headline: string | null }> {
-  const none = { mockups: [], headline: null };
+async function mockupsOf(deps: Deps, row: BriefRow | undefined): Promise<{
+  mockups: { url: string; alt: string }[]; headline: string | null; fullMockups: { url: string; alt: string }[];
+}> {
+  const none = { mockups: [], headline: null, fullMockups: [] };
   if (!row?.designed || !row.mockup_shots?.length) return none;
   const draft = row.draft_id != null ? await deps.db.getBriefDraft(row.draft_id).catch(() => null) : null;
-  const screens = Array.isArray(draft?.deck?.screens) ? draft.deck.screens : [];
-  const signed = await Promise.all(row.mockup_shots.map(async (path, i) => {
+  const sign = (paths: string[], names: unknown[]) => Promise.all(paths.map(async (path, i) => {
     const url = await deps.db.signMockupUrl(path).catch(() => {
       console.warn('mockup_url_failed');
       return null;
     });
-    const name = typeof screens[i] === 'string' && screens[i] ? screens[i] : '';
+    const name = typeof names[i] === 'string' && names[i] ? names[i] as string : '';
     return url ? { url, alt: name || `Screen ${i + 1}` } : null;
-  }));
-  const mockups = signed.filter((m): m is { url: string; alt: string } => m !== null);
+  })).then((xs) => xs.filter((m): m is { url: string; alt: string } => m !== null));
+  const { own, full } = splitShots(row.mockup_shots);
+  const mockups = await sign(own, Array.isArray(draft?.deck?.screens) ? draft.deck.screens : []);
+  // the quoted bigger version's 2 pictures (owner 2026-12-17): shown by its choice on the order page, both or none
+  const fullSigned = full.length === 2 ? await sign(full, Array.isArray(draft?.deck?.full?.screens) ? draft.deck.full.screens : []) : [];
   const headline = typeof draft?.deck?.headline === 'string' ? draft.deck.headline : null;
-  return mockups.length ? { mockups, headline } : none;
+  return mockups.length ? { mockups, headline, fullMockups: fullSigned.length === 2 ? fullSigned : [] } : none;
 }
 
 /**

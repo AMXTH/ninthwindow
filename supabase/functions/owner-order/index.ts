@@ -1,4 +1,5 @@
 import { SAMPLE_IDEAS, testDraft } from '../_shared/testDraft.ts';
+import { splitShots } from '../_shared/mockup.ts';
 import { endpoint, json, readJson } from '../_shared/http.ts';
 import { type BriefDraftRow, dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
@@ -252,10 +253,14 @@ async function draftMockup(deps: Deps, d: BriefDraftRow) {
   if (!d.mockup_status || d.mockup_status === 'none') return null;
   const ready = d.mockup_status === 'ready';
   const sign = (p: string) => deps.db.signMockupUrl(p).catch(() => null);
-  const shots = ready ? (await Promise.all((d.mockup_shots ?? []).map(sign))).filter((u): u is string => u !== null) : [];
+  const { own, full } = splitShots(d.mockup_shots ?? []);
+  const signAll = async (ps: string[]) => ready ? (await Promise.all(ps.map(sign))).filter((u): u is string => u !== null) : [];
+  const [shots, fullShots] = await Promise.all([signAll(own), signAll(full)]);
   const pdfUrl = ready && d.mockup_pdf_path ? await sign(d.mockup_pdf_path) : null;
   const screens = Array.isArray(d.deck?.screens) ? d.deck.screens.filter((x) => typeof x === 'string') : [];
-  return { status: d.mockup_status, shots, pdfUrl, screens };
+  // the quoted bigger version's 2 pictures (owner 2026-12-17), with their screen names and what that version adds
+  const fullScreens = Array.isArray(d.deck?.full?.screens) ? d.deck.full.screens.filter((x) => typeof x === 'string') : [];
+  return { status: d.mockup_status, shots, pdfUrl, screens, fullShots, fullScreens };
 }
 
 /** Use as example (plan 3a-3 §4) on one brief version: 200 { briefVersion, example }; 404 not_found; 409 pdf_only. */

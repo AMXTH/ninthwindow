@@ -117,7 +117,11 @@ export type BriefDraft = {
    * signed URLs for the phone shots and the robot's designed PDF (pages 1-5); screens names each shot (its alt text). */
   mockup?: DraftMockup | null;
 };
-export type DraftMockup = { status: 'running' | 'ready' | 'failed'; shots: string[]; pdfUrl: string | null; screens: string[] };
+export type DraftMockup = {
+  status: 'running' | 'ready' | 'failed'; shots: string[]; pdfUrl: string | null; screens: string[];
+  /** The quoted bigger version's 2 preview pictures and their screen names (owner 2026-12-17); absent from an older server. */
+  fullShots?: string[]; fullScreens?: string[];
+};
 
 export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'finishing' | 'complete'
   | 'stopped' | 'cancelled';

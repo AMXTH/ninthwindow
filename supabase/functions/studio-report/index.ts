@@ -28,7 +28,9 @@ function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string]
 /**
  * A mockup's ok report, checked (plan 2026-12-16-brief-mockups): `mockup.pdf` is exactly `<orderId>/d<draftId>-b<buildId>/brief.pdf`
  * for this build's order and draft, `mockup.shots` exactly `shot-1.png`.. under the same prefix, one per screen of the
- * draft's deck (2-3), every object exists in `brief-mockups`, and the theme passes checkTheme. Null when anything is off
+ * draft's deck (2-3), every object exists in `brief-mockups`, and the theme passes checkTheme. `mockup.full` is optional:
+ * when given, exactly `full-1.png` and `full-2.png` under the same prefix (the quoted bigger version's preview shots),
+ * which must exist too; they are stored after the screens' shots. Null when anything is off
  * (finish_build itself accepts an ok mockup with no paths, so this is the only check). A storage error throws (500: the
  * robot reports again).
  */
@@ -43,8 +45,11 @@ async function checkMockup(deps: Deps, o: OrderRow, build: BuildRow, v: unknown)
   if (!d || d.order_id !== o.id || n < 2 || n > 3) return null;
   const want = mockupPaths(o.id, d.id, build.id, n);
   if (m.pdf !== want.pdf || shots.length !== n || !want.shots.every((p, i) => shots[i] === p)) return null;
-  for (const p of [want.pdf, ...want.shots]) if (!(await deps.db.mockupObjectExists(p))) return null;
-  return { pdf: want.pdf, shots: want.shots, theme };
+  const full: unknown[] = m.full === undefined ? [] : Array.isArray(m.full) ? m.full : [null];
+  if (full.length && (full.length !== 2 || !want.full.every((p, i) => full[i] === p))) return null;
+  const kept = full.length ? want.full : [];
+  for (const p of [want.pdf, ...want.shots, ...kept]) if (!(await deps.db.mockupObjectExists(p))) return null;
+  return { pdf: want.pdf, shots: [...want.shots, ...kept], theme };
 }
 
 /** '1', '1 and 2', '1, 2 and 3'. */

@@ -3,6 +3,7 @@ import { etaDate, priceQuote } from './quote.ts';
 import { offerCard, type OfferCard, type Path2Quote, type QuoteKind, START_CREDIT_CENTS } from './offer.ts';
 import { briefPdf } from './briefPdf.ts';
 import { designedPdf, optionsPage } from './optionsPage.ts';
+import { splitShots } from './mockup.ts';
 import { offerVars, sendEmail } from './email.ts';
 import { sendText, textBody } from './sms.ts';
 import { raiseAlert, RESOLVED_BY } from './alerts.ts';
@@ -136,7 +137,8 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
 const sameText = (a: string, b: string) => a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim();
 
 /**
- * The designed brief (plan 2026-12-16-brief-mockups): the robot's pages 1-5 for this draft with page 6, "Your options",
+ * The designed brief (plan 2026-12-16-brief-mockups): the robot's pages 1-5 (and 6, "The full version", when it drew the
+ * quoted version's 2 pictures and a quote goes with this send; otherwise that page and its shots are left out) with "Your options",
  * drawn from this send's card in the mockup's colours, joined on. Only for a $39 order (plan basic: page 6 offers the $39
  * version) whose hold is active (payment_state held: page 6 says "held on your card"; a failed or expired hold goes
  * plain), whose draft's mockup is ready and whose text is the draft's own, unedited (an edited brief would show old
@@ -152,9 +154,12 @@ async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: B
   try {
     const t0 = performance.now();
     const robot = await deps.db.downloadMockup(draft.mockup_pdf_path);
-    const pdf = await designedPdf(robot, await optionsPage(card, draft.mockup_theme, o.hold_cents ?? START_CREDIT_CENTS));
+    const theme = draft.mockup_theme;
+    // the bigger version's page and pictures go only with a brief that offers it (card: a quote goes with this send)
+    const { pdf, full } = await designedPdf(robot, (n) => optionsPage(card, theme, o.hold_cents ?? START_CREDIT_CENTS, n), card !== null);
     console.log('designed_pdf_ms', Math.round(performance.now() - t0));
-    return { pdf, shots: draft.mockup_shots ? [...draft.mockup_shots] : null };
+    const shots = draft.mockup_shots ? (full ? [...draft.mockup_shots] : splitShots(draft.mockup_shots).own) : null;
+    return { pdf, shots };
   } catch {
     console.error('designed_pdf_failed');
     return null;

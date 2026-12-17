@@ -750,6 +750,30 @@ Stripe is in test mode. Use your own phone and email as the client. Run one buil
 
 ---
 
+## Full version preview pictures
+
+The mockup run now also draws **2 preview pictures of the quoted bigger version** (the full version, or our recommended
+version when the idea fits) for $39 orders while full-version offers are on. The designed brief gets a page for it
+before **Your options** (7 pages in all), and the order page shows the 2 pictures on that version's card, above its
+button. Nothing is built: they are still pictures, like the others. If they fail, the brief still goes out designed
+without them.
+
+### Deploy, in this order
+
+1. **Merge the studio pull request first** (the robot rule, the renderer and the upload step).
+2. **Then merge the main pull request** and wait for **Deploy Supabase**: it applies migration **0041_full_mockups**
+   (a designed brief may record 5 pictures) and redeploys the functions. Nothing to set by hand.
+
+### Check it (Trial 6)
+
+- [ ] Floor **Settings**, **Test ideas**, **Family chore chart** (a trimmed idea). Pay, wait for **Mockup ready**: the card
+      shows a second row, **Full version preview**, with 2 pictures.
+- [ ] Send the brief: the PDF has 7 pages; page 6 is **The full version** with the 2 phones and what it adds.
+- [ ] The order page: the full version's card shows **A peek at the full version** with the 2 pictures, above its price.
+- [ ] The brief card's **Download your brief (PDF)** button is black and sits right under the pictures.
+
+---
+
 ## The studio's secrets, in one place
 
 | Where | Name | What it is |

@@ -331,3 +331,48 @@ Deno.test('the prompt carries the deck line verbatim', () => {
   const r = buildDraftRequest(ORDER, [], [], null);
   assert(r.system.includes("- deck: the same brief cut into short pieces for a designed PDF, in the client's terms, no new features; screens: 2 or 3 of the build plan's main screens to show as mockups, the hero gadget's screen first."));
 });
+
+// The quoted bigger version's 2 preview screens (owner 2026-12-17)
+const FULL = { screens: ['Sign in', 'Shared list'], adds: ['Each kid signs in', 'Lists stay in step across phones'] };
+
+Deno.test('DRAFT_SCHEMA: the deck asks for full (2 screens, 2-4 adds)', () => {
+  const deck = (DRAFT_SCHEMA.properties.deck as { required: string[]; properties: Record<string, { required?: string[] }> });
+  assert(deck.required.includes('full'));
+  assertEquals(deck.properties.full!.required, ['screens', 'adds']);
+});
+
+Deno.test('checkDeck keeps a good full, without kind or with a known kind; scrubbed like the rest', () => {
+  assertEquals(checkDeck(D({ full: FULL }))!.full, FULL);
+  assertEquals(checkDeck(D({ full: { ...FULL, kind: 'recommended' } }))!.full, { ...FULL, kind: 'recommended' });
+  assertEquals(checkDeck(D({ full: { ...FULL, adds: ['Sam signs in at sam@example.com', 'Sync'] } }), 'Sam')!.full!.adds[0], 'You signs in at [removed]');
+});
+
+Deno.test('checkDeck: a bad full is left out and never fails the deck (deck_full_invalid)', async () => {
+  const bads = [
+    { ...FULL, screens: ['One'] }, { ...FULL, screens: ['A', 'B', 'C'] }, { ...FULL, adds: ['Only one'] },
+    { ...FULL, adds: Array(5).fill('x') }, { ...FULL, screens: ['x'.repeat(41), 'B'] }, { ...FULL, adds: ['x'.repeat(121), 'y'] },
+    { ...FULL, kind: 'cheap' }, { ...FULL, extra: 1 }, 'not an object',
+  ];
+  const logs = await captureLogs(() => {
+    for (const full of bads) {
+      const d = checkDeck(D({ full }));
+      assert(d !== null, JSON.stringify(full));
+      assertEquals('full' in d, false, JSON.stringify(full));
+    }
+    return Promise.resolve();
+  });
+  assertEquals(logs.split('deck_full_invalid').length - 1, bads.length - 1, 'a non-object full is just absent');
+  assertEquals(checkDeck(D({ full: FULL, other: 1 })), null, 'another unknown key still fails the deck');
+});
+
+Deno.test('cleanDraft sets full.kind from the fit: recommended when it fits, full when trimmed', () => {
+  assertEquals(cleanDraft(ok({ deck: D({ full: FULL }) }), 'Sam')!.deck!.full, { kind: 'recommended', ...FULL });
+  const trimmed = ok({ fit: 'trimmed', suggestions: [], brief: '# App\n\n## Later, if you want it\n\n- Sharing', deck: D({ full: { ...FULL, kind: 'recommended' } }) });
+  assertEquals(cleanDraft(trimmed, 'Sam')!.deck!.full, { kind: 'full', ...FULL });
+  assertEquals('full' in cleanDraft(ok(), 'Sam')!.deck!, false, 'no full: none');
+});
+
+Deno.test('the prompt carries the deck.full line', () => {
+  const r = buildDraftRequest(ORDER, [], [], null);
+  assert(r.system.includes('- deck.full: the bigger version we quote with the brief, shown as 2 preview pictures'));
+});

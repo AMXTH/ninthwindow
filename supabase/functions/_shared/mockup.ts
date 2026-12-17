@@ -29,8 +29,17 @@ export function checkTheme(v: unknown): MockupTheme | null {
 }
 
 /** A mockup run's storage paths in `brief-mockups` (studio-order hands out upload URLs for them, studio-report accepts
- * exactly these): the robot's PDF and one shot per screen, in screen order, under `<orderId>/d<draftId>-b<buildId>/`. */
-export function mockupPaths(orderId: string, draftId: number, buildId: number, screens: number): { pdf: string; shots: string[] } {
+ * exactly these): the robot's PDF and one shot per screen, in screen order, under `<orderId>/d<draftId>-b<buildId>/`;
+ * `full` the quoted bigger version's 2 preview shots (full-1.png, full-2.png), stored after the screens' shots. */
+export function mockupPaths(orderId: string, draftId: number, buildId: number, screens: number): { pdf: string; shots: string[]; full: string[] } {
   const prefix = `${orderId.toLowerCase()}/d${draftId}-b${buildId}`;
-  return { pdf: `${prefix}/brief.pdf`, shots: Array.from({ length: screens }, (_, i) => `${prefix}/shot-${i + 1}.png`) };
+  return {
+    pdf: `${prefix}/brief.pdf`, shots: Array.from({ length: screens }, (_, i) => `${prefix}/shot-${i + 1}.png`),
+    full: [1, 2].map((i) => `${prefix}/full-${i}.png`),
+  };
 }
+
+/** A stored shot of the bigger version (full-1.png, full-2.png), as opposed to one of the brief's own screens. */
+export const isFullShot = (path: string) => /\/full-[12]\.png$/.test(path);
+/** A list of stored shots split into the brief's own screens and the bigger version's 2. */
+export const splitShots = (paths: readonly string[]) => ({ own: paths.filter((p) => !isFullShot(p)), full: paths.filter(isFullShot) });
