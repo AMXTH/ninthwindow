@@ -518,3 +518,15 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Send:** with a quote, the robot's 6 pages + Your options = 7 pages; without a quote at send time (offers paused, or a job already chosen and no card), the full page and its 2 shots are left out, so a brief never shows a version it does not offer.
 - **Order page:** the 2 pictures sit on the quoted card, under "A peek at the full version", above its price and button. The Floor shows them as a second row on the mockup card.
 - **Order page (same day):** the brief card's PDF button moved right under the pictures, above the brief's text, black, "Download your brief (PDF)" (owner: the long text could be taken for the whole brief).
+
+## Plan 4b: the starter app and the Notes gift (2026-12-17)
+
+- **Owner ask:** the client's notes should look as good as the app, take the app's skin, and feel like Idea Deck (record key circle to square to pause, a summary switch), with tactile-gadget buttons as "our mint on the pillow". No speaker, no counter.
+- **Summary:** a tidy made on the phone, no AI (owner chose on the card): fillers and repeats removed, one point per idea, never adds words. Phones have no free on-device AI today.
+- **Where it lives:** in `template/src/notes/` (the client's AI rebuilds from source, so it can't be injected). Hidden while our studio panel is on the page. The robot may not change it; verify checks it byte for byte, along with its two e2e specs, and the workflow refreshes it from the template before each run so harness fixes reach older apps.
+- **Mockup pictures:** the robot hides the Notes key before each shot, so briefs never show it.
+- **Handover check:** looks for our panel file or its script tag, not the text "nw-notes" (the harness mentions it).
+- **Models:** builds, rounds and sketches on Sonnet; one Opus rescue if the checks fail or the Sonnet run errors. Mockups stay on Opus (the brief's pictures sell). Step limit 80 min, job 100.
+- **Handover:** "Keep building with your own AI" plus a Claude Code mod (CLAUDE.md and a SessionStart hook that prints NOTES.md), only when the app has the Notes harness.
+- **Security basics:** Your data export and delete; `npm audit --omit=dev --audit-level=high` in verify and studio CI.
+

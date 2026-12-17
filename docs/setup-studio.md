@@ -774,6 +774,38 @@ without them.
 
 ---
 
+## Plan 4b: the starter app and the Notes gift
+
+Every new client app now starts from a starter app with our **Notes** gift built in: a gadget-look notes sheet in the
+app's own colours, a talk key like Idea Deck's (circle, square while talking, pause when quiet), a **Summary** switch
+(a tidy made on the phone, no AI), **Send to my AI**, **Save as file** (NOTES.md), and **Your data** (export and
+delete). It is hidden on our previews (our own panel shows there) and appears once the app is handed over. Builds,
+rounds and sketches now run on **Sonnet**; if the checks fail, **Opus** gets one rescue run. Mockups stay on Opus.
+The handover zip gains a "Keep building with your own AI" section and a small Claude Code mod in the latest folder.
+The verify job also runs a dependency audit; a high or critical finding fails the build.
+
+### Deploy
+
+1. **Merge the studio pull request.** Nothing to set by hand: no new secrets, no migration.
+2. **Merge the main pull request** (this doc and the plan). Main has no code changes for 4b.
+
+### Check it (Trial 7)
+
+- [ ] Floor **Settings**, **Test ideas**: place a test order and let it build. The preview shows **only our notes
+      panel**, not the new Notes key.
+- [ ] The build log's result line shows **sonnet**, its cost, and **rescue: no** (or **yes** with an Opus line after it).
+      Note how long the Sonnet run took (its limit is 40 minutes).
+- [ ] Hand the order over. Open the hosted app: the **Notes** key sits bottom left, in the app's colours.
+- [ ] Talk a note: the key goes circle, square while you talk, pause when you stop. Flip **Summary**.
+- [ ] **Send to my AI** on the iPhone opens the share sheet. **Save as file** downloads NOTES.md.
+- [ ] **Your data**: Export gives my-data.json; Delete asks once, then the app starts fresh.
+- [ ] Unzip the handover on a computer, put NOTES.md in the latest `v` folder, open Claude Code there: it shows the
+      notes at the start and offers a change list.
+- [ ] If a run stops at its time limit, check the log shows it ended cleanly (the limit is passed through sudo; this
+      is the first real test of it).
+
+---
+
 ## The studio's secrets, in one place
 
 | Where | Name | What it is |
