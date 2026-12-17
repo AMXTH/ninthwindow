@@ -497,11 +497,11 @@ export function Order({ token }: { token: string }) {
 
   const newTab = <span className="nw-sr"> (opens in a new tab)</span>;
   const pdfUrl = pdfUrlOf(view);
-  const briefLink = (label: string) => pdfUrl ? (
-    <a className="nw-key nw-pill nw-pill--wide nw-order__read" href={pdfUrl} target="_blank" rel="noopener noreferrer"
+  const briefLink = (label: string, dark = false) => pdfUrl ? (
+    <a className={`nw-key nw-pill nw-pill--wide nw-order__read${dark ? ' nw-key--dark' : ''}`} href={pdfUrl} target="_blank" rel="noopener noreferrer"
       onClick={readBrief}>{label}{newTab}</a>
   ) : (
-    <Key className="nw-pill nw-pill--wide nw-order__read" act="click" onPress={() => readBrief()}>{label}{newTab}</Key>
+    <Key className="nw-pill nw-pill--wide nw-order__read" tone={dark ? 'dark' : undefined} act="click" onPress={() => readBrief()}>{label}{newTab}</Key>
   );
   const briefMd = view.brief?.markdown ?? null;
   const changesLeft = Math.max(0, (view.briefChangesMax ?? 3) - (view.briefChanges ?? 0));
@@ -545,10 +545,11 @@ export function Order({ token }: { token: string }) {
               <span className="nw-chip"><span aria-hidden="true">●</span> New</span>
             </div>
             <BriefPictures mockups={view.brief?.mockups ?? []} headline={view.brief?.headline} />
+            {/* the PDF first, dark, so the words below are not taken for the whole brief (owner, 2026-12-17) */}
+            {briefLink(briefMd !== null ? 'Download your brief (PDF)' : 'Read your brief', true)}
             {briefMd !== null ? <Markdown blocks={parseMarkdown(briefMd)} /> : (
               view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>
             )}
-            {briefLink(briefMd !== null ? 'Download a copy' : 'Read your brief')}
             {(changesLeft > 0 ? (
               <>
                 <p className="nw-sm">{changesLeft} of {view.briefChangesMax ?? 3} brief changes left{approveBy && ` · Approve by ${approveBy}`}</p>
