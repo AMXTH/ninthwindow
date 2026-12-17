@@ -99,8 +99,12 @@ test('brief with text: the text, a copy to download, changes left and the approv
   await expect(page.getByText('Water reminders')).toBeVisible();
   await expect(page.getByText('A <b>list</b> of plants')).toBeVisible(); // markup stays text
   await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveCount(0);
-  const copy = page.getByRole('link', { name: 'Download a copy' });
+  const copy = page.getByRole('link', { name: 'Download your brief (PDF)' });
   await expect(copy).toHaveAttribute('href', BRIEF_URL);
+  await expect(copy).toHaveClass(/nw-key--dark/); // black, to catch the eye (owner, 2026-12-17)
+  // above the brief's words, so they are not taken for the whole brief
+  const heading = await page.getByRole('heading', { name: 'Plant tracker' }).elementHandle();
+  expect(await copy.evaluate((a, h) => !!(a.compareDocumentPosition(h!) & Node.DOCUMENT_POSITION_FOLLOWING), heading)).toBe(true);
   await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
   await expect(page.getByText('Want something changed? Reply to the brief email.')).toBeVisible();
   await expect(approveKey(page)).toBeVisible();
@@ -129,7 +133,7 @@ test('brief as a PDF only: a Read your brief link, no text', async ({ page }) =>
   await beforeHoldEnds(page);
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: null, pdfUrl: BRIEF_URL }, briefChanges: 1 }));
   await expect(page.getByRole('link', { name: 'Read your brief' })).toHaveAttribute('href', BRIEF_URL);
-  await expect(page.getByRole('link', { name: 'Download a copy' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Download your brief (PDF)' })).toHaveCount(0);
   await expect(page.getByText('2 of 3 brief changes left · Approve by Fri 11 Dec')).toBeVisible();
 });
 
