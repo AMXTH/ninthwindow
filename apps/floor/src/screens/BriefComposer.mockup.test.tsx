@@ -167,6 +167,61 @@ describe('BriefComposer: the mockup', () => {
   });
 });
 
+describe('BriefComposer: sending before the mockup is ready', () => {
+  const RUNNING: DraftMockup = { status: 'running', shots: [], pdfUrl: null, screens: [] };
+  const ASK = "The mockup isn't ready yet. Send the plain brief?";
+
+  it('running: Send brief asks first; Wait for it sends nothing', () => {
+    render(view([draft(RUNNING)]));
+    act(() => button('Send brief')!.click());
+    expect(host.textContent).toContain(ASK);
+    expect(host.textContent).toContain('still making the pictures');
+    expect(fetchMock).not.toHaveBeenCalled();
+    act(() => button('Wait for it')!.click());
+    expect(host.textContent).not.toContain(ASK);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('running: Send plain now sends the brief as usual', async () => {
+    render(view([draft(RUNNING)]));
+    act(() => button('Send brief')!.click());
+    act(() => button('Send plain now')!.click());
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    expect(body).toMatchObject({ orderId: 'o1', draftId: 7, markdown: BRIEF });
+    expect(body.force).toBeUndefined();
+  });
+
+  it('not started yet: asks too, with its own words', () => {
+    render(view([draft(null)]));
+    act(() => button('Send brief')!.click());
+    expect(host.textContent).toContain(ASK);
+    expect(host.textContent).toContain('have not been started yet');
+  });
+
+  it('no question when it would go plain anyway or is ready: ready, failed, edited words, not $39, a later send', async () => {
+    const cases: Array<[BriefDraft, string, string | null]> = [
+      [draft(READY), 'basic', null],
+      [draft({ status: 'failed', shots: [], pdfUrl: null, screens: [] }), 'basic', null],
+      [draft(RUNNING), 'basic', `${BRIEF} More.`],
+      [draft(null), 'standard', null],
+    ];
+    for (const [d, plan, edit] of cases) {
+      localStorage.clear();
+      fetchMock.mockClear();
+      render(view([d], plan));
+      if (edit) type(box(), edit);
+      act(() => button('Send brief')!.click());
+      await flush();
+      expect(host.textContent).not.toContain(ASK);
+      expect(fetchMock).toHaveBeenCalled();
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+  });
+});
+
 describe('sameText mirrors the server', () => {
   it('ignores line endings and the ends, nothing else', () => {
     expect(sameText('a \r\nb', 'a\nb')).toBe(false); // a space inside the text stays

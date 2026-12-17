@@ -112,7 +112,7 @@ function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[], saved: string 
   return empty || unedited ? fromDraft(d) : { ...b, seen: d.id };
 }
 
-type Confirm = { kind: 'limit' | 'preview'; extra: { force?: boolean; withoutPreview?: boolean } };
+type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean; withoutPreview?: boolean } };
 
 /**
  * Writes and sends the brief (owner-brief), with Claude's drafts (plan 3a-3 §1). The newest ready draft fills the brief
@@ -201,6 +201,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const sentFrom = drafts.find((d) => d.id === box.from);
   const designed = basic && tab === 'text' && sentFrom?.mockup?.status === 'ready' && sameText(text, sentFrom.brief ?? '');
   const editedNote = mockup?.status === 'ready' && tab === 'text' && text.trim() !== '' && !designed;
+  // The first send of a $39 order's unedited draft while its mockup is not ready yet: the brief would go plain for good
+  // (a later send is plain too), so Send asks first. A draft with no mockup field comes from an older server: no question.
+  const early = basic && order.briefVersion === 0 && tab === 'text' && offered !== null && box.from === offered.id
+    && offered.mockup !== undefined && (mockup === null || mockup.status === 'running') && sameText(text, offered.brief ?? '');
 
   const pick = (f: File | undefined) => {
     setPdfError(null);
@@ -407,7 +411,15 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       {done && <p className="fl-ok" role="status">{done}</p>}
       {confirm ? (
         <div className="fl-confirm" role="group" aria-label="Confirm">
-          {confirm.kind === 'preview' ? (
+          {confirm.kind === 'mockup' ? (
+            <>
+              <p>The mockup isn't ready yet. Send the plain brief?</p>
+              <p className="nw-sm">{mockup?.status === 'running'
+                ? 'The robot is still making the pictures (10 to 20 minutes). '
+                : 'The pictures have not been started yet. '}
+                If you send now, this order's brief goes as the plain PDF, without the designed pages, and stays plain.</p>
+            </>
+          ) : confirm.kind === 'preview' ? (
             <>
               <p>Send without the preview?</p>
               <p className="nw-sm">The client added the Clickable preview and no sketch is ready. If you send now, refund the $20 in Stripe.</p>
@@ -415,14 +427,16 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           ) : <p>This is beyond the 3 changes. The client's count stays at final. Send it anyway?</p>}
           <div className="nw-row">
             <Pill tone="dark" className="nw-grow" disabled={busy || !ready}
-              onPress={() => void send(confirm.kind === 'preview' ? { ...confirm.extra, withoutPreview: true } : { ...confirm.extra, force: true })}>
-              Send anyway
+              onPress={() => void send(confirm.kind === 'mockup' ? confirm.extra
+                : confirm.kind === 'preview' ? { ...confirm.extra, withoutPreview: true } : { ...confirm.extra, force: true })}>
+              {confirm.kind === 'mockup' ? 'Send plain now' : 'Send anyway'}
             </Pill>
-            <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>Cancel</Key>
+            <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>{confirm.kind === 'mockup' ? 'Wait for it' : 'Cancel'}</Key>
           </div>
         </div>
       ) : (
-        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirm({ kind: 'limit', extra: {} }) : void send({}))}>
+        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirm({ kind: 'limit', extra: {} })
+          : early ? setConfirm({ kind: 'mockup', extra: {} }) : void send({}))}>
           {busy ? 'Sending…' : label}
         </Pill>
       )}
