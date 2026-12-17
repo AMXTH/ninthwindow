@@ -53,7 +53,29 @@ describe('MoneyPanel keys', () => {
     render(orderView({ stage: 'approved' }, { test: true }));
     expect(keys()).toContain('Delete test order');
     render(orderView({ stage: 'declined', paymentState: 'refunded' }, { test: true }));
-    expect(keys()).toEqual(['Delete test order']);
+    expect(keys()).toEqual(['Delete test order', 'Reuse these answers']);
+  });
+
+  it('Reuse these answers: test orders only; a tap asks owner-order and shows the link to open', async () => {
+    render(orderView({ stage: 'approved' }, { test: false }));
+    expect(keys()).not.toContain('Reuse these answers');
+    render(orderView({ stage: 'brief' }, { test: true }));
+    fetchMock.mockResolvedValueOnce({ link: 'https://ninthwindow.app/#resume-abc', expiresAt: '2026-12-24T00:00:00Z' });
+    act(() => ([...host.querySelectorAll('button')].find((b) => b.textContent === 'Reuse these answers')!).click());
+    await flush();
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    expect(body).toEqual({ orderId: 'o1', action: 'reuse' });
+    const a = [...host.querySelectorAll('a')].find((x) => x.textContent === 'Open the questionnaire')!;
+    expect(a.getAttribute('href')).toBe('https://ninthwindow.app/#resume-abc');
+    expect(a.getAttribute('target')).toBe('_blank');
+  });
+
+  it('Reuse these answers refused: the words', async () => {
+    render(orderView({ stage: 'brief' }, { test: true }));
+    fetchMock.mockRejectedValueOnce(new OwnerError(409, 'not_test'));
+    act(() => ([...host.querySelectorAll('button')].find((b) => b.textContent === 'Reuse these answers')!).click());
+    await flush();
+    expect(host.textContent).toContain('Only test orders can be reused.');
   });
 });
 

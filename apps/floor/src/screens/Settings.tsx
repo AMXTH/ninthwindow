@@ -1,3 +1,4 @@
+import { TestIdeasCard } from './TestIdeas.tsx';
 import { useEffect, useId, useState } from 'react';
 import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
@@ -55,6 +56,7 @@ export function Settings() {
           <HandoverExtra text={s.handoverExtra ?? ''} save={save} />
           <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
           <Texts on={s.smsEnabled} save={save} />
+          <TestIdeasCard />
         </>
       )}
       <Key onPress={() => void signOut()}>Sign out</Key>

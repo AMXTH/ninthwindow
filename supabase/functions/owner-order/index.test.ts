@@ -1179,3 +1179,58 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
   const [ls, list] = await p2Call(s, { list: true, stage: 'full_build' });
   assertEquals([ls, list.orders.map((r: { id: string }) => r.id)], [200, [o.id]]);
 });
+
+// Reuse these answers and the test ideas: a fresh draft and its resume link (owner only, no email on the draft).
+const withSecret = () => setupOwner({ env: { ORDER_TOKEN_SECRET: 'a'.repeat(32) } });
+
+Deno.test('owner-order reuse: a test order gives a fresh draft with its answers and summary, and the resume link', async () => {
+  const s = withSecret();
+  const answers = { purpose: 'Plants', ref_links: [{ url: 'https://example.com/a', note: 'like this' }] };
+  const summary = { cards: [{ id: 'goal', title: 'Goal', body: 'Plants' }], answersHash: 'h1' };
+  const o = await seedOrder(s.db, { test: true, answers, summary });
+  const res = await call(s, { orderId: o.id, action: 'reuse' });
+  assertEquals(res.status, 200);
+  const body = await res.json();
+  assert(/^https:\/\/ninthwindow\.app\/#resume-[A-Za-z0-9_-]{43}$/.test(body.link), body.link);
+  assertEquals(s.db.drafts.length, 1);
+  const d = s.db.drafts[0]!;
+  assertEquals(d.answers, answers);
+  assertEquals(d.summary, summary);
+  assertEquals(d.email, null);
+  assertEquals(d.uploads, []);
+  assertEquals(d.source, 'floor');
+  assertEquals(body.expiresAt, d.expires_at);
+});
+
+Deno.test('owner-order reuse: a live order is refused (409 not_test) and nothing is written; unknown order 404', async () => {
+  const s = withSecret();
+  const o = await seedOrder(s.db, { answers: { purpose: 'x' } });
+  const res = await call(s, { orderId: o.id, action: 'reuse' });
+  assertEquals(res.status, 409);
+  assertEquals((await res.json()).error, 'not_test');
+  assertEquals(s.db.drafts.length, 0);
+  assertEquals((await call(s, { orderId: crypto.randomUUID(), action: 'reuse' })).status, 404);
+});
+
+Deno.test('owner-order sample: each test idea gives a draft with its answers; an unknown one is a bad request', async () => {
+  const s = withSecret();
+  for (const id of ['plants', 'chores', 'workout']) {
+    const res = await call(s, { sample: id });
+    assertEquals(res.status, 200);
+    assert((await res.json()).link.includes('#resume-'));
+  }
+  assertEquals(s.db.drafts.length, 3);
+  assertEquals((s.db.drafts[0]!.answers as Record<string, string>).users, 'Just me');
+  for (const bad of [{ sample: 'nope' }, { sample: 'toString' }, { sample: 1 }, { sample: 'plants', orderId: crypto.randomUUID() }]) {
+    assertEquals((await call(s, bad)).status, 400);
+  }
+  assertEquals(s.db.drafts.length, 3);
+});
+
+Deno.test('owner-order sample and reuse: 401 without a session, and nothing is written', async () => {
+  const s = setupOwner({ user: null, env: { ORDER_TOKEN_SECRET: 'a'.repeat(32) } });
+  const o = await seedOrder(s.db, { test: true });
+  assertEquals((await call(s, { sample: 'plants' })).status, 401);
+  assertEquals((await call(s, { orderId: o.id, action: 'reuse' })).status, 401);
+  assertEquals(s.db.drafts.length, 0);
+});

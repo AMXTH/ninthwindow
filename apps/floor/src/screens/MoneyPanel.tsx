@@ -4,6 +4,7 @@ import { Sheet } from '@nw/ui/Sheet.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
 import { go } from '../router.ts';
 import { dollars, failWords } from './parts.tsx';
+import { ReuseAnswers } from './TestIdeas.tsx';
 
 /** What each owner-order action's failure says to the owner. */
 export const MONEY_ERROR: Record<string, string> = {
@@ -22,7 +23,7 @@ type Which = 'refund' | 'delete';
 /**
  * Money and clean-up keys. Cancel and refund (approved, or testing before the first delivery, once the payment is
  * taken): its sheet asks for the order number typed in and offers "Refund the brief fee too" when the fee had its own
- * payment. Delete test order: test orders only, also behind the typed number.
+ * payment. Delete test order: test orders only, also behind the typed number. Reuse these answers: test orders only.
  */
 export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged: () => void | Promise<void> }) {
   const o = order.order;
@@ -76,6 +77,7 @@ export function MoneyPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         {canRefund && <Key act="click" onPress={() => { setError(null); setOpen('refund'); }}>Cancel and refund</Key>}
         {canDelete && <Key act="click" tone="flag" onPress={() => { setError(null); setOpen('delete'); }}>Delete test order</Key>}
       </div>
+      {canDelete && <ReuseAnswers orderId={o.id} />}
 
       {open && (
         <Sheet title={open === 'refund' ? `Cancel and refund #${o.number}?` : `Delete test order #${o.number}?`}
