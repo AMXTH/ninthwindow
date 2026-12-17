@@ -334,9 +334,18 @@ Deno.test('owner-brief: unknown order 404; not paid and wrong stage are 409 with
 
 // ---------- Plan 3a-3 Task 6: send with the draft and the build plan; the preview ----------
 
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const DRAFT = {
   brief: '# Plant pal', buildPlan: '## Screens', fit: 'fits' as 'fits' | 'trimmed', fitNote: '', title: 'Plant pal', model: 'claude-opus-5-5',
   estimateHours: 8, suggestions: ['**Streaks**: a flame for each day you water', '**Photos**: see each plant grow'],
+  deck: DECK,
 };
 async function readyDraft(db: ReturnType<typeof createFakeDb>, orderId: string, over: Partial<typeof DRAFT> = {}) {
   const { draftId } = await db.queueBriefDraft(orderId, null);

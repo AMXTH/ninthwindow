@@ -1,10 +1,11 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, handoverZipPath, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
+import { dbFromEnv, handoverZipPath, type BriefDraftRow, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
 import { requireStudio } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { HOUSE_STYLE } from '../_shared/houseStyle.ts';
+import { mockupPaths } from '../_shared/mockup.ts';
 
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 const baseName = (path: string) => path.split('/').at(-1) ?? '';
@@ -54,9 +55,17 @@ function versions(builds: BuildRow[], beforeId: number) {
  *   handover { buildId, kind, slug, tags, appTitle, uploadUrl }: the first build's and each delivered round's last ok tag,
  *            oldest first; the latest brief's first heading or "Your app"; a fresh signed upload URL (upsert) for
  *            `<slug>/handover-b<id>.zip` in `handovers`, each time asked (the publish job asks again).
+ *   mockup   (still screens for the designed brief, plan 2026-12-16-brief-mockups) as sketch, kind 'mockup', but from the
+ *            build's own draft (builds.draft_id), not the order: brief.markdown is the draft's brief_md, buildPlan its
+ *            build_plan, plus { deck, draftId }; firstBuild is true until an earlier mockup of the order was ok.
+ * `{ buildId, uploads: true }` (a mockup while it is starting or running, and still its draft's latest run) answers
+ *   { buildId, uploads: { pdf, shots: [...] }, paths: { pdf, shots: [...] } }: fresh signed upload URLs (upsert) in the
+ *   private `brief-mockups` bucket for `<orderId>/d<draftId>-b<buildId>/brief.pdf` and `shot-1.png`.. one per
+ *   deck.screens entry, in screen order; paths are the same objects' storage paths (what studio-report expects back).
  * `{ cleanupId }` (while the clean-up is running) answers { cleanupId, kind: 'cleanup', slug }.
  * 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found, 409 not_running (the build or clean-up is not
- * open), no_version (no ok version to deliver or hand over) or wrong_kind (an unknown kind). The answer holds no
+ * open), no_version (no ok version to deliver or hand over), wrong_kind (an unknown kind, or uploads for a build that is not a
+ * mockup) or no_draft (a mockup whose draft is gone, has no deck of 2-3 screens, or has moved on to a newer run). The answer holds no
  * client details: no name, email, phone or order number. Reference photos are 5-minute signed URLs and show only their file's base name.
  */
 export function makeHandler(deps: Deps) {
@@ -68,6 +77,7 @@ export function makeHandler(deps: Deps) {
     const b = await readJson(req);
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     if (!b || (b.buildId === undefined) === (b.cleanupId === undefined)) return bad();
+    if (b.uploads !== undefined && (b.uploads !== true || b.buildId === undefined)) return bad();
 
     if (b.cleanupId !== undefined) {
       if (!isId(b.cleanupId)) return bad();
@@ -87,6 +97,19 @@ export function makeHandler(deps: Deps) {
     const slug = o.app_slug;
     const tag = (id: number) => `${slug}-b${id}`;
 
+    if (b.uploads === true) {
+      if (build.kind !== 'mockup') return json({ error: 'wrong_kind' }, 409, origin);
+      const d = await mockupDraft(deps, o, build);
+      if (!d) return json({ error: 'no_draft' }, 409, origin);
+      const paths = mockupPaths(o.id, d.id, build.id, d.deck!.screens.length);
+      const [pdf, ...shots] = await Promise.all([paths.pdf, ...paths.shots].map((p) => deps.db.createMockupUploadUrl(p)));
+      return json({ buildId, uploads: { pdf, shots }, paths }, 200, origin);
+    }
+    if (build.kind === 'mockup') {
+      const d = await mockupDraft(deps, o, build);
+      if (!d) return json({ error: 'no_draft' }, 409, origin);
+      return json(await buildAnswer(deps, o, build, d), 200, origin);
+    }
     if (build.kind === 'build' || build.kind === 'sketch') return json(await buildAnswer(deps, o, build), 200, origin);
     if (build.kind === 'round') return json({ ...await buildAnswer(deps, o, build), ...await roundAnswer(deps, o, build) }, 200, origin);
     if (build.kind !== 'deliver' && build.kind !== 'handover') return json({ error: 'wrong_kind' }, 409, origin);
@@ -111,16 +134,26 @@ export function makeHandler(deps: Deps) {
   });
 }
 
+/** A mockup build's draft: of this order, with a deck of 2-3 screens, and this build still its latest run; else null. */
+async function mockupDraft(deps: Deps, o: OrderRow, build: BuildRow): Promise<BriefDraftRow | null> {
+  if (build.draft_id === null) return null;
+  const d = await deps.db.getBriefDraft(build.draft_id);
+  if (!d || d.order_id !== o.id || d.mockup_build_id !== build.id) return null;
+  const n = Array.isArray(d.deck?.screens) ? d.deck.screens.length : 0;
+  return n >= 2 && n <= 3 ? d : null;
+}
+
 /**
  * What Claude builds from: the latest brief, the build plan, the Send back note, reference photos and links, and the
- * house style. firstBuild and fromSketch as the module doc says.
+ * house style. firstBuild and fromSketch as the module doc says. A mockup builds from its own `draft` instead (its
+ * brief_md and build_plan, plus the deck and the draft id).
  */
-async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
-  const okSketchBefore = () => deps.db.listBuilds(o.id)
-    .then((all) => all.some((b) => b.kind === 'sketch' && b.status === 'ok' && b.id < build.id));
+async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow, draft?: BriefDraftRow) {
+  const okBefore = () => deps.db.listBuilds(o.id)
+    .then((all) => all.some((b) => b.kind === build.kind && b.status === 'ok' && b.id < build.id));
   const [briefs, firstBuild, refs] = await Promise.all([
-    deps.db.listBriefs(o.id),
-    build.kind === 'sketch' ? okSketchBefore().then((had) => !had) : deps.db.hadOkBuild(o.id, build.id).then((had) => !had),
+    draft ? [] : deps.db.listBriefs(o.id),
+    build.kind === 'sketch' || build.kind === 'mockup' ? okBefore().then((had) => !had) : deps.db.hadOkBuild(o.id, build.id).then((had) => !had),
     Promise.all(photoPaths(o).map(async (path) => {
       const url = await deps.db.createUploadUrl(path).catch(() => null);
       return url === null ? null : { name: baseName(path), url };
@@ -130,12 +163,13 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
   const pdfUrl = latest && latest.markdown === null ? await deps.db.createBriefUrl(latest.pdf_path).catch(() => null) : null;
   return {
     buildId: build.id, kind: build.kind, slug: o.app_slug, plan: o.plan, firstBuild,
-    brief: { markdown: latest?.markdown ?? null, pdfUrl },
-    buildPlan: o.build_plan ?? '', sendBackNote: build.note,
+    brief: draft ? { markdown: draft.brief_md ?? null, pdfUrl: null } : { markdown: latest?.markdown ?? null, pdfUrl },
+    buildPlan: (draft ? draft.build_plan : o.build_plan) ?? '', sendBackNote: build.note,
     refs: refs.filter((r) => r !== null),
     links: refLinks(o.answers),
     houseStyle: HOUSE_STYLE,
     ...(build.kind === 'build' ? await sketchPart(deps, o, build, firstBuild) : {}),
+    ...(draft ? { deck: draft.deck, draftId: draft.id } : {}),
   };
 }
 
@@ -146,11 +180,12 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow) {
  */
 async function sketchPart(deps: Deps, o: OrderRow, build: BuildRow, firstBuild: boolean) {
   if (!firstBuild) return { fromSketch: false };
-  const sketches = (await deps.db.listBuilds(o.id))
-    .filter((b) => b.kind === 'sketch' && b.status === 'ok' && b.id < build.id)
+  // An ok mockup counts like an ok sketch (its code is the start), but its note is a retry hint, never a sketch note.
+  const earlier = (await deps.db.listBuilds(o.id))
+    .filter((b) => (b.kind === 'sketch' || b.kind === 'mockup') && b.status === 'ok' && b.id < build.id)
     .sort((a, b) => a.id - b.id);
-  if (sketches.length === 0) return { fromSketch: false };
-  const sketchNotes = sketches.map((b) => (b.note ?? '').trim()).filter((n) => n !== '');
+  if (earlier.length === 0) return { fromSketch: false };
+  const sketchNotes = earlier.filter((b) => b.kind === 'sketch').map((b) => (b.note ?? '').trim()).filter((n) => n !== '');
   return { fromSketch: true, sketchNotes };
 }
 

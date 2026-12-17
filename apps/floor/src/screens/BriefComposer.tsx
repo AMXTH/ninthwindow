@@ -4,7 +4,7 @@ import { Markdown } from '@nw/ui/Markdown.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { Pill } from '@nw/ui/Pill.tsx';
 import { safeStorage } from '@nw/lib/storage.ts';
-import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type OwnerOrder, type RedraftAnswer } from '../api.ts';
+import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type MockupAnswer, type OwnerOrder, type RedraftAnswer } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { failWords, soonStamp } from './parts.tsx';
 import { fieldsFrom, foldMode, kindOf, QuoteFold, readFields, type QuoteFields } from './QuoteFold.tsx';
@@ -43,6 +43,24 @@ const REDRAFT_WORDS: Record<string, string> = {
   wrong_stage: "This order isn't waiting on a brief.",
   not_found: 'This order no longer exists.',
 };
+
+const MOCKUP_WORDS: Record<string, string> = {
+  busy: 'Something is already running for this order. Wait for it to finish, then try again.',
+  limit: 'All 8 mockups for this order are used.',
+  wrong_stage: 'A mockup can only be made before the first brief goes out.',
+  no_draft: "The newest draft can't have a mockup. Redraft first.",
+  wrong_plan: 'Mockups are only made for $39 orders.',
+  not_found: 'This order no longer exists.',
+  dispatch_failed: "The robot couldn't be started. Try again in a few minutes.",
+  not_building: 'The mockup had already finished.',
+};
+
+/**
+ * The same text as the server sees it: line endings and the ends trimmed. Mirrors sameText in
+ * supabase/functions/_shared/sendBrief.ts (designedBrief): keep the two alike, or the note below will not match what
+ * the send does.
+ */
+export const sameText = (a: string, b: string) => a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim();
 
 /** The PDF's bytes as base64, as owner-brief takes them. */
 const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
@@ -111,6 +129,8 @@ type Confirm = { kind: 'limit' | 'preview'; extra: { force?: boolean; withoutPre
  * Plan 4a: beside the draft, the "Full version quote" fold (QuoteFold): prefilled from the draft the box came from (else
  * the newest ready one), its total live at today's rate and margin; it goes with Send brief as `quote`, and Send is off
  * while it can't go ("Past our line" over $1,000). Paused, or a job the client already chose: no quote is sent.
+ * Brief mockups: the offered draft's mockup (MockupView) under its line; once it is ready, text that is no longer the
+ * draft's own (sameText, as the server compares) gets the note that the brief goes as the plain PDF.
  */
 export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
@@ -133,6 +153,8 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const [ask, setAsk] = useState('');
   const [askBusy, setAskBusy] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   /** The Redraft just asked for, until the order shows it written (or failed). */
   const [waiting, setWaiting] = useState<number | null>(null);
   const ids = { tabs: useId(), text: useId(), count: useId(), file: useId(), plan: useId(), ask: useId() };
@@ -171,6 +193,14 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const landed = waiting !== null && drafts.some((d) => d.id === waiting && (d.status === 'ready' || d.status === 'failed'));
   const redrafting = pending !== null || (waiting !== null && !landed);
   const canRedraft = drafts.some((d) => d.status === 'ready') && drafts.length < MAX_DRAFTS && !redrafting;
+  // The send goes as the designed PDF only with the text of the draft it came from, unedited, and that draft's mockup
+  // ready (sendBrief's designedBrief); otherwise plain. Said before the send when the offered draft has a mockup ready.
+  // Mockups are only made for $39 orders (plan basic): any other order shows no mockup and no note.
+  const basic = order.plan === 'basic';
+  const mockup = basic ? offered?.mockup ?? null : null;
+  const sentFrom = drafts.find((d) => d.id === box.from);
+  const designed = basic && tab === 'text' && sentFrom?.mockup?.status === 'ready' && sameText(text, sentFrom.brief ?? '');
+  const editedNote = mockup?.status === 'ready' && tab === 'text' && text.trim() !== '' && !designed;
 
   const pick = (f: File | undefined) => {
     setPdfError(null);
@@ -243,6 +273,37 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
     }
   };
 
+  const retryMockup = async () => {
+    if (retryBusy) return;
+    setRetryBusy(true);
+    setRetryError(null);
+    try {
+      await ownerFetch<MockupAnswer>('owner-order', { body: JSON.stringify({ orderId: order.id, action: 'mockup' }) });
+      await onChanged();
+    } catch (e) {
+      setRetryError(e instanceof OwnerError && MOCKUP_WORDS[e.code] ? MOCKUP_WORDS[e.code]! : failWords(e));
+      if (e instanceof OwnerError && e.code === 'dispatch_failed') void onChanged();
+    } finally {
+      setRetryBusy(false);
+    }
+  };
+
+  /** Stop the mockup: owner-build's Stop (stop_build stops the order's open run, here the mockup; its draft fails). */
+  const stopMockup = async () => {
+    if (retryBusy) return;
+    setRetryBusy(true);
+    setRetryError(null);
+    try {
+      await ownerFetch<{ stage: string | null; cancelled: boolean }>('owner-build', { body: JSON.stringify({ orderId: order.id, action: 'stop' }) });
+      await onChanged();
+    } catch (e) {
+      setRetryError(e instanceof OwnerError && MOCKUP_WORDS[e.code] ? MOCKUP_WORDS[e.code]! : failWords(e));
+      if (e instanceof OwnerError && e.code === 'not_building') void onChanged();
+    } finally {
+      setRetryBusy(false);
+    }
+  };
+
   const copy = async () => {
     setNote(null);
     try {
@@ -269,6 +330,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       )}
       {offered?.fit === 'trimmed' && (
         <p className="fl-trim"><span aria-hidden="true">✂</span><span><b>Trimmed:</b> {offered.fitNote}</span></p>
+      )}
+      {mockup && (
+        <MockupView mockup={mockup} retry={!redrafting} busy={retryBusy} error={retryError} onRetry={() => void retryMockup()}
+          onStop={() => void stopMockup()} />
       )}
       {redrafting && <p className="nw-sm fl-drafting" role="status">{waiting !== null || (pending?.n ?? 1) > 1 ? 'Redrafting…' : 'Drafting the brief…'}</p>}
       {failed && !redrafting && <p className="nw-error">Draft failed: write it in the Claude app</p>}
@@ -334,6 +399,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         </div>
       )}
 
+      {editedNote && (
+        <p className="fl-trim fl-plainnote"><span aria-hidden="true">✎</span>
+          <span>You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.</span></p>
+      )}
       {error && <p className="nw-error" role="alert">{error}</p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
       {confirm ? (
@@ -358,5 +427,53 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         </Pill>
       )}
     </section>
+  );
+}
+
+/**
+ * The offered draft's mockup (plan 2026-12-16-brief-mockups): "Making the mockup…" while the robot works; "Mockup
+ * ready" with the phone shots as small lazy thumbnails (each opens the full picture in a new tab; alt text from the
+ * deck's screen names) and "Open designed PDF" (the robot's pages 1-5); "Mockup failed" with "Try the mockup again"
+ * (owner-order mockup, for the newest draft; not while a Redraft is under way, which brings its own mockup). A running
+ * mockup has "Stop the mockup" (owner-build stop): the run is cancelled and the mockup reads failed.
+ */
+function MockupView({ mockup, retry, busy, error, onRetry, onStop }: {
+  mockup: NonNullable<BriefDraft['mockup']>; retry: boolean; busy: boolean; error: string | null; onRetry: () => void; onStop: () => void;
+}) {
+  return (
+    <div className="fl-mockup">
+      {mockup.status === 'running' && (
+        <>
+          <p className="nw-sm fl-drafting" role="status">Making the mockup…</p>
+          <Key disabled={busy} onPress={onStop}>{busy ? 'Stopping…' : 'Stop the mockup'}</Key>
+        </>
+      )}
+      {mockup.status === 'ready' && (
+        <>
+          <p className="fl-ok" role="status">Mockup ready</p>
+          {mockup.shots.length > 0 && (
+            <ul className="fl-mockup__shots" aria-label="Mockup screens">
+              {mockup.shots.map((url, i) => (
+                <li key={url}>
+                  <a className="fl-mockup__shot" href={url} target="_blank" rel="noopener noreferrer">
+                    <img src={url} alt={mockup.screens[i] || `Screen ${i + 1}`} loading="lazy" decoding="async" width={96} height={208} />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+          {mockup.pdfUrl && (
+            <a className="nw-key fl-mockup__pdf" href={mockup.pdfUrl} target="_blank" rel="noopener noreferrer">Open designed PDF</a>
+          )}
+        </>
+      )}
+      {mockup.status === 'failed' && (
+        <>
+          <p className="nw-error">Mockup failed</p>
+          {retry && <Key disabled={busy} onPress={onRetry}>{busy ? 'Starting…' : 'Try the mockup again'}</Key>}
+        </>
+      )}
+      {error && <p className="nw-error" role="alert">{error}</p>}
+    </div>
   );
 }

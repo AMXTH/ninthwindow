@@ -1,5 +1,5 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type OrderRow } from '../_shared/db.ts';
+import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type MockupResult, type OrderRow } from '../_shared/db.ts';
 import { requireStudio, previewUrlOk, alertTitle, FAILED_TITLE } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
@@ -7,6 +7,7 @@ import { sendEmail } from '../_shared/email.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { dayLine, deadline, orderHowLink, orderLink } from '../_shared/orders.ts';
+import { checkTheme, mockupPaths } from '../_shared/mockup.ts';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const MAX_SUMMARY = 200;
@@ -22,6 +23,28 @@ function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string]
     case 'reverted': return ['build_failed', FAILED_TITLE[build.kind]];
     default: return null;
   }
+}
+
+/**
+ * A mockup's ok report, checked (plan 2026-12-16-brief-mockups): `mockup.pdf` is exactly `<orderId>/d<draftId>-b<buildId>/brief.pdf`
+ * for this build's order and draft, `mockup.shots` exactly `shot-1.png`.. under the same prefix, one per screen of the
+ * draft's deck (2-3), every object exists in `brief-mockups`, and the theme passes checkTheme. Null when anything is off
+ * (finish_build itself accepts an ok mockup with no paths, so this is the only check). A storage error throws (500: the
+ * robot reports again).
+ */
+async function checkMockup(deps: Deps, o: OrderRow, build: BuildRow, v: unknown): Promise<MockupResult | null> {
+  if (build.draft_id === null || typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const m = v as Record<string, unknown>;
+  const theme = checkTheme(m.theme);
+  const shots: unknown[] | null = Array.isArray(m.shots) ? m.shots : null;
+  if (!theme || typeof m.pdf !== 'string' || !shots) return null;
+  const d = await deps.db.getBriefDraft(build.draft_id);
+  const n = Array.isArray(d?.deck?.screens) ? d.deck.screens.length : 0;
+  if (!d || d.order_id !== o.id || n < 2 || n > 3) return null;
+  const want = mockupPaths(o.id, d.id, build.id, n);
+  if (m.pdf !== want.pdf || shots.length !== n || !want.shots.every((p, i) => shots[i] === p)) return null;
+  for (const p of [want.pdf, ...want.shots]) if (!(await deps.db.mockupObjectExists(p))) return null;
+  return { pdf: want.pdf, shots: want.shots, theme };
 }
 
 /** '1', '1 and 2', '1, 2 and 3'. */
@@ -89,6 +112,10 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  *         handover_ready          handover_ready alert       round_delivered  round_delivered email and text
  *         reverted (any kind)     build_failed alert         complete         app_handover email and text (+ handover_extra)
  *       A failed sketch's alert is "Preview failed: #<n>" (the stage stays, the last good sketch is kept).
+ *       A mockup (plan 2026-12-16-brief-mockups) reports no previewUrl; its ok report carries
+ *       `mockup: { pdf, shots, theme }` (storage paths, see checkMockup). A good one -> mockup_ready: the draft is ready, no
+ *       alert (the Floor shows it). A bad one finishes the build failed with summary 'bad_mockup' and answers 200
+ *       { ok: false, error: 'bad_mockup' }; that and any failed mockup ring build_failed "Mockup failed: #<n>".
  *       Alert dedupe keys are <kind>:<buildId>. A build that is no longer open (stopped, already reported, or dropped by
  *       the stage guard) answers 200 { already: true } and raises and sends nothing.
  *   { cleanupId, event: 'cleanup', ok }   finishes a running clean-up (done or failed). 200 { ok: true }, or 200
@@ -133,13 +160,18 @@ export function makeHandler(deps: Deps) {
 
     if (build.status !== 'starting' && build.status !== 'running') return json({ already: true }, 200, origin); // before the preview check: a late report is not a bad one
     let previewUrl: string | null = null;
-    if (b.ok) {
+    let mockup: MockupResult | null = null;
+    if (b.ok && build.kind === 'mockup') {
+      mockup = await checkMockup(deps, o, build, b.mockup); // never deployed: no preview address
+    } else if (b.ok) {
       if (typeof b.previewUrl !== 'string' || !o.app_slug || !previewUrlOk(b.previewUrl, o.app_slug)) return json({ error: 'bad_preview' }, 400, origin);
       previewUrl = b.previewUrl;
     }
-    const result = await deps.db.finishBuild(buildId, {
-      ok: b.ok, previewUrl, commit: (b.commit as string | undefined) ?? null, summary: (b.summary as string | undefined) ?? null,
-    });
+    const badMockup = b.ok && build.kind === 'mockup' && mockup === null;
+    const commit = (b.commit as string | undefined) ?? null;
+    const result = await deps.db.finishBuild(buildId, badMockup
+      ? { ok: false, previewUrl: null, commit, summary: 'bad_mockup' }
+      : { ok: b.ok, previewUrl, commit, summary: (b.summary as string | undefined) ?? null, ...(mockup ? { mockup } : {}) });
     if (result === 'already') return json({ already: true }, 200, origin);
 
     const alert = ownerAlert(result, build);
@@ -151,7 +183,7 @@ export function makeHandler(deps: Deps) {
       }).catch(() => console.warn('alert_failed', kind));
     }
     await clientEffect(deps, result, o.id, build);
-    return json({ ok: true }, 200, origin);
+    return json(badMockup ? { ok: false, error: 'bad_mockup' } : { ok: true }, 200, origin);
   });
 }
 

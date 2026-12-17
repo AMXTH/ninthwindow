@@ -67,7 +67,7 @@ select throws_ok($$update brief_drafts set suggestions = '{}'$$, '23514', null, 
 select ok((select bool_and(has_function_privilege('service_role', f, 'execute') and not has_function_privilege('anon', f, 'execute')
     and not has_function_privilege('authenticated', f, 'execute'))
   from unnest(array['offer_path2(uuid,bigint,jsonb,date)', 'cancel_path2_offer(uuid)',
-    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text,int,jsonb)']) f),
+    'finish_brief_draft(bigint,boolean,text,text,text,text,text,text,text,int,jsonb,jsonb)']) f),
   'the 0032 functions: service_role only');
 select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace
   and p.proname in ('offer_path2', 'cancel_path2_offer', 'finish_brief_draft')

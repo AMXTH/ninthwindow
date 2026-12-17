@@ -113,7 +113,11 @@ export type BriefDraft = {
   brief: string | null; buildPlan: string | null; ownerNote: string | null; createdAt: string;
   /** Plan 4a: the hours estimate for the quoted job and the suggestions (null on drafts made before). */
   estimateHours?: number | null; suggestions?: string[] | null;
+  /** Brief mockups: the draft's mockup (null until one was started; absent from an older server). Once ready, 10-minute
+   * signed URLs for the phone shots and the robot's designed PDF (pages 1-5); screens names each shot (its alt text). */
+  mockup?: DraftMockup | null;
 };
+export type DraftMockup = { status: 'running' | 'ready' | 'failed'; shots: string[]; pdfUrl: string | null; screens: string[] };
 
 export type Path2State = 'offered' | 'queued' | 'awaiting_first' | 'in_progress' | 'awaiting_second' | 'finishing' | 'complete'
   | 'stopped' | 'cancelled';
@@ -210,6 +214,8 @@ export type BriefAnswer = {
 };
 /** owner-order { action: 'redraft' } */
 export type RedraftAnswer = { draftId: number };
+/** owner-order { action: 'mockup' } (Try the mockup again) */
+export type MockupAnswer = { buildId: number; draftId: number };
 
 export type KeyDate = { key: string; label: string; expires: string; doc: string };
 /** owner-settings */

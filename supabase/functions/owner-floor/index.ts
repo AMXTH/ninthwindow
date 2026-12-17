@@ -61,8 +61,8 @@ export function makeHandler(deps: Deps) {
     ]);
     const builds = (await Promise.all(approved.map(async (o) => ({
       orderId: o.id, number: o.number, firstName: o.first_name ?? '', dueAt: o.build_due_at ?? null,
-      // a sketch (the Clickable preview) is not a build: the order still auto-starts (auto_build_candidates, 0029)
-      autoStartsAt: (await deps.db.listBuilds(o.id)).some((x) => x.kind !== 'sketch') ? null : autoAt(o.approved_at),
+      // a sketch (the Clickable preview) or a mockup is not a build: the order still auto-starts (auto_build_candidates, 0029, 0040)
+      autoStartsAt: (await deps.db.listBuilds(o.id)).some((x) => x.kind !== 'sketch' && x.kind !== 'mockup') ? null : autoAt(o.approved_at),
     })))).sort((a, b) => (a.dueAt ?? '9').localeCompare(b.dueAt ?? '9') || a.number - b.number);
     const changes = (await Promise.all(delivered.map(async (o) => (await deps.db.listRounds(o.id))
       .filter((r) => r.status === 'queued' || r.status === 'building' || r.status === 'testing')

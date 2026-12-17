@@ -103,3 +103,37 @@ export async function mockFunctions(page: Page, handlers: Record<string, (body: 
 
 /** The address of an email-link sign-in, as Supabase sends the owner back to /floor/ (implicit flow). */
 export const LINK_HASH = `#access_token=${ACCESS_TOKEN}&expires_in=3600&refresh_token=e2e-refresh&token_type=bearer&type=magiclink`;
+
+/** Where the mocked signed URLs of a draft's mockup live (the Supabase origin, allowed for images by the Floor's CSP). */
+export const MOCKUP_FILES = 'https://sb.test/storage/v1/object/sign/brief-mockups';
+const SHOT = (title: string, accent: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844">
+<rect width="390" height="844" fill="#f4f7f2"/><rect y="0" width="390" height="120" fill="${accent}"/>
+<text x="24" y="90" font-family="sans-serif" font-size="34" font-weight="700" fill="#fff">${title}</text>
+<rect x="24" y="160" width="342" height="96" rx="18" fill="#fff"/><rect x="24" y="276" width="342" height="96" rx="18" fill="#fff"/>
+<rect x="24" y="392" width="342" height="96" rx="18" fill="#fff"/><rect x="24" y="740" width="342" height="64" rx="32" fill="${accent}"/></svg>`;
+
+/**
+ * A draft's mockup as owner-order answers it (status running, ready or failed). Ready carries two shots and the
+ * designed PDF, served by `mockMockupFiles`.
+ */
+export const MOCKUP = {
+  running: { status: 'running', shots: [], pdfUrl: null, screens: ['Today', 'Shelf'] },
+  failed: { status: 'failed', shots: [], pdfUrl: null, screens: ['Today', 'Shelf'] },
+  ready: {
+    status: 'ready', shots: [`${MOCKUP_FILES}/o/d7-b3/shot-1.png?token=t1`, `${MOCKUP_FILES}/o/d7-b3/shot-2.png?token=t2`],
+    pdfUrl: `${MOCKUP_FILES}/o/d7-b3/brief.pdf?token=t3`, screens: ['Today', 'Shelf'],
+  },
+} as const;
+
+/** Serves the mockup's signed files: each shot a small phone screen picture, the PDF a stub. Returns the paths asked for. */
+export async function mockMockupFiles(page: Page): Promise<string[]> {
+  const asked: string[] = [];
+  await page.route(`${MOCKUP_FILES}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    asked.push(path);
+    if (path.endsWith('.pdf')) return route.fulfill({ status: 200, headers: { 'content-type': 'application/pdf' }, body: '%PDF-1.7\n%%EOF\n' });
+    const n = path.endsWith('shot-1.png') ? 0 : 1;
+    return route.fulfill({ status: 200, headers: { 'content-type': 'image/svg+xml' }, body: SHOT(['Today', 'Shelf'][n]!, ['#2f7d4f', '#3b6ea8'][n]!) });
+  });
+  return asked;
+}

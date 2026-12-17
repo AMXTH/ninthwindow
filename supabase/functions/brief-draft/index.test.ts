@@ -9,31 +9,45 @@ const CRON = 'cron-secret-'.padEnd(40, 'c');
 type Claude = (body: Record<string, unknown>) => Response;
 const answer = (obj: unknown, stop = 'end_turn') =>
   Response.json({ stop_reason: stop, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(obj) }] });
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const DRAFT = {
   brief: "# Sam's plant app\n\nIt reminds you to water. Questions: sam@example.com", buildPlan: '## Screens\n\n1. Home',
   fit: 'fits', fitNote: '', title: "Sam's plants",
   estimateHours: 7, suggestions: ['**Streaks**: a flame for each day you water', "**Photos**: see Sam's plants grow"],
+  deck: DECK,
 };
 
-async function setup(claude: Claude = () => answer(DRAFT), stage = 'submitted') {
+async function setup(claude: Claude = () => answer(DRAFT), stage = 'submitted', plan = 'basic') {
   const db = createFakeDb(() => T0);
   const sent: string[] = [];
+  const gh: string[] = [];
   const f = ((url: string, init: RequestInit = {}) => {
     if (url === 'https://api.anthropic.com/v1/messages') {
       sent.push(String(init.body));
       return Promise.resolve(claude(JSON.parse(String(init.body))));
     }
+    if (url.startsWith('https://api.github.com/')) {
+      gh.push(`${/\/workflows\/([\w.]+)\/dispatches$/.exec(url)?.[1]} ${JSON.stringify(JSON.parse(String(init.body)).inputs)}`);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
     if (url.startsWith('https://api.pushover.net')) return Promise.resolve(Response.json({ status: 1 }));
     return Promise.reject(new Error(`unexpected ${url}`));
   }) as unknown as typeof fetch;
-  const env = (k: string) => ({ DAILY_CRON_SECRET: CRON, ANTHROPIC_API_KEY: 'sk-test', PUSHOVER_TOKEN: 'p', PUSHOVER_USER: 'u' } as Record<string, string>)[k];
+  const env = (k: string) => ({ DAILY_CRON_SECRET: CRON, ANTHROPIC_API_KEY: 'sk-test', PUSHOVER_TOKEN: 'p', PUSHOVER_USER: 'u', STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x' } as Record<string, string>)[k];
   const o = await seedOrder(db, {
-    stage, first_name: 'Sam', client_email: 'sam@example.com', phone: '+447911123456', payment_state: 'held',
+    plan, stage, first_name: 'Sam', client_email: 'sam@example.com', phone: '+447911123456', payment_state: 'held',
     summary: { cards: [{ key: 'purpose', title: 'What for', text: 'Sam wants a plant app, ring 07911 123456', flagged: false, note: '' }] },
   });
   o.uploads = [{ path: `orders/${o.id}/0.jpg` }];
   const { draftId } = await db.queueBriefDraft(o.id, null);
-  return { db, sent, o, draftId: draftId!, handler: briefDraft({ db, fetch: f, now: () => T0, env }) };
+  return { db, sent, gh, o, draftId: draftId!, handler: briefDraft({ db, fetch: f, now: () => T0, env }) };
 }
 const call = (h: (r: Request) => Promise<Response>, body: unknown, secret: string | null = CRON) =>
   h(new Request('https://x/brief-draft', {
@@ -124,4 +138,59 @@ Deno.test('a Redraft sends the previous draft and the note', async () => {
   await call(t.handler, { draftId: draftId! });
   const text = JSON.parse(t.sent[1]).messages[0].content.find((b: { type: string }) => b.type === 'text').text;
   assert(text.includes('simpler, 3 screens') && text.includes('Your plants'));
+});
+
+Deno.test('a ready draft starts a mockup', async () => {
+  const t = await setup();
+  assertEquals((await (await call(t.handler, { draftId: t.draftId })).json()), { outcome: 'ready' });
+  assertEquals(t.db.builds.map((b) => [b.kind, b.started_by, b.draft_id, b.status]), [['mockup', 'auto', t.draftId, 'starting']]);
+  assertEquals(t.gh, ['build.yml {"build_id":"1"}']);
+  assertEquals(t.db.briefDrafts[0].mockup_status, 'running');
+  assertEquals(t.o.stage, 'submitted', 'a mockup never moves the stage');
+});
+
+Deno.test('a draft with an invalid or missing deck is still ready, with deck null, and starts no mockup (its brief goes plain)', async () => {
+  for (const deck of [{ ...DECK, steps: [] }, undefined]) {
+    const { deck: _d, ...rest } = DRAFT;
+    const t = await setup(() => answer(deck === undefined ? rest : { ...DRAFT, deck }));
+    const logs = await captureLogs(async () => {
+      assertEquals((await (await call(t.handler, { draftId: t.draftId })).json()), { outcome: 'ready' });
+    });
+    assert(logs.includes('deck_invalid'));
+    assertEquals([t.db.briefDrafts[0].status, t.db.briefDrafts[0].deck, t.db.briefDrafts[0].mockup_status], ['ready', null, 'none']);
+    assertEquals([t.db.builds.length, t.gh], [0, []]);
+    assertEquals(t.db.ownerAlerts.map((a) => a.kind), ['draft_ready']);
+  }
+});
+
+Deno.test('an order on an old plan starts no mockup (mockups are only for $39 orders); the answer stays ready', async () => {
+  const t = await setup(undefined, 'submitted', 'two_weeks');
+  assertEquals((await (await call(t.handler, { draftId: t.draftId })).json()), { outcome: 'ready' });
+  assertEquals([t.db.builds.length, t.gh, t.db.briefDrafts[0].mockup_status], [0, [], 'none']);
+});
+
+Deno.test('a busy order starts no mockup and the answer stays ready', async () => {
+  const t = await setup();
+  t.db.builds.push({ id: 1, order_id: t.o.id, kind: 'sketch', status: 'running' } as unknown as (typeof t.db.builds)[number]);
+  assertEquals((await (await call(t.handler, { draftId: t.draftId })).json()), { outcome: 'ready' });
+  assertEquals(t.db.builds.filter((b) => b.kind === 'mockup').length, 0);
+  assertEquals(t.gh, []);
+  assertEquals(t.db.ownerAlerts.map((a) => a.kind), ['draft_ready']);
+});
+
+Deno.test('a failed draft starts no mockup', async () => {
+  const t = await setup(() => answer({ nonsense: true }));
+  assertEquals((await (await call(t.handler, { draftId: t.draftId })).json()), { outcome: 'failed' });
+  assertEquals(t.db.builds.length, 0);
+});
+
+Deno.test('a refused dispatch rings build_failed and the draft answer is still ready', async () => {
+  const t = await setup();
+  const env = (k: string) => ({ DAILY_CRON_SECRET: CRON, ANTHROPIC_API_KEY: 'sk-test', PUSHOVER_TOKEN: 'p', PUSHOVER_USER: 'u' } as Record<string, string>)[k];
+  const h = briefDraft({ db: t.db, fetch: ((u: string, i: RequestInit) => u.startsWith('https://api.github.com/')
+    ? Promise.resolve(new Response(null, { status: 500 })) : u.includes('anthropic') ? Promise.resolve(answer(DRAFT)) : Promise.resolve(Response.json({ status: 1 }))) as unknown as typeof fetch,
+  now: () => T0, env: (k) => k === 'STUDIO_REPO' ? 'acme/studio' : k === 'STUDIO_GITHUB_TOKEN' ? 'ghp_x' : env(k) });
+  assertEquals((await (await call(h, { draftId: t.draftId })).json()), { outcome: 'ready' });
+  assertEquals(t.db.builds[0].status, 'failed');
+  assert(t.db.ownerAlerts.some((a) => a.kind === 'build_failed'));
 });

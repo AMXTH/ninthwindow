@@ -3,6 +3,7 @@ import { dbFromEnv, type DraftResult, type Deps, type OrderRow } from '../_share
 import { secretMatches } from '../_shared/cron.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
 import { callClaudeJson } from '../_shared/claude.ts';
+import { startAndDispatch } from '../_shared/studio.ts';
 import { photoPaths } from '../_shared/orderRefs.ts';
 import {
   BRIEF_MODEL, BRIEF_RETRY_MODEL, buildDraftRequest, cleanDraft, DRAFT_SCHEMA, draftFailedAlert, MAX_EXAMPLES, MAX_REFS,
@@ -19,6 +20,10 @@ import {
  * code (claude_* from the call, draft_invalid when the answer fails the checks). When finish_brief_draft answers
  * `alert` (the order still waits for a brief), ready rings draft_ready "Draft brief ready: #<n> · Fits|Trimmed" and
  * failed rings draft_failed "Draft failed: write it in the Claude app: #<n>" (keys draft_ready:<id>, draft_failed:<id>).
+ * A draft that finished ready with a deck then starts its mockup run (startAndDispatch kind 'mockup', by 'auto'); a busy,
+ * limit, wrong_stage or wrong_plan (not a $39 order) refusal is quiet (the 10-minute job's mockupKick tries again). It
+ * never changes this answer. A draft whose deck was missing or invalid is still ready, with deck null (cleanDraft logs
+ * deck_invalid): it starts no mockup and its brief goes as the plain PDF.
  * A failed draft is final: the hourly job retries only crashes (drafts left queued or running).
  *
  * The call's timeout is 140 s, under the free plan's 150 s wall clock (docs/decisions.md). Answers 200 { outcome }:
@@ -85,6 +90,15 @@ export function makeHandler(deps: Deps) {
             : draftFailedAlert(o, id));
         } catch {
           console.warn('alert_failed', kind);
+        }
+      }
+      // a ready draft with a deck gets its mockup started; busy, limit and wrong_stage are quiet, a refused dispatch is
+      // already alerted by startAndDispatch, and nothing here can change the answer below
+      if (fin !== 'already' && !('error' in result) && result.deck) {
+        try {
+          await startAndDispatch(deps, d.order_id, 'mockup', 'auto', null, undefined, id);
+        } catch (e) {
+          console.warn('mockup_start_failed', code(e));
         }
       }
       return json({ outcome: fin === 'already' ? 'already' : 'error' in result ? 'failed' : 'ready' });

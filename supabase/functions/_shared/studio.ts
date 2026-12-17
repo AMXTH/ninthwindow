@@ -7,18 +7,20 @@ import { secretMatches } from './cron.ts';
  * The studio workflow for each kind of build: Claude's runs in build.yml (a sketch too: the Clickable preview, plan 3a-3),
  * the redeploys and the handover in ops.yml (R2, R4).
  */
-export type StudioKind = 'build' | 'round' | 'deliver' | 'handover' | 'sketch';
+export type StudioKind = 'build' | 'round' | 'deliver' | 'handover' | 'sketch' | 'mockup';
 export const WORKFLOW_FOR: Record<StudioKind, 'build.yml' | 'ops.yml'> = {
-  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml',
+  build: 'build.yml', round: 'build.yml', deliver: 'ops.yml', handover: 'ops.yml', sketch: 'build.yml', mockup: 'build.yml',
 };
 /** What failed, by build kind: the head of the owner's build_failed alert title (dispatch failures and the robot's reports). */
 export const FAILED_TITLE: Record<StudioKind, string> = {
   build: 'Build failed', round: 'Round build failed', deliver: 'Deliver failed', handover: 'Handover failed', sketch: 'Preview failed',
+  mockup: 'Mockup failed',
 };
 
-/** An owner alert title for a build of `kind`: `<head>: #<n> <plan>`; a sketch's names the order only (`Preview ready: #1006`). */
+/** An owner alert title for a build of `kind`: `<head>: #<n> <plan>`; a sketch's or a mockup's names the order only
+ * (`Preview ready: #1006`, `Mockup failed: #1006`). */
 export function alertTitle(kind: BuildKind, head: string, o: { number: number; plan: string | null }): string {
-  return (kind === 'sketch' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
+  return (kind === 'sketch' || kind === 'mockup' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
 }
 export const SLUG = /^nw-[a-z]{10}$/;
 
@@ -90,9 +92,9 @@ export async function requireStudio(deps: Deps, req: Request, origin: string | n
  * landed in between: it has put things back, so nothing more to report). `alertKey` is the alert's dedupe key.
  */
 export async function startAndDispatch(
-  deps: Deps, orderId: string, kind: StudioKind, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>,
+  deps: Deps, orderId: string, kind: StudioKind, by: 'owner' | 'auto', note: string | null, onStarted?: () => Promise<void>, draftId?: number,
 ): Promise<{ outcome: StartOutcome | 'dispatch_failed' | 'dispatched'; buildId: number | null; alertKey: string | null }> {
-  const { outcome, buildId } = await deps.db.startBuild(orderId, kind, by, note);
+  const { outcome, buildId } = await deps.db.startBuild(orderId, kind, by, note, draftId);
   if (outcome !== 'started' || buildId === null) return { outcome, buildId: null, alertKey: null };
   if (onStarted) await onStarted();
   if (await dispatchBuild(deps, buildId, kind)) return { outcome: 'dispatched', buildId, alertKey: null };

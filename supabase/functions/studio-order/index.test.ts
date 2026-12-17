@@ -2,6 +2,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { post, seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
 import { makeHandler } from './index.ts';
 import { HOUSE_STYLE } from '../_shared/houseStyle.ts';
+import type { BriefDeck, DraftResult } from '../_shared/db.ts';
 
 const KEY = 'studio-key-abcdefghijklmnopqrstuvwxyz0123456';
 const req = (body: unknown, key = KEY) => {
@@ -373,4 +374,111 @@ Deno.test('studio-order: a round carries the house style; deliver and handover d
   await s.db.startBuild(o.id, 'deliver', 'owner', null);
   const [, deliver] = await ask(s, { buildId: 4 });
   assertEquals([deliver.kind, 'houseStyle' in deliver], ['deliver', false]);
+});
+
+// ---- Plan 2026-12-16-brief-mockups Task M3: a mockup run ----
+
+const DECK: BriefDeck = {
+  headline: 'Water your plants on time', pitch: 'A calm app.', why: 'You forget.', success: ['Never miss'], goals: ['See today'],
+  notNow: [], failure: ['Still forget'], steps: [{ title: 'Add', text: 'Add plants.' }], screens: ['Today', 'Plants', 'Settings'],
+};
+const DRAFT: DraftResult = { brief: '# Plant app (draft)', buildPlan: '## Screens (draft)', fit: 'fits', fitNote: 'Fits', title: 'Plant pal',
+  model: 'claude-opus-5-5', estimateHours: 8, suggestions: [], deck: DECK };
+/** A submitted order with a ready draft and a mockup build for it (build 1 unless sketches came first). */
+async function mockupSeed(s: ReturnType<typeof setup>, deck: BriefDeck = DECK) {
+  const o = await seed(s);
+  Object.assign(o, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
+  const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
+  await s.db.claimBriefDraft(draftId);
+  await s.db.finishBriefDraft(draftId, { ...DRAFT, deck });
+  const { outcome, buildId } = await s.db.startBuild(o.id, 'mockup', 'auto', null, draftId);
+  assertEquals(outcome, 'started');
+  return { o, draftId, buildId: buildId! };
+}
+
+Deno.test('studio-order: a mockup is answered from its own draft (brief, build plan, deck, draftId), not the order', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: '# The order\'s brief', pdf_path: 'p1', counted: true, created_at: 'x' });
+  const [status, body] = await ask(s, { buildId });
+  assertEquals(status, 200);
+  assertEquals({ ...body, refs: undefined, links: undefined }, {
+    buildId, kind: 'mockup', slug: 'nw-abcdefghij', plan: 'basic', firstBuild: true,
+    brief: { markdown: '# Plant app (draft)', pdfUrl: null }, buildPlan: '## Screens (draft)', sendBackNote: null,
+    refs: undefined, links: undefined, houseStyle: HOUSE_STYLE, deck: DECK, draftId,
+  });
+  assertEquals('fromSketch' in body, false);
+  for (const secret of ['ann@example.com', 'Ann', '5551234567', '1001']) assert(!JSON.stringify(body).includes(secret), secret);
+});
+
+Deno.test('studio-order: a mockup\'s firstBuild is true until an earlier mockup of the order was ok', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  await s.db.finishBuild(buildId, { ok: true, previewUrl: null, commit: null, summary: null });
+  const again = await s.db.startBuild(o.id, 'mockup', 'owner', null, draftId);
+  assertEquals(again.outcome, 'started');
+  assertEquals((await ask(s, { buildId: again.buildId! }))[1].firstBuild, false);
+});
+
+Deno.test('studio-order: uploads for a running mockup are fresh signed URLs for brief.pdf and one shot per screen, in order', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  const [status, body] = await ask(s, { buildId, uploads: true });
+  assertEquals(status, 200);
+  const prefix = `${o.id}/d${draftId}-b${buildId}`;
+  const paths = { pdf: `${prefix}/brief.pdf`, shots: [1, 2, 3].map((i) => `${prefix}/shot-${i}.png`) };
+  const url = (p: string) => `https://proj.supabase.co/storage/v1/object/upload/sign/brief-mockups/${p}?token=t&upsert=true`;
+  assertEquals(body, { buildId, uploads: { pdf: url(paths.pdf), shots: paths.shots.map(url) }, paths });
+  assert(/^[0-9a-f-]{36}\/d[1-9][0-9]*-b[1-9][0-9]*\/brief\.pdf$/.test(body.paths.pdf), 'lowercase uuid prefix');
+  // the robot asks again (a retried ship job): fresh URLs for the same paths
+  assertEquals((await ask(s, { buildId, uploads: true }))[1].paths, paths);
+});
+
+Deno.test('studio-order: uploads refused for a finished build, for a build that is not a mockup, and with a bad flag', async () => {
+  const s = setup();
+  const { buildId } = await mockupSeed(s);
+  assertEquals(await ask(s, { buildId, uploads: 'yes' }), [400, { error: 'bad_request' }]);
+  assertEquals(await ask(s, { cleanupId: 1, uploads: true }), [400, { error: 'bad_request' }]);
+  await s.db.finishBuild(buildId, { ok: false, previewUrl: null, commit: null, summary: 'boom' });
+  assertEquals(await ask(s, { buildId, uploads: true }), [409, { error: 'not_running' }]);
+  const s2 = setup();
+  const o2 = await seed(s2);
+  await s2.db.startBuild(o2.id, 'build', 'owner', null);
+  assertEquals(await ask(s2, { buildId: 1, uploads: true }), [409, { error: 'wrong_kind' }]);
+});
+
+Deno.test('studio-order: a mockup whose draft has no deck of 2-3 screens, or is gone, is 409 no_draft', async () => {
+  const s = setup();
+  const { draftId, buildId } = await mockupSeed(s);
+  const d = s.db.briefDrafts.find((x) => x.id === draftId)!;
+  d.deck = { ...DECK, screens: ['Only one'] };
+  assertEquals(await ask(s, { buildId, uploads: true }), [409, { error: 'no_draft' }]);
+  assertEquals(await ask(s, { buildId }), [409, { error: 'no_draft' }]);
+  d.deck = null;
+  assertEquals(await ask(s, { buildId, uploads: true }), [409, { error: 'no_draft' }]);
+  s.db.briefDrafts.splice(s.db.briefDrafts.indexOf(d), 1);
+  assertEquals(await ask(s, { buildId }), [409, { error: 'no_draft' }]);
+});
+
+Deno.test('studio-order: a first build after an ok mockup is fromSketch, and the mockup\'s note is never a sketch note', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  await s.db.finishBuild(buildId, OK(SKETCH));
+  const again = await s.db.startBuild(o.id, 'mockup', 'owner', 'Try warmer colours', draftId);
+  await s.db.finishBuild(again.buildId!, OK(SKETCH));
+  o.stage = 'approved';
+  const { buildId: id } = await s.db.startBuild(o.id, 'build', 'owner', null);
+  const [st, body] = await ask(s, { buildId: id! });
+  assertEquals(st, 200, JSON.stringify(body));
+  assertEquals([body.firstBuild, body.fromSketch, body.sketchNotes], [true, true, []]);
+});
+
+Deno.test('studio-order: a first build after only a failed mockup starts from the template', async () => {
+  const s = setup();
+  const { o, buildId } = await mockupSeed(s);
+  await s.db.finishBuild(buildId, FAIL);
+  o.stage = 'approved';
+  const { buildId: id } = await s.db.startBuild(o.id, 'build', 'owner', null);
+  const body = (await ask(s, { buildId: id! }))[1];
+  assertEquals([body.firstBuild, body.fromSketch], [true, false]);
 });

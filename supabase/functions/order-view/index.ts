@@ -1,5 +1,5 @@
 import { endpoint, json } from '../_shared/http.ts';
-import { dbFromEnv, type Deps } from '../_shared/db.ts';
+import { type BriefRow, dbFromEnv, type Deps } from '../_shared/db.ts';
 import { orderFromRequest } from '../_shared/orderAccess.ts';
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { MAX_REF_LINKS, MAX_REF_NOTE, normaliseRefUrl, type RefLink } from '../_shared/refs.ts';
@@ -115,6 +115,29 @@ async function path2View(deps: Deps, orderId: string) {
 }
 
 /**
+ * The brief's pictures (brief mockups, M7): for a designed brief, 10-minute signed URLs of its shots with the deck's screen
+ * names as alt text (the same order), and the deck's headline for the hero. A shot that cannot be signed is dropped; any
+ * failure gives no pictures (a plain brief, an unreadable draft or a signing hiccup never breaks the page).
+ */
+async function mockupsOf(deps: Deps, row: BriefRow | undefined): Promise<{ mockups: { url: string; alt: string }[]; headline: string | null }> {
+  const none = { mockups: [], headline: null };
+  if (!row?.designed || !row.mockup_shots?.length) return none;
+  const draft = row.draft_id != null ? await deps.db.getBriefDraft(row.draft_id).catch(() => null) : null;
+  const screens = Array.isArray(draft?.deck?.screens) ? draft.deck.screens : [];
+  const signed = await Promise.all(row.mockup_shots.map(async (path, i) => {
+    const url = await deps.db.signMockupUrl(path).catch(() => {
+      console.warn('mockup_url_failed');
+      return null;
+    });
+    const name = typeof screens[i] === 'string' && screens[i] ? screens[i] : '';
+    return url ? { url, alt: name || `Screen ${i + 1}` } : null;
+  }));
+  const mockups = signed.filter((m): m is { url: string; alt: string } => m !== null);
+  const headline = typeof draft?.deck?.headline === 'string' ? draft.deck.headline : null;
+  return mockups.length ? { mockups, headline } : none;
+}
+
+/**
  * POST { orderToken } -> the order page's view of one order. Nothing else: no email, Stripe ids, token hash or
  * other orders. confirmable: the order has a hold intent (Confirm your card can work) and, for a second-chance hold, its window has not passed. secondChanceUntil (spec §13):
  * the second chance is open until then (Confirm your card places a new hold); closedBriefOnly: closed as brief-only. createdAt (ISO) lets the page say when the brief is due (created + 24 h). briefUrl is a 10-minute signed URL into the private `briefs` bucket, present only once a brief exists.
@@ -207,7 +230,7 @@ export function makeHandler(deps: Deps) {
       const url = await deps.db.createBriefUrl(o.brief_path).catch(() => null);
       if (url) {
         body.briefUrl = url; // kept for one release: pages cached before `brief` read it
-        body.brief = { markdown: row?.markdown ?? null, pdfUrl: url };
+        body.brief = { markdown: row?.markdown ?? null, pdfUrl: url, ...(await mockupsOf(deps, row)) };
       } else console.warn('brief_url_failed');
     }
     return json(body, 200, origin);

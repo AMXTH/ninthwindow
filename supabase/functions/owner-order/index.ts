@@ -1,15 +1,15 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
-import { dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
+import { type BriefDraftRow, dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { timelineText } from '../_shared/timeline.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
 import { createStripe, type Stripe, StripeError } from '../_shared/stripe.ts';
-import { dispatchCleanup } from '../_shared/studio.ts';
 import { alertForOrder } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink, readPrices, usd } from '../_shared/orders.ts';
 import { kickInBackground } from '../_shared/briefDraft.ts';
+import { dispatchCleanup, startAndDispatch } from '../_shared/studio.ts';
 import { clientLink, halfDue, payUrlOrNull, readLines, readLink } from '../_shared/path2Pay.ts';
 import { quoteLines } from '../_shared/quote.ts';
 
@@ -223,6 +223,40 @@ async function redraft(deps: Deps, orderId: string, raw: unknown, origin: string
   return json({ draftId: q.draftId }, 200, origin);
 }
 
+/**
+ * Try the mockup again (plan 2026-12-16-brief-mockups, M6): a mockup run for the order's newest draft (start_build
+ * 'mockup' checks it is ready with a deck at stage submitted, on a $39 order, and at most 8 per order). The stage never
+ * moves. 200 { buildId, draftId }; 404 not_found; 409 no_draft (no draft at all, or the newest is not ready with a deck),
+ * busy (a build or mockup is open), limit, wrong_stage, wrong_plan (not a $39 order: mockups are only for plan basic); 502 dispatch_failed (GitHub refused: the run is failed and
+ * Mockup failed rings, as for the automatic start).
+ */
+async function retryMockup(deps: Deps, orderId: string, origin: string | null): Promise<Response> {
+  const o = await deps.db.getOrder(orderId);
+  if (!o) return json({ error: 'not_found' }, 404, origin);
+  const newest = (await deps.db.latestBriefDrafts(o.id, 1))[0];
+  if (!newest) return json({ error: 'no_draft' }, 409, origin);
+  const { outcome, buildId } = await startAndDispatch(deps, o.id, 'mockup', 'owner', null, undefined, newest.id);
+  if (outcome === 'not_found') return json({ error: 'not_found' }, 404, origin);
+  if (outcome === 'dispatch_failed') return json({ error: 'dispatch_failed' }, 502, origin);
+  if (outcome !== 'dispatched' || buildId === null) return json({ error: outcome }, 409, origin);
+  return json({ buildId, draftId: newest.id }, 200, origin);
+}
+
+/**
+ * A draft's mockup for the Floor: null until one was started; then its status and, once ready, 10-minute signed URLs
+ * for the shots and the robot's designed PDF (pages 1-5), with the deck's screen names (the shots' alt text). A shot
+ * that cannot be signed is left out; a PDF that cannot be signed is null.
+ */
+async function draftMockup(deps: Deps, d: BriefDraftRow) {
+  if (!d.mockup_status || d.mockup_status === 'none') return null;
+  const ready = d.mockup_status === 'ready';
+  const sign = (p: string) => deps.db.signMockupUrl(p).catch(() => null);
+  const shots = ready ? (await Promise.all((d.mockup_shots ?? []).map(sign))).filter((u): u is string => u !== null) : [];
+  const pdfUrl = ready && d.mockup_pdf_path ? await sign(d.mockup_pdf_path) : null;
+  const screens = Array.isArray(d.deck?.screens) ? d.deck.screens.filter((x) => typeof x === 'string') : [];
+  return { status: d.mockup_status, shots, pdfUrl, screens };
+}
+
 /** Use as example (plan 3a-3 §4) on one brief version: 200 { briefVersion, example }; 404 not_found; 409 pdf_only. */
 async function example(deps: Deps, orderId: string, version: number, on: boolean, origin: string | null): Promise<Response> {
   const row = (await deps.db.listBriefs(orderId)).find((r) => r.version === version);
@@ -376,7 +410,7 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *                              (SQL rounds_left); planEndsAt, pausedAt, closingAt; keysActive (paired devices); test;
  *                              Plan 3a-3: drafts (the latest 5, newest first: id, n, status, fit, fitNote, title, brief,
  *                              buildPlan, ownerNote, createdAt; Plan 4a: estimateHours and suggestions, null on older
- *                              drafts), addPreview, sketchUrl (the latest ok sketch), sketches
+ *                              drafts; brief mockups: mockup { status, shots, pdfUrl, screens } or null, see draftMockup), addPreview, sketchUrl (the latest ok sketch), sketches
  *                              (newest first: id, status, createdAt), previewRefund (null, owed, refunded), and on each
  *                              brief draftId and example. With feeToo, cancel_refund also refunds the $20 preview when no
  *                              sketch was sent and it was not refunded by hand (see previewPart).
@@ -390,6 +424,8 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *                              refunded: the order stays refunding and refund_needed rings; tap again to retry). See cancelRefund.
  *   { orderId, action: 'redraft', note }   Redraft (plan 3a-3): 200 { draftId } (brief-draft kicked); 400 note (blank or
  *                              over 500 characters once trimmed); 409 busy, limit, wrong_stage. See redraft.
+ *   { orderId, action: 'mockup' }   Try the mockup again for the newest draft: 200 { buildId, draftId }; 404 not_found;
+ *                              409 no_draft, busy, limit, wrong_stage, wrong_plan; 502 dispatch_failed. See retryMockup.
  *   { orderId, action: 'example', briefVersion, on }   Use as example on a sent brief: 200 { briefVersion, example };
  *                              404 not_found; 409 pdf_only.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
@@ -442,6 +478,10 @@ export function makeHandler(deps: Deps) {
       if (b.reveal !== undefined || typeof b.note !== 'string') return bad();
       return redraft(deps, b.orderId, b.note, origin);
     }
+    if (b.action === 'mockup') {
+      if (b.reveal !== undefined) return bad();
+      return retryMockup(deps, b.orderId, origin);
+    }
     if (b.action === 'example') {
       const v = b.briefVersion;
       if (b.reveal !== undefined || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || typeof b.on !== 'boolean') return bad();
@@ -481,8 +521,9 @@ export function makeHandler(deps: Deps) {
       deps.db.path2Job(o.id),
       deps.db.path2Busy(),
     ]);
-    // the latest build that is not a sketch (sketches have their own list below); listBuilds is oldest first
-    const build = builds.filter((x) => x.kind !== 'sketch').at(-1) ?? null;
+    // the latest build that is not a sketch (sketches have their own list below) or a mockup (shown on its draft, 0040);
+    // listBuilds is oldest first
+    const build = builds.filter((x) => x.kind !== 'sketch' && x.kind !== 'mockup').at(-1) ?? null;
     const rounds = await Promise.all(roundRows.map(async (r) => ({
       id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
       notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({
@@ -561,10 +602,11 @@ export function makeHandler(deps: Deps) {
       test: o.test === true,
       handover,
       // plan 3a-3: the order's drafts (newest first), the Clickable preview and its $20
-      drafts: draftRows.map((d) => ({
+      drafts: await Promise.all(draftRows.map(async (d) => ({
         id: d.id, n: d.n, status: d.status, fit: d.fit, fitNote: d.fit_note, title: d.title, brief: d.brief_md, buildPlan: d.build_plan,
         ownerNote: d.owner_note, createdAt: d.created_at, estimateHours: d.estimate_hours ?? null, suggestions: d.suggestions ?? null,
-      })),
+        mockup: await draftMockup(deps, d),
+      }))),
       addPreview: o.add_preview === true,
       sketchUrl: o.sketch_url ?? null,
       sketches: builds.filter((x) => x.kind === 'sketch').sort((x, y) => y.id - x.id)

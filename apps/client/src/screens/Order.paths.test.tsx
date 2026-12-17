@@ -367,3 +367,28 @@ describe('What happens next, for a basic order at the brief stage', () => {
     expect(steps[2]).toContain("rounds of changes");
   });
 });
+
+describe('the order page at brief: the brief mockups (M7)', () => {
+  const SHOTS = [1, 2, 3].map((n) => ({ url: `https://storage.test/s${n}.png`, alt: ['Today', 'Plants', 'Reminders'][n - 1]! }));
+  it('the brief shows the pictures: hero beside the headline, the rest under How it works, lazy with alt text', async () => {
+    await show({ ...VIEW, brief: { ...VIEW.brief!, mockups: SHOTS, headline: 'Never forget a plant' } });
+    const pics = host.querySelector('[data-testid="brief-pictures"]')!;
+    expect(pics.textContent).toContain('Never forget a plant');
+    expect(pics.textContent).toContain('How it works');
+    const imgs = [...pics.querySelectorAll('img')];
+    expect(imgs.map((i) => [i.getAttribute('src'), i.alt, i.loading])).toEqual(SHOTS.map((m) => [m.url, m.alt, 'lazy']));
+    // the hero is above the brief text
+    expect(pics.compareDocumentPosition(host.querySelector('.nw-order__brief p:not(.nw-pics__headline)')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+  it('a plain brief shows none', async () => {
+    await show(VIEW);
+    expect(host.querySelector('[data-testid="brief-pictures"]')).toBeNull();
+    await show({ ...VIEW, brief: { ...VIEW.brief!, mockups: [], headline: null } });
+    expect(host.querySelector('img')).toBeNull();
+  });
+  it('one picture: no How it works row', async () => {
+    await show({ ...VIEW, brief: { ...VIEW.brief!, mockups: SHOTS.slice(0, 1) } });
+    expect(host.querySelectorAll('img')).toHaveLength(1);
+    expect(host.textContent).not.toContain('How it works');
+  });
+});

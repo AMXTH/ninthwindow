@@ -3,6 +3,7 @@ import { parseMarkdown } from '@ninthwindow/shared';
 import { api, ApiError, type OrderView, type Path2State } from '../api.ts';
 import { confirmHold, StripeUnavailable } from '../lib/stripe.ts';
 import { AppCards } from './AppCards.tsx';
+import { BriefPictures } from './BriefPictures.tsx';
 import { Belt } from '../ui/Belt.tsx';
 import { Card } from '../ui/Card.tsx';
 import { HoldButton } from '../ui/HoldButton.tsx';
@@ -543,6 +544,7 @@ export function Order({ token }: { token: string }) {
               <h2 className="nw-grow">Your brief</h2>
               <span className="nw-chip"><span aria-hidden="true">●</span> New</span>
             </div>
+            <BriefPictures mockups={view.brief?.mockups ?? []} headline={view.brief?.headline} />
             {briefMd !== null ? <Markdown blocks={parseMarkdown(briefMd)} /> : (
               view.summary[0]?.text && <p className="nw-order__gist">{view.summary[0].text}</p>
             )}

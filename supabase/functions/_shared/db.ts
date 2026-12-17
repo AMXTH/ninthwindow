@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.120.0';
 import { DEFAULT_PRICES } from './pricing.ts';
 import type { Path2Quote } from './offer.ts';
+import type { MockupTheme } from './mockup.ts';
 
 export interface DraftRow {
   id: string;
@@ -91,7 +92,8 @@ export interface OrderRow {
 }
 
 export type BuildStatus = 'starting' | 'running' | 'ok' | 'failed' | 'stopped';
-export type BuildKind = 'sketch' | 'build' | 'round' | 'handover' | 'deliver';
+/** 'mockup' (0040): the robot's still screens and designed brief for one draft; like a sketch, not a build. */
+export type BuildKind = 'sketch' | 'build' | 'round' | 'handover' | 'deliver' | 'mockup';
 /** What a deliver build is for (0023): the first delivery, rounds in testing, or the final (handover) version. */
 export type DeliverPurpose = 'first' | 'rounds' | 'handover' | 'final';
 export interface BuildRow {
@@ -101,11 +103,15 @@ export interface BuildRow {
   /** The rounds a round or deliver build covers (0023), oldest first. */
   round_ids: number[];
   purpose: DeliverPurpose | null;
+  /** The draft a mockup is for (0040); null for every other kind. */
+  draft_id: number | null;
 }
 export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
-  | 'no_preview' | 'limit';
+  | 'no_preview' | 'limit' | 'no_draft' | 'wrong_plan';
 export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already'
-  | 'sketch_ready';
+  | 'sketch_ready' | 'mockup_ready';
+/** What a mockup run reports when it finished ok (0040): paths in the private `brief-mockups` bucket, and the checked theme. */
+export interface MockupResult { pdf: string; shots: string[]; theme: MockupTheme }
 export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
 /** One round of changes a client sent (0023). raw_words is for the owner only, never the robot. */
 export interface RoundRow {
@@ -166,6 +172,9 @@ export const PLAN_RULES: Record<string, { hours: number; roundsMax: number | nul
 export interface BriefRow {
   id: number; version: number; markdown: string | null; pdf_path: string; counted: boolean; created_at: string;
   draft_id: number | null; example: boolean;
+  /** Brief mockups (0040): sent as the designed PDF (the robot's pages 1-5 and the options page), with the draft's shots
+   * (paths in the private `brief-mockups` bucket; null for a plain PDF). */
+  designed: boolean; mockup_shots: string[] | null;
 }
 /** An example brief for the draft writer: its Markdown, its order's build plan, and that client's first name (never sent:
  * buildDraftRequest strips it from the example). */
@@ -178,6 +187,9 @@ export interface SendBrief {
   orderId: string; expectedVersion: number; markdown: string | null; pdfPath: string; force: boolean; draftId?: number | null;
   /** Plan 4a (0031): the brief auto-send, recorded as auto: true on the brief_sent / brief_updated event. */
   auto?: boolean;
+  /** Brief mockups (0040): the PDF is the designed one, and the draft's shots shown with it (stored on the brief row). */
+  designed?: boolean;
+  mockupShots?: string[] | null;
 }
 
 /** The Clickable preview's $20 (0029): owed when the brief went out without a sketch, refunded once done by hand. */
@@ -190,11 +202,23 @@ export interface BriefDraftRow {
   error_code: string | null; attempts: number; created_at: string; started_at: string | null; finished_at: string | null;
   /** Plan 4a (0032): the hours estimate for the quoted job and the suggestions (null on drafts made before). */
   estimate_hours: number | null; suggestions: string[] | null;
+  /** Brief mockups (0040): the brief cut into pieces for the designed PDF (null on drafts made before). */
+  deck: BriefDeck | null;
+  /** The draft's mockup (0040): its latest run and, once ready, the designed PDF (pages 1-5), the shots and the theme,
+   * as paths in the private `brief-mockups` bucket. */
+  mockup_status: MockupStatus; mockup_build_id: number | null; mockup_pdf_path: string | null; mockup_shots: string[] | null;
+  mockup_theme: MockupTheme | null;
+}
+export type MockupStatus = 'none' | 'running' | 'ready' | 'failed';
+/** The brief cut into short pieces for the designed PDF (checked by checkDeck in briefDraft.ts). */
+export interface BriefDeck {
+  headline: string; pitch: string; why: string; success: string[]; goals: string[]; notNow: string[]; failure: string[];
+  steps: { title: string; text: string }[]; screens: string[];
 }
 /** A checked draft from Claude, ready to store. */
 export interface DraftResult {
   brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string;
-  estimateHours: number; suggestions: string[];
+  estimateHours: number; suggestions: string[]; deck: BriefDeck | null;
 }
 /** SQL queue_brief_draft (0029). draftId: the new draft (queued), or the open one / draft 1 (busy); null otherwise. */
 export type DraftQueueOutcome = 'queued' | 'busy' | 'limit' | 'wrong_stage' | 'not_found';
@@ -440,24 +464,39 @@ export interface Db {
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
   /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
-   * (R3). busy while the order has an open build. */
-  startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null): Promise<{ outcome: StartOutcome; buildId: number | null }>;
+   * (R3). busy while the order has an open build. A mockup (0040) needs `draftId`: the order's newest draft, ready, with
+   * a deck (else no_draft), at stage submitted, on a $39 order (plan basic, else wrong_plan), at most 8 per order (limit);
+   * it sets the draft running. */
+  startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null, draftId?: number): Promise<{ outcome: StartOutcome; buildId: number | null }>;
   /** SQL build_run_started: starting -> running with the GitHub run id. False for any other status. */
   buildRunStarted(buildId: number, runId: number): Promise<boolean>;
   /** SQL finish_build (0023): the effect per kind (see FinishOutcome), 'reverted' on failure, or 'already' when the build
    * was not open or the order left the build's stage (the build is then failed with 'stage_changed'). */
-  finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }): Promise<FinishOutcome>;
+  finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null; mockup?: MockupResult }): Promise<FinishOutcome>;
+  /** SQL mockup_due (0040): submitted, paid $39 orders (plan basic) whose newest draft is ready with a deck and has no mockup
+   * yet, with no build open and fewer than 8 mockups; the 10-minute job starts one for each. dueAt (ISO) is the draft's
+   * auto-send time (finished_at + settings.brief_auto_hours, as brief_auto_due). */
+  mockupDue(): Promise<{ orderId: string; number: number; draftId: number; dueAt: string }[]>;
+  /** A signed upload URL (Supabase's 2 hours, upsert) in the private `brief-mockups` bucket ('<orderId>/d<draftId>-b<buildId>/…'). */
+  createMockupUploadUrl(path: string): Promise<string>;
+  /** True when the object exists in the `brief-mockups` bucket. */
+  mockupObjectExists(path: string): Promise<boolean>;
+  /** The object's bytes from the `brief-mockups` bucket; throws storage_error when it cannot be read. */
+  downloadMockup(path: string): Promise<Uint8Array>;
+  /** A 10-minute signed read URL for an object in the `brief-mockups` bucket. */
+  signMockupUrl(path: string): Promise<string>;
   /** SQL stop_build: the owner's Stop. The run id (if any) is for cancelling the GitHub run. */
   stopBuild(orderId: string): Promise<{ outcome: 'stopped' | 'none'; runId: number | null }>;
   getBuild(buildId: number): Promise<BuildRow | null>;
   latestBuild(orderId: string): Promise<BuildRow | null>;
   /** Every build of the order, oldest first. */
   listBuilds(orderId: string): Promise<BuildRow[]>;
-  /** True when an ok build of the order exists with an id below `beforeBuildId`. A sketch is not a build: never counted. */
+  /** True when an ok build of the order exists with an id below `beforeBuildId`. A sketch or a mockup is not a build: never counted. */
   hadOkBuild(orderId: string, beforeBuildId: number): Promise<boolean>;
   /** SQL fail_stale_builds: open builds older than `hours` finish as failed ('no_report'). */
   failStaleBuilds(hours: number): Promise<{ orderId: string; buildId: number; number: number; plan: string | null }[]>;
-  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet (sketches not counted, 0029). */
+  /** SQL auto_build_candidates: approved orders past settings.auto_build_hours with no build yet (sketches not counted, 0029;
+   * mockups neither, 0040). */
   autoBuildCandidates(): Promise<{ orderId: string; number: number; plan: string | null; hasPlan: boolean }[]>;
   /** SQL set_build_plan: false when the order is unknown or at a stage where the plan no longer matters. Null or blank clears it. */
   setBuildPlan(orderId: string, text: string | null): Promise<boolean>;
@@ -519,7 +558,7 @@ export interface Db {
   /** The clean-up row of a slug (one per slug), or null. */
   getCleanupBySlug(slug: string): Promise<CleanupRow | null>;
   /** Delete test order: removes every object of the order in the private buckets (uploads under 'orders/<id>/', briefs
-   * and note photos under '<id>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
+   * and note photos under '<id>/', brief mockups under '<id>/<run>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
   removeOrderObjects(orderId: string): Promise<number>;
   /** A 10-minute signed download URL for the handover zip (the private `handovers` bucket). */
   createHandoverUrl(path: string): Promise<string>;
@@ -720,9 +759,9 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'second_chance_until,second_chance_used,app_slug,build_plan,preview_url,app_url,build_due_at,'
   + 'delivered_at,plan_ends_at,rounds_max,rounds_per_day,paused_at,closing_at,handover_ready_at,handover_sent_at,handover_zip_path,hosted_until,test,'
   + 'add_preview,sketch_url,preview_refund';
-const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions';
+const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions,deck,mockup_status,mockup_build_id,mockup_pdf_path,mockup_shots,mockup_theme';
 
-const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose';
+const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose,draft_id';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
 const NOTE_COLS = 'id,round_id,order_id,position,text,kind,tag,flagged,flag_reason,ruling,ruling_reason,photo_path';
 type RoundsLeftSql = { left: number; per_day: boolean; open: boolean; reason: RoundsLeft['reason'] };
@@ -936,13 +975,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async sendBrief(b) {
       const rows = must(await sb.rpc('send_brief', {
         p_order: b.orderId, p_expected_version: b.expectedVersion, p_markdown: b.markdown, p_pdf_path: b.pdfPath, p_force: b.force,
-        p_draft: b.draftId ?? null, p_auto: b.auto === true,
+        p_draft: b.draftId ?? null, p_auto: b.auto === true, p_designed: b.designed === true, p_mockup_shots: b.mockupShots ?? null,
       })) as { outcome: BriefOutcome; version: number | null; changes: number | null }[];
       if (!rows?.[0]?.outcome) throw new Error('db_error');
       return rows[0];
     },
     async listBriefs(orderId) {
-      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at,draft_id,example').eq('order_id', orderId)
+      return (must(await sb.from('briefs').select('id,version,markdown,pdf_path,counted,created_at,draft_id,example,designed,mockup_shots').eq('order_id', orderId)
         .order('version')) as BriefRow[] | null) ?? [];
     },
     async setOrderUploads(orderId, uploads) {
@@ -1127,8 +1166,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (Object.keys(row).length === 0) return;
       must(await sb.from('settings').update(row).eq('id', 1));
     },
-    async startBuild(orderId, kind, by, note) {
-      const rows = (must(await sb.rpc('start_build', { p_order: orderId, p_kind: kind, p_by: by, p_note: note })) as
+    async startBuild(orderId, kind, by, note, draftId) {
+      const args = { p_order: orderId, p_kind: kind, p_by: by, p_note: note, ...(draftId === undefined ? {} : { p_draft: draftId }) };
+      const rows = (must(await sb.rpc('start_build', args)) as
         { outcome: StartOutcome; build_id: number | null }[] | null) ?? [];
       return { outcome: rows[0]?.outcome ?? 'not_found', buildId: rows[0]?.build_id ?? null };
     },
@@ -1138,7 +1178,31 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async finishBuild(buildId, r) {
       return must(await sb.rpc('finish_build', {
         p_build: buildId, p_ok: r.ok, p_preview: r.previewUrl, p_commit: r.commit, p_summary: r.summary,
+        ...(r.mockup ? { p_pdf: r.mockup.pdf, p_shots: r.mockup.shots, p_theme: r.mockup.theme } : {}),
       })) as FinishOutcome;
+    },
+    async mockupDue() {
+      const rows = (must(await sb.rpc('mockup_due')) as { order_id: string; number: number; draft_id: number; due_at: string }[] | null) ?? [];
+      return rows.map((r) => ({ orderId: r.order_id, number: r.number, draftId: r.draft_id, dueAt: new Date(r.due_at).toISOString() }));
+    },
+    async createMockupUploadUrl(path) {
+      const r = await sb.storage.from('brief-mockups').createSignedUploadUrl(path, { upsert: true });
+      return must(r)!.signedUrl;
+    },
+    async mockupObjectExists(path) {
+      const i = path.lastIndexOf('/');
+      const r = await sb.storage.from('brief-mockups').list(path.slice(0, i), { search: path.slice(i + 1), limit: 10 });
+      if (r.error) throw new Error('storage_error');
+      return (r.data ?? []).some((f) => f.name === path.slice(i + 1));
+    },
+    async downloadMockup(path) {
+      const r = await sb.storage.from('brief-mockups').download(path);
+      if (r.error || !r.data) throw new Error('storage_error');
+      return new Uint8Array(await r.data.arrayBuffer());
+    },
+    async signMockupUrl(path) {
+      const r = await sb.storage.from('brief-mockups').createSignedUrl(path, 600);
+      return must(r)!.signedUrl;
     },
     async stopBuild(orderId) {
       const rows = (must(await sb.rpc('stop_build', { p_order: orderId })) as { outcome: 'stopped' | 'none'; run_id: number | null }[] | null) ?? [];
@@ -1155,7 +1219,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return (must(await sb.from('builds').select(BUILD_COLS).eq('order_id', orderId).order('id')) as BuildRow[] | null) ?? [];
     },
     async hadOkBuild(orderId, beforeBuildId) {
-      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').neq('kind', 'sketch')
+      const rows = must(await sb.from('builds').select('id').eq('order_id', orderId).eq('status', 'ok').not('kind', 'in', '(sketch,mockup)')
         .lt('id', beforeBuildId).limit(1)) as { id: number }[] | null;
       return (rows?.length ?? 0) > 0;
     },
@@ -1329,7 +1393,20 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
         }
         throw new Error('storage_error');
       };
-      return await clear('uploads', `orders/${orderId}`) + await clear('briefs', orderId) + await clear('note-photos', orderId);
+      // brief-mockups (0040): '<orderId>/d<draftId>-b<buildId>/<file>', a folder per run: list the folders, clear each
+      const mockupDirs = async () => {
+        const list = await sb.storage.from('brief-mockups').list(orderId, { limit: 100 });
+        if (list.error) throw new Error('storage_error');
+        return (list.data ?? []).filter((f) => f.id === null).map((f) => `${orderId}/${f.name}`);
+      };
+      let mockups = 0;
+      let dirs = await mockupDirs();
+      for (let i = 0; dirs.length > 0; i++) {
+        if (i === 5) throw new Error('storage_error'); // bounded, as clear
+        for (const dir of dirs) mockups += await clear('brief-mockups', dir);
+        dirs = await mockupDirs();
+      }
+      return await clear('uploads', `orders/${orderId}`) + await clear('briefs', orderId) + await clear('note-photos', orderId) + mockups;
     },
     async createHandoverUrl(path) {
       const r = await sb.storage.from('handovers').createSignedUrl(path, 600);
@@ -1361,7 +1438,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('finish_brief_draft', {
         p_id: id, p_ok: ok, p_brief: ok ? r.brief : null, p_plan: ok ? r.buildPlan : null, p_fit: ok ? r.fit : null,
         p_fit_note: ok ? r.fitNote : null, p_title: ok ? r.title : null, p_model: r.model, p_error: ok ? null : r.error,
-        p_estimate_hours: ok ? r.estimateHours : null, p_suggestions: ok ? r.suggestions : null,
+        p_estimate_hours: ok ? r.estimateHours : null, p_suggestions: ok ? r.suggestions : null, p_deck: ok ? r.deck : null,
       })) as DraftFinishOutcome;
     },
     async staleBriefDrafts() {
@@ -1454,7 +1531,9 @@ export function dbFromEnv(env: (k: string) => string | undefined = (k) => Deno.e
 }
 
 /** In-memory Db for tests (also usable by later functions' tests). */
-export type FakeBrief = Omit<BriefRow, 'draft_id' | 'example'> & { order_id: string; draft_id?: number | null; example?: boolean };
+export type FakeBrief = Omit<BriefRow, 'draft_id' | 'example' | 'designed' | 'mockup_shots'> & {
+  order_id: string; draft_id?: number | null; example?: boolean; designed?: boolean; mockup_shots?: string[] | null;
+};
 export interface FakeOrderEvent { order_id: string | null; kind: string; detail: Record<string, unknown>; at?: string }
 /** `now` stands in for the database clock (SQL now()) where a fake mirrors time-dependent SQL. */
 export function createFakeDb(now: () => Date = () => new Date()): Db & {
@@ -1492,6 +1571,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   handoverZips: Set<string>;
   /** The `note-photos` bucket's objects (paths). */
   notePhotos: Set<string>;
+  /** The `brief-mockups` bucket (0040): path -> bytes. */
+  mockupObjects: Map<string, Uint8Array>;
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -1513,6 +1594,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const cleanups: CleanupRow[] = [];
   const handoverZips = new Set<string>();
   const notePhotos = new Set<string>();
+  const mockupObjects = new Map<string, Uint8Array>();
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'> = {
@@ -1576,17 +1658,24 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (deliveredAt) r.delivered_at = now().toISOString();
     }
   };
-  const finish = (buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null }): FinishOutcome => {
+  /** SQL (0040): the mockup's own draft, only while this build is still its latest run. */
+  const mockupDraft = (b: BuildRow) => b.kind === 'mockup'
+    ? briefDrafts.find((d) => d.id === b.draft_id && d.mockup_build_id === b.id) ?? null : null;
+  const finish = (buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null; mockup?: MockupResult }): FinishOutcome => {
     const b = builds.find((x) => x.id === buildId);
     if (!b || (b.status !== 'starting' && b.status !== 'running')) return 'already';
     const o = orders.find((x) => x.id === b.order_id)!;
     b.finished_at = now().toISOString();
     b.commit_sha = r.commit;
-    const need = b.kind === 'sketch' ? ['submitted', 'brief'] : [b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered'];
+    const draft = b.kind === 'mockup' ? { draft: b.draft_id } : {};
+    const need = b.kind === 'sketch' || b.kind === 'mockup' ? ['submitted', 'brief']
+      : [b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered'];
     if (!need.includes(o.stage)) {
       b.status = 'failed';
       b.summary = 'stage_changed';
-      ev(o.id, 'build_dropped', { build: buildId, kind: b.kind, reason: 'stage_changed', stage: o.stage });
+      const d = mockupDraft(b);
+      if (d) d.mockup_status = 'failed';
+      ev(o.id, 'build_dropped', { build: buildId, kind: b.kind, reason: 'stage_changed', stage: o.stage, ...draft });
       return 'already';
     }
     b.summary = r.summary;
@@ -1597,16 +1686,32 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         setRounds(b.round_ids, 'building', 'queued');
         planClock(o);
       }
-      ev(o.id, b.kind === 'sketch' ? 'sketch_failed' : 'build_failed', { build: buildId, kind: b.kind, summary: r.summary });
+      const d = mockupDraft(b);
+      if (d) d.mockup_status = 'failed';
+      ev(o.id, b.kind === 'sketch' ? 'sketch_failed' : b.kind === 'mockup' ? 'mockup_failed' : 'build_failed',
+        { build: buildId, kind: b.kind, summary: r.summary, ...draft });
       return 'reverted';
     }
     b.status = 'ok';
     b.preview_url = r.previewUrl;
-    ev(o.id, b.kind === 'sketch' ? 'sketch_ok' : 'build_ok', { build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit });
+    ev(o.id, b.kind === 'sketch' ? 'sketch_ok' : b.kind === 'mockup' ? 'mockup_ok' : 'build_ok', {
+      build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit,
+      ...(b.kind === 'mockup' ? { ...draft, shots: r.mockup?.shots.length ?? 0 } : {}),
+    });
     const t = now();
     if (b.kind === 'sketch') {
       o.sketch_url = r.previewUrl;
       return 'sketch_ready';
+    }
+    if (b.kind === 'mockup') {
+      const d = mockupDraft(b);
+      if (d) {
+        Object.assign(d, {
+          mockup_status: 'ready', mockup_pdf_path: r.mockup?.pdf ?? null, mockup_shots: r.mockup ? [...r.mockup.shots] : null,
+          mockup_theme: r.mockup ? structuredClone(r.mockup.theme) : null,
+        });
+      }
+      return 'mockup_ready';
     }
     if (b.kind === 'build') {
       o.stage = 'testing';
@@ -1710,7 +1815,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts, path2Jobs,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts, path2Jobs, mockupObjects,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -1969,7 +2074,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const draft = briefDrafts.find((d) => d.id === b.draftId && d.order_id === o.id)?.id ?? null;
       briefs.push({
         id: briefs.length + 1, order_id: o.id, version: next.version, markdown: b.markdown, pdf_path: b.pdfPath, counted,
-        created_at: now().toISOString(), draft_id: draft, example: false,
+        created_at: now().toISOString(), draft_id: draft, example: false, designed: b.designed === true,
+        mockup_shots: b.designed === true ? (b.mockupShots ?? null) : null,
       });
       const fromStage = o.stage;
       Object.assign(o, { stage: 'brief', brief_path: b.pdfPath, brief_version: next.version, brief_changes: next.changes });
@@ -1981,7 +2087,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve({ outcome: 'updated' as const, ...next });
     },
     listBriefs: (orderId) => Promise.resolve(briefs.filter((r) => r.order_id === orderId)
-      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({ ...r, draft_id: r.draft_id ?? null, example: r.example ?? false }))),
+      .sort((a, b) => a.version - b.version).map(({ order_id: _, ...r }) => ({
+        ...r, draft_id: r.draft_id ?? null, example: r.example ?? false, designed: r.designed ?? false, mockup_shots: r.mockup_shots ?? null,
+      }))),
     setOrderUploads(orderId, uploads) {
       const o = orders.find((x) => x.id === orderId);
       if (o) o.uploads = uploads;
@@ -2230,7 +2338,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       }
       return Promise.resolve();
     },
-    startBuild(orderId, kind, by, note) {
+    startBuild(orderId, kind, by, note, draftId) {
       const o = orders.find((x) => x.id === orderId);
       const no = (outcome: StartOutcome) => Promise.resolve({ outcome, buildId: null });
       if (!o) return no('not_found');
@@ -2246,6 +2354,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         if (!o.add_preview) return no('no_preview');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');
         if (builds.filter((b) => b.order_id === orderId && b.kind === 'sketch').length >= 3) return no('limit');
+      } else if (kind === 'mockup') {
+        if (o.stage !== 'submitted') return no('wrong_stage');
+        if (o.plan !== 'basic') return no('wrong_plan'); // mockups only for the $39 start (page 6 offers the $39 version)
+        const newest = briefDrafts.filter((d) => d.order_id === orderId).sort((a, b) => b.n - a.n)[0];
+        if (draftId === undefined || !newest || newest.id !== draftId || newest.status !== 'ready' || newest.deck === null) return no('no_draft');
+        if (builds.filter((b) => b.order_id === orderId && b.kind === 'mockup').length >= 8) return no('limit');
       } else if (kind === 'round') {
         if (o.stage !== 'delivered' || o.handover_ready_at) return no('wrong_stage');
         roundIds = roundsOf(orderId).filter((r) => r.status === 'queued' || r.status === 'testing').map((r) => r.id);
@@ -2265,6 +2379,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const row: BuildRow = {
         id: builds.length + 1, order_id: orderId, kind, from_stage: o.stage, started_by: by, status: 'starting', run_id: null, note,
         preview_url: null, commit_sha: null, summary: null, started_at: now().toISOString(), finished_at: null, round_ids: roundIds, purpose,
+        draft_id: kind === 'mockup' ? draftId! : null,
       };
       builds.push(row);
       if (kind === 'build') {
@@ -2272,6 +2387,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         o.app_slug ??= newSlug();
       } else if (kind === 'sketch') {
         o.app_slug ??= newSlug();
+      } else if (kind === 'mockup') {
+        o.app_slug ??= newSlug();
+        Object.assign(briefDrafts.find((d) => d.id === draftId)!, {
+          mockup_status: 'running', mockup_build_id: row.id, mockup_pdf_path: null, mockup_shots: null, mockup_theme: null,
+        });
       } else if (kind === 'round') {
         setRounds(roundIds, 'queued', 'building');
         setRounds(roundIds, 'testing', 'building');
@@ -2279,7 +2399,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else if (kind === 'handover') {
         o.closing_at ??= now().toISOString();
       }
-      ev(orderId, 'build_started', { build: row.id, kind, by, purpose, rounds: roundIds });
+      ev(orderId, 'build_started', { build: row.id, kind, by, purpose, rounds: roundIds, ...(kind === 'mockup' ? { draft: draftId } : {}) });
       return Promise.resolve({ outcome: 'started', buildId: row.id });
     },
     buildRunStarted(buildId, runId) {
@@ -2290,6 +2410,27 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(true);
     },
     finishBuild: (buildId, r) => Promise.resolve(finish(buildId, r)),
+    mockupDue() {
+      const out: { orderId: string; number: number; draftId: number; dueAt: string; finished: string }[] = [];
+      for (const o of orders) {
+        const d = briefDrafts.filter((x) => x.order_id === o.id).sort((a, b) => b.n - a.n)[0];
+        if (o.stage !== 'submitted' || o.plan !== 'basic' || !['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) continue;
+        if (!d || d.status !== 'ready' || d.deck === null || d.mockup_status !== 'none' || isOpen(o.id)) continue;
+        if (builds.filter((b) => b.order_id === o.id && b.kind === 'mockup').length >= 8) continue;
+        const finished = d.finished_at ?? '';
+        const dueAt = new Date(new Date(finished || 0).getTime() + ownerSettings.briefAutoHours * HOUR).toISOString();
+        out.push({ orderId: o.id, number: o.number, draftId: d.id, dueAt, finished });
+      }
+      return Promise.resolve(out.sort((a, b) => a.finished.localeCompare(b.finished) || a.number - b.number)
+        .map(({ orderId, number, draftId, dueAt }) => ({ orderId, number, draftId, dueAt })));
+    },
+    createMockupUploadUrl: (path) => Promise.resolve(`https://proj.supabase.co/storage/v1/object/upload/sign/brief-mockups/${path}?token=t&upsert=true`),
+    mockupObjectExists: (path) => Promise.resolve(mockupObjects.has(path)),
+    downloadMockup(path) {
+      const v = mockupObjects.get(path);
+      return v ? Promise.resolve(new Uint8Array(v)) : Promise.reject(new Error('storage_error'));
+    },
+    signMockupUrl: (path) => Promise.resolve(`https://signed.test/brief-mockups/${path}?expiresIn=600`),
     stopBuild(orderId) {
       const b = builds.find((x) => x.order_id === orderId && (x.status === 'starting' || x.status === 'running'));
       if (!b) return Promise.resolve({ outcome: 'none', runId: null });
@@ -2301,13 +2442,15 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         setRounds(b.round_ids, 'building', 'queued');
         planClock(o);
       }
+      const d = mockupDraft(b);
+      if (d) d.mockup_status = 'failed';
       ev(orderId, 'build_stopped', { build: b.id, kind: b.kind });
       return Promise.resolve({ outcome: 'stopped', runId: b.run_id });
     },
     getBuild: (id) => Promise.resolve(builds.find((x) => x.id === id) ?? null),
     latestBuild: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).at(-1) ?? null),
     listBuilds: (orderId) => Promise.resolve(builds.filter((x) => x.order_id === orderId).sort((a, b) => a.id - b.id)),
-    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.kind !== 'sketch' && x.id < before)),
+    hadOkBuild: (orderId, before) => Promise.resolve(builds.some((x) => x.order_id === orderId && x.status === 'ok' && x.kind !== 'sketch' && x.kind !== 'mockup' && x.id < before)),
     failStaleBuilds(hours) {
       const out: { orderId: string; buildId: number; number: number; plan: string | null }[] = [];
       for (const b of [...builds]) {
@@ -2324,7 +2467,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (h === null) return Promise.resolve([]);
       return Promise.resolve(orders
         .filter((o) => o.stage === 'approved' && o.approved_at && new Date(o.approved_at).getTime() + h * 3_600_000 <= now().getTime()
-          && !builds.some((b) => b.order_id === o.id && b.kind !== 'sketch'))
+          && !builds.some((b) => b.order_id === o.id && b.kind !== 'sketch' && b.kind !== 'mockup'))
         .sort((a, b) => (a.approved_at ?? '').localeCompare(b.approved_at ?? ''))
         .map((o) => ({ orderId: o.id, number: o.number, plan: o.plan, hasPlan: (o.build_plan ?? '').trim() !== '' })));
     },
@@ -2630,6 +2773,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       for (const p of [...objects]) if (p.startsWith(`orders/${orderId}/`)) n += objects.delete(p) ? 1 : 0;
       for (const p of [...briefObjects.keys()]) if (p.startsWith(`${orderId}/`)) n += briefObjects.delete(p) ? 1 : 0;
       for (const p of [...notePhotos]) if (p.startsWith(`${orderId}/`)) n += notePhotos.delete(p) ? 1 : 0;
+      for (const p of [...mockupObjects.keys()]) if (p.startsWith(`${orderId}/`)) n += mockupObjects.delete(p) ? 1 : 0;
       return Promise.resolve(n);
     },
     createHandoverUrl: (path) => Promise.resolve(`https://signed.test/handovers/${path}?expiresIn=600`),
@@ -2653,7 +2797,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const row: BriefDraftRow = {
         id: briefDrafts.reduce((m, d) => Math.max(m, d.id), 0) + 1, order_id: orderId, n, status: 'queued', brief_md: null,
         build_plan: null, fit: null, fit_note: null, title: null, owner_note: note, model: null, error_code: null, attempts: 0,
-        created_at: now().toISOString(), started_at: null, finished_at: null, estimate_hours: null, suggestions: null,
+        created_at: now().toISOString(), started_at: null, finished_at: null, estimate_hours: null, suggestions: null, deck: null,
+        mockup_status: 'none', mockup_build_id: null, mockup_pdf_path: null, mockup_shots: null, mockup_theme: null,
       };
       briefDrafts.push(row);
       ev(orderId, 'draft_queued', { draft: row.id, n, redraft: note !== null });
@@ -2683,7 +2828,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else {
         Object.assign(d, {
           status: 'ready', brief_md: r.brief, build_plan: r.buildPlan, fit: r.fit, fit_note: r.fitNote, title: r.title, error_code: null,
-          estimate_hours: r.estimateHours, suggestions: [...r.suggestions],
+          estimate_hours: r.estimateHours, suggestions: [...r.suggestions], deck: structuredClone(r.deck),
         });
         ev(d.order_id, 'draft_ready', { draft: id, n: d.n, fit: r.fit, model: r.model });
       }

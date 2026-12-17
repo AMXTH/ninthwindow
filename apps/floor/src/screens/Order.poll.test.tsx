@@ -110,4 +110,23 @@ describe('Order: looks again while a draft is written', () => {
     for (let i = 0; i < 3; i++) await tick(10_000);
     expect(orderCalls()).toBe(4);
   });
+
+  it('reloads every 15 s while the offered draft\'s mockup is being made, and stops once it is ready', async () => {
+    let status = 'running';
+    fetchMock.mockImplementation(async () => orderView({ stage: 'submitted', briefVersion: 0, plan: 'basic' }, {
+      drafts: [{ id: 1, n: 1, status: 'ready', fit: 'fits', fitNote: null, title: 'T', brief: 'B', buildPlan: 'P', ownerNote: null, createdAt: '2026-12-12T02:00:00Z',
+        mockup: { status, shots: [], pdfUrl: null, screens: [] } }] as OwnerOrder['drafts'],
+    }));
+    act(() => root.render(<Order id="o1" />));
+    await tick(0);
+    expect(host.textContent).toContain('Making the mockup…');
+    await tick(15_000);
+    expect(orderCalls()).toBe(2);
+    status = 'ready';
+    await tick(15_000);
+    expect(orderCalls()).toBe(3);
+    expect(host.textContent).toContain('Mockup ready');
+    await tick(60_000);
+    expect(orderCalls()).toBe(3);
+  });
 });

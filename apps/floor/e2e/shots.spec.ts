@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockAuth, mockFunctions } from './mock.ts';
+import { mockAuth, mockFunctions, mockMockupFiles, MOCKUP } from './mock.ts';
 
 /**
  * Phone screenshots (390×844, scale 2) of the Floor for the owner, saved to docs/spec/shots/. Off by default:
@@ -113,4 +113,25 @@ test('order testing', async ({ page }) => {
     build: build({ status: 'succeeded', previewUrl: 'https://plant-shelf.preview.example.test', finishedAt: ago(0.5), summary: 'Built the plant list.' }) }) }) });
   await signIn(page, `#order-${ID}`);
   await shoot(page, 'order-testing');
+});
+
+test('order mockup', async ({ page }) => {
+  await mockAuth(page);
+  await mockMockupFiles(page);
+  const brief = '### Plant Shelf\n\nA calm list of your plants and when each needs water.\n\n- **Today**: what to water now\n- **Shelf**: every plant';
+  await mockFunctions(page, { 'owner-order': () => ({ json: {
+    ...buildOrder('submitted', { buildPlan: null, appSlug: null, approvedAt: null, buildDueAt: null }),
+    order: { ...buildOrder('submitted', {}).order, plan: 'basic', briefVersion: 0 },
+    drafts: [{ id: 7, n: 1, status: 'ready', fit: 'fits', fitNote: null, title: 'Plant Shelf', brief, buildPlan: 'Screens (2): Today, Shelf',
+      ownerNote: null, createdAt: ago(1), estimateHours: 6, suggestions: [], mockup: MOCKUP.ready }],
+    addPreview: false, sketches: [], sketchUrl: null, previewRefund: null,
+  } }) });
+  await signIn(page, `#order-${ID}`);
+  await expect(page.getByText('Mockup ready')).toBeVisible();
+  for (const img of await page.locator('.fl-mockup__shots img').all()) {
+    await img.scrollIntoViewIfNeeded();
+    await expect.poll(() => img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await shoot(page, 'order-mockup');
 });

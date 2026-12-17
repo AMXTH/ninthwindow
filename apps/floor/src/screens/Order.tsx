@@ -291,10 +291,12 @@ export function Order({ id }: { id: string }) {
   const fold = (s: Section) => ({ id: s, open: open.has(s), attention: lit.has(s), onToggle: toggle });
 
   // A build or deliver takes a minute or two and only reports back when it is done: while the latest build is starting
-  // or running, look again every 15 s, and stop when it ends or the screen goes away. While Claude writes a draft of
+  // or running (or a draft's mockup is being made), look again every 15 s, and stop when it ends or the screen goes away. While Claude writes a draft of
   // the brief, every 10 s instead: one timer either way.
   const live = (st?: string) => st === 'starting' || st === 'running';
-  const buildRunning = live(v?.build?.status) || !!v?.sketches?.some((x) => live(x.status));
+  // a mockup being made for the offered draft counts too: "Making the mockup…" turns to the shots when it lands
+  const mockupRunning = !!v && (v.order.stage === 'submitted' || v.order.stage === 'brief') && pickDraft(v).offered?.mockup?.status === 'running';
+  const buildRunning = live(v?.build?.status) || !!v?.sketches?.some((x) => live(x.status)) || mockupRunning;
   const drafting = !!v && (v.order.stage === 'submitted' || v.order.stage === 'brief') && pickDraft(v).pending !== null;
   const pollMs = drafting ? DRAFT_POLL_MS : buildRunning ? BUILD_POLL_MS : null;
   const { reload } = load;

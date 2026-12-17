@@ -225,7 +225,7 @@ Deno.test('owner-order: handover is null until ready; then readyAt, the auto-sen
   // the zip's contents: the first build (ok, id 1) and delivered round 1 (its last ok round build, id 3; id 2 was a failed try)
   const build = (id: number, kind: 'build' | 'round', status: 'ok' | 'failed', round_ids: number[]) => ({
     id, order_id: o.id, kind, from_stage: 'delivered', started_by: 'owner' as const, status, run_id: null, note: null, preview_url: null,
-    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null,
+    commit_sha: null, summary: null, started_at: '2026-12-01T09:00:00.000Z', finished_at: null, round_ids, purpose: null, draft_id: null,
   });
   s.db.builds.push(build(1, 'build', 'ok', []), build(2, 'round', 'failed', [7]), build(3, 'round', 'ok', [7]));
   s.db.rounds.push(
@@ -506,6 +506,7 @@ Deno.test('cancel_refund: a build report that lands after the cancel changes not
     m.s.db.builds.push({
       id: 7, order_id: o.id, kind: 'build', from_stage: 'testing', started_by: 'owner', status: 'running', run_id: 70, note: null,
       preview_url: null, commit_sha: null, summary: null, started_at: '2026-12-06T09:00:00.000Z', finished_at: null, round_ids: [], purpose: null,
+      draft_id: null,
     });
     return ok();
   });
@@ -534,6 +535,9 @@ Deno.test('delete_test: removes the storage objects, then the order, lowers the 
   m.s.db.briefObjects.set(`${other.id}/v1-y.pdf`, new Uint8Array(1));
   m.s.db.notePhotos.add(`${o.id}/a.jpg`);
   m.s.db.notePhotos.add(`${other.id}/b.jpg`);
+  m.s.db.mockupObjects.set(`${o.id}/d1-b2/brief.pdf`, new Uint8Array(1));
+  m.s.db.mockupObjects.set(`${o.id}/d1-b2/shot-1.png`, new Uint8Array(1));
+  m.s.db.mockupObjects.set(`${other.id}/d3-b4/brief.pdf`, new Uint8Array(1));
   m.s.db.handoverZips.add('nw-abcdefghij/handover-b3.zip');
   m.s.db.handoverZips.add('nw-zzzzzzzzzz/handover-b4.zip');
   const res = await call(m.s, { orderId: o.id, action: 'delete_test', confirm: '1001' });
@@ -541,6 +545,7 @@ Deno.test('delete_test: removes the storage objects, then the order, lowers the 
   assertEquals([...m.s.db.objects], [`orders/${other.id}/0.jpg`]);
   assertEquals([...m.s.db.briefObjects.keys()], [`${other.id}/v1-y.pdf`]);
   assertEquals([...m.s.db.notePhotos], [`${other.id}/b.jpg`]);
+  assertEquals([...m.s.db.mockupObjects.keys()], [`${other.id}/d3-b4/brief.pdf`], "the order's brief mockups go too");
   assertEquals([...m.s.db.handoverZips], ['nw-zzzzzzzzzz/handover-b4.zip']);
   assertEquals(m.s.db.orders.map((x) => x.id), [other.id]);
   assertEquals(m.s.db.settings.paid_orders_count, 3);
@@ -588,8 +593,16 @@ Deno.test('delete_test: busy while a build is open (nothing removed); a storage 
 
 // ---------- Plan 3a-3 Task 6: drafts, Redraft, examples, the preview's money ----------
 
+const DECK = {
+  headline: 'Water your plants on time', pitch: 'A calm phone app that tells you which plant is thirsty today.',
+  why: 'You forget to water and plants suffer.', success: ['You never miss a watering', 'Every plant looks healthy', 'Checking takes seconds'],
+  goals: ['See what to water today', 'Mark a plant as watered'], notNow: ['Sharing with friends'],
+  failure: ['You still forget', 'The list is confusing'], steps: [{ title: 'Add plants', text: 'Add each plant once.' },
+    { title: 'See today', text: 'The home screen shows what is thirsty.' }, { title: 'Water', text: 'Tap a plant when you water it.' }],
+  screens: ['Today', 'Plants'],
+};
 const READY = { brief: '# Plant pal\n\nYou water on time.', buildPlan: '## Screens\n1. Today', fit: 'trimmed' as const, fitNote: 'Trimmed: sharing', title: 'Plant pal', model: 'claude-opus-5-5',
-  estimateHours: 12, suggestions: [] };
+  estimateHours: 12, suggestions: [], deck: DECK };
 /** A finished draft of the order: queued, claimed, then ready (or failed with an error code). */
 async function draft(s: ReturnType<typeof setupOwner>, orderId: string, note: string | null, ok = true) {
   const { draftId } = await s.db.queueBriefDraft(orderId, note);
@@ -630,11 +643,11 @@ Deno.test('owner-order (3a-3): drafts (latest 5, newest first), addPreview, sket
   assertEquals(body.drafts.map((d: { n: number }) => d.n), [5, 4, 3, 2, 1]);
   assertEquals(body.drafts[0], {
     id: 5, n: 5, status: 'failed', fit: null, fitNote: null, title: null, brief: null, buildPlan: null, ownerNote: 'bolder', createdAt: T0ISO,
-    estimateHours: null, suggestions: null,
+    estimateHours: null, suggestions: null, mockup: null,
   });
   assertEquals(body.drafts[4], {
     id: first, n: 1, status: 'ready', fit: 'trimmed', fitNote: 'Trimmed: sharing', title: 'Plant pal', brief: READY.brief, buildPlan: READY.buildPlan,
-    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [],
+    ownerNote: null, createdAt: T0ISO, estimateHours: 12, suggestions: [], mockup: null,
   });
   assertEquals([body.addPreview, body.sketchUrl, body.previewRefund], [true, 'https://sketch.nw-abcdefghij.pages.dev', null]);
   assertEquals(body.sketches, [{ id: 2, status: 'starting', createdAt: T0ISO }, { id: 1, status: 'ok', createdAt: T0ISO }], 'newest first');
@@ -662,9 +675,129 @@ Deno.test('owner-order: build ignores sketches (null with only sketches; the rea
   assertEquals(body.sketches.map((x: { id: number }) => x.id), [2, 1]);
 });
 
+Deno.test('owner-order: build ignores mockups (0040): null with only a mockup', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  const id = (await s.db.startBuild(o.id, 'mockup', 'auto', null, d)).buildId!;
+  await s.db.finishBuild(id, { ok: true, previewUrl: null, commit: null, summary: null,
+    mockup: { pdf: 'p/brief.pdf', shots: ['p/shot-1.png', 'p/shot-2.png'], theme: { bg: '#ffffff', surface: '#ffffff', text: '#000000', muted: '#666666', accent: '#ff0000', font: 'system-sans' } } });
+  const body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.build, body.sketches], [null, []]);
+});
+
+// ---------- Brief mockups (M6): the draft's mockup on the order view, and Try the mockup again ----------
+
+const THEME = { bg: '#ffffff', surface: '#ffffff', text: '#000000', muted: '#666666', accent: '#ff0000', font: 'system-sans' } as const;
+const GH_ENV = { STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x', STUDIO_KEY: 'k'.repeat(40) };
+/** The owner kit with GitHub's dispatch answering `status` (recorded in s.calls). */
+const withGh = (status = 204) => setupOwner({
+  env: GH_ENV, other: (url) => url.startsWith('https://api.github.com/') ? new Response(null, { status }) : undefined,
+});
+const ghCalls = (s: ReturnType<typeof setupOwner>) => s.calls.filter((c) => c.url.startsWith('https://api.github.com/'));
+
+Deno.test('owner-order (M6): each draft carries its mockup: null, running, failed, or ready with signed shots, the PDF and the screen names', async () => {
+  const s = setupOwner();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
+  const d1 = await draft(s, o.id, null);
+  let body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, null, 'never started');
+
+  const b1 = (await s.db.startBuild(o.id, 'mockup', 'auto', null, d1)).buildId!;
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, { status: 'running', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+
+  await s.db.finishBuild(b1, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, { status: 'failed', shots: [], pdfUrl: null, screens: ['Today', 'Plants'] });
+
+  const b2 = (await s.db.startBuild(o.id, 'mockup', 'owner', null, d1)).buildId!;
+  const p = `${o.id}/d${d1}-b${b2}`;
+  await s.db.finishBuild(b2, { ok: true, previewUrl: null, commit: null, summary: null,
+    mockup: { pdf: `${p}/brief.pdf`, shots: [`${p}/shot-1.png`, `${p}/shot-2.png`], theme: THEME } });
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals(body.drafts[0].mockup, {
+    status: 'ready',
+    shots: [`https://signed.test/brief-mockups/${p}/shot-1.png?expiresIn=600`, `https://signed.test/brief-mockups/${p}/shot-2.png?expiresIn=600`],
+    pdfUrl: `https://signed.test/brief-mockups/${p}/brief.pdf?expiresIn=600`, screens: ['Today', 'Plants'],
+  });
+
+  // a shot that cannot be signed is left out, a PDF that cannot be signed is null; the order still loads
+  s.db.signMockupUrl = (path) => path.endsWith('shot-2.png') || path.endsWith('.pdf') ? Promise.reject(new Error('storage_error'))
+    : Promise.resolve(`https://signed.test/brief-mockups/${path}?expiresIn=600`);
+  body = await (await call(s, { orderId: o.id })).json();
+  assertEquals([body.drafts[0].mockup.shots.length, body.drafts[0].mockup.pdfUrl], [1, null]);
+});
+
+Deno.test('mockup (M6): Try the mockup again starts a mockup run for the newest draft and dispatches it; the stage stays', async () => {
+  const s = withGh();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
+  await draft(s, o.id, null);
+  const d2 = await draft(s, o.id, 'simpler');
+  const res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [200, { buildId: 1, draftId: d2 }]);
+  assertEquals(s.db.builds.map((b) => [b.kind, b.started_by, b.draft_id, b.status]), [['mockup', 'owner', d2, 'starting']]);
+  assertEquals(s.db.briefDrafts.find((d) => d.id === d2)!.mockup_status, 'running');
+  assertEquals(ghCalls(s).length, 1);
+  assertEquals(o.stage, 'submitted');
+});
+
+Deno.test('mockup (M6): 409 busy, no_draft, wrong_stage, wrong_plan and limit; 404 for an unknown order; 400 with reveal; nothing dispatched', async () => {
+  const s = withGh();
+  const none = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
+  let res = await call(s, { orderId: none.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'no draft at all');
+  await s.db.queueBriefDraft(none.id, null); // the newest draft is still queued
+  res = await call(s, { orderId: none.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'no_draft' }], 'not ready yet');
+
+  const o = await seedOrder(s.db, { plan: 'basic', number: 2, stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  await s.db.startBuild(o.id, 'mockup', 'auto', null, d);
+  res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'busy' }]);
+
+  const late = await seedOrder(s.db, { plan: 'basic', number: 3, stage: 'submitted', payment_state: 'held' });
+  await draft(s, late.id, null);
+  late.stage = 'brief';
+  res = await call(s, { orderId: late.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
+
+  const used = await seedOrder(s.db, { plan: 'basic', number: 4, stage: 'submitted', payment_state: 'held' });
+  const du = await draft(s, used.id, null);
+  for (let i = 0; i < 8; i++) {
+    const id = (await s.db.startBuild(used.id, 'mockup', 'owner', null, du)).buildId!;
+    await s.db.finishBuild(id, { ok: false, previewUrl: null, commit: null, summary: 'nope' });
+  }
+  res = await call(s, { orderId: used.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'limit' }]);
+
+  // mockups only for $39 orders (plan basic)
+  const old = await seedOrder(s.db, { plan: 'two_weeks', number: 5, stage: 'submitted', payment_state: 'held' });
+  await draft(s, old.id, null);
+  res = await call(s, { orderId: old.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [409, { error: 'wrong_plan' }]);
+
+  res = await call(s, { orderId: crypto.randomUUID(), action: 'mockup' });
+  assertEquals(res.status, 404);
+  assertEquals((await call(s, { orderId: o.id, action: 'mockup', reveal: true })).status, 400);
+  assertEquals(ghCalls(s).length, 0);
+});
+
+Deno.test('mockup (M6): GitHub refusing the dispatch is 502 dispatch_failed; the run and the draft are failed and Mockup failed rings', async () => {
+  const s = withGh(500);
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted', payment_state: 'held' });
+  const d = await draft(s, o.id, null);
+  const res = await call(s, { orderId: o.id, action: 'mockup' });
+  assertEquals([res.status, await res.json()], [502, { error: 'dispatch_failed' }]);
+  assertEquals(s.db.builds.map((b) => b.status), ['failed']);
+  assertEquals(s.db.briefDrafts.find((x) => x.id === d)!.mockup_status, 'failed');
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [['build_failed', 'build_failed:1', 'Mockup failed: #1001']]);
+});
+
 Deno.test('redraft: queues a draft with the trimmed note and kicks brief-draft; 200 { draftId }', async () => {
   const { s, sent } = kicks();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   await draft(s, o.id, null);
   const res = await call(s, { orderId: o.id, action: 'redraft', note: '  simpler, 3 screens  ' });
   assertEquals([res.status, await res.json()], [200, { draftId: 2 }]);
@@ -694,7 +827,7 @@ Deno.test('redraft: 409 busy while a draft is open, limit after 5, wrong_stage p
 
 Deno.test('redraft: the note must be 1 to 500 characters once trimmed (400 note), checked before the database', async () => {
   const { s, sent } = kicks();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   for (const note of ['', '   ', 'x'.repeat(501), '🌱'.repeat(501)]) {
     const res = await call(s, { orderId: o.id, action: 'redraft', note });
     assertEquals([res.status, await res.json()], [400, { error: 'note' }], `${note.length}`);
@@ -709,7 +842,7 @@ Deno.test('redraft: the note must be 1 to 500 characters once trimmed (400 note)
 
 Deno.test('example: turns Use as example on and off for a brief version; 404 unknown version, 409 pdf_only, 400 bad bodies', async () => {
   const s = setupOwner();
-  const o = await seedOrder(s.db, { stage: 'submitted' });
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'submitted' });
   await s.db.sendBrief({ orderId: o.id, expectedVersion: 0, markdown: '# One', pdfPath: 'a.pdf', force: false });
   await s.db.sendBrief({ orderId: o.id, expectedVersion: 1, markdown: null, pdfPath: 'b.pdf', force: false });
   let res = await call(s, { orderId: o.id, action: 'example', briefVersion: 1, on: true });
