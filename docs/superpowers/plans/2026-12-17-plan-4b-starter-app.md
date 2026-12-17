@@ -26,10 +26,18 @@
 1. **Harness lives in the template source**, not injected at handover. Why: the client's AI rebuilds from source, so an injected script would vanish on their first rebuild.
 2. **Hidden while the studio panel is present**, so previews show only our panel; it appears on the client's own builds and on the hosted app once our panel is taken off at handover.
 3. **Screen tag:** each screen's root element carries `data-screen="<name>"` (new robot rule); the harness reads the visible one, else the first `h1`, else the page title.
-4. **"Your data" lives in the harness menu:** Export my data (one JSON file of everything `storage.ts` saved) and Delete my data (asks once). This covers the spec's export and delete-my-data controls without the robot building them per app.
-5. **Models:** builds and rounds run on Sonnet; if the sandboxed check fails after Sonnet, Opus gets one run in the same folder. **Mockups stay on Opus** (the brief's pictures are the main selling point and a mockup costs well under $1). Sketches are gone from the client site, so they follow builds.
-6. **The mod** is two files added only to the zip's latest version folder: `CLAUDE.md` (the keep-building instructions) and `.claude/settings.json` with a `SessionStart` hook that prints `NOTES.md` when it exists. They are never in the template, so the studio robot never reads them.
-7. **Dependency audit** runs in the verify job (it has the network; the robot does not): `npm audit --omit=dev --audit-level=high` on the app. A high or critical finding fails the build.
+4. **Robot rule for the skin:** the robot sets the template's `--app-*` variables to the app's look; the harness never hard-codes a colour.
+5. **"Your data" lives in the harness menu:** Export my data (one JSON file of everything `storage.ts` saved) and Delete my data (asks once). This covers the spec's export and delete-my-data controls without the robot building them per app.
+6. **Models:** builds and rounds run on Sonnet; if the sandboxed check fails after Sonnet, Opus gets one run in the same folder. **Mockups stay on Opus** (the brief's pictures are the main selling point and a mockup costs well under $1). Sketches are gone from the client site, so they follow builds.
+7. **The mod** is two files added only to the zip's latest version folder: `CLAUDE.md` (the keep-building instructions) and `.claude/settings.json` with a `SessionStart` hook that prints `NOTES.md` when it exists. They are never in the template, so the studio robot never reads them.
+8. **Dependency audit** runs in the verify job (it has the network; the robot does not): `npm audit --omit=dev --audit-level=high` on the app. A high or critical finding fails the build.
+
+## The Notes look (owner, 2026-12-17)
+
+- **Same scaffold, the app's skin.** The harness's structure, buttons and behaviour are identical in every app; its colours, corners and font come from the app. The template defines five CSS variables on `:root` (`--app-bg`, `--app-surface`, `--app-text`, `--app-muted`, `--app-accent`) plus `--app-font` and `--app-radius`; the robot sets them to the app's look (new rule, the same five colours as the brief's `theme.json`), and the harness styles itself only from them. Contrast is checked at run time: when the accent is too close to the surface, the harness uses the text colour for its record button.
+- **Recorder like Idea Deck, but a notes sheet, not a recorder.** No speaker grille, level meter or minute counter. One large round button in the middle: a filled **circle** (record) when idle; while the client is talking it morphs to a **square** (stop); when they pause it morphs to a **pause** sign, and back to the square when they talk again. The morph is a short shape tween (none under reduced motion). Words appear live in the text area above it.
+- **Summary switch,** a small slide switch like Idea Deck's, beside the button. Off: the full words of the rant (editable). On: the summary of the rant (see the summary call below), with the words a tap away.
+- The look is reviewed on screenshots in three sample skins (light, dark, colourful) before the task is done.
 
 ## Review Focus
 
@@ -59,7 +67,7 @@
   - `prompt.test.ts`: the prompt names the app, says the code and `HANDOVER.md` are in the zip, contains the line `Turn these notes into an itemized change list, then make the changes.`, and lists each note as `- [Screen] text`; `notesMarkdown` starts `# Notes for <app>`.
   - `Notes.test.tsx`: the button is ≥ 44 px, opens the sheet; typing a note and Save adds it with the current screen; delete removes it; with the studio panel script on the page nothing renders; without `SpeechRecognition` the mic button reads "Typing only on this browser"; Send to my AI calls `navigator.share({ title, text })` when present, else `navigator.clipboard.writeText`; a share rejected with `AbortError` shows no error; "Save as NOTES.md" makes a download named `NOTES.md`.
 - [ ] **Step 2: Run them to see them fail:** `npm test --prefix template` → failures on missing modules.
-- [ ] **Step 3: Implement.** A small round "Notes" button fixed bottom-left above the safe area; the sheet holds a big mic button (talk; words land in the text box as they come), the text box, Save, the list (newest first, each with its screen), **Send to my AI**, **Save as NOTES.md**, and a "Your data" row (Task 2). No animation under `prefers-reduced-motion`. Styles scoped under `.nw-keep` so the app's own look is untouched.
+- [ ] **Step 3: Implement.** A small round "Notes" button fixed bottom-left above the safe area; the sheet holds the text area, the big record button (circle → square while talking → pause on silence) with the summary switch beside it, Save, the list (newest first, each with its screen), **Send to my AI**, **Save as NOTES.md**, and a "Your data" row (Task 2). Styled only from the `--app-*` variables (see "The Notes look"). No animation under `prefers-reduced-motion`. Styles scoped under `.nw-keep` so the app's own look is untouched. Add tests: the button's shape follows idle / talking / paused; the switch shows the summary and back; the sheet's colours change when `--app-accent` changes.
 - [ ] **Step 4: Run** `npm test --prefix template` and `npm run --prefix template e2e` → pass (e2e: open, type a note, see it listed, reload, still there).
 - [ ] **Step 5: Commit** `Template: the client's own notes harness (voice, Send to my AI, NOTES.md)`.
 
@@ -87,7 +95,7 @@
 
 - [ ] **Step 1: Tests** for `checkNotes`: unchanged passes; an edited `Notes.tsx` fails with `src/notes/Notes.tsx changed`; a missing file fails; a `main.tsx` without `<Notes` fails; no `src/notes/` passes.
 - [ ] **Step 2: Run, fail. Step 3: Implement** and add the verify step `node scripts/check-notes.mjs "$RUNNER_TEMP/app/apps/$SLUG" template`.
-- [ ] **Step 4: CLAUDE.md:** rule 5 becomes: "Never add a Dev tools panel or our notes panel. The template's own notes harness (`src/notes/` and the `<Notes />` in `src/main.tsx`) is the client's and stays exactly as it is: never edit, move or remove it. Give each screen's root element `data-screen="<the screen's name from the build plan>"`." The sketch and mockup bullets say the harness stays but needs no tests from you.
+- [ ] **Step 4: CLAUDE.md:** rule 5 becomes: "Never add a Dev tools panel or our notes panel. The template's own notes harness (`src/notes/` and the `<Notes />` in `src/main.tsx`) is the client's and stays exactly as it is: never edit, move or remove it. Give each screen's root element `data-screen="<the screen's name from the build plan>"`."" Set the `--app-*` variables in `src/styles.css` to the app's look (on a mockup, the same colours as `mockup/theme.json`)." The sketch and mockup bullets say the harness stays but needs no tests from you.
 - [ ] **Step 5: Run** `npm test` (root) → pass. **Commit** `Robot rules: keep the client's notes harness; screens carry data-screen`.
 
 ### Task 4: Sonnet builds with one Opus rescue
