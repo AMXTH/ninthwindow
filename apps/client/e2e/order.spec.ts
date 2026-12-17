@@ -828,3 +828,32 @@ test('plain brief: no pictures', async ({ page }) => {
   await openOrder(page, () => ({ ...VIEW, brief: { markdown: MD, pdfUrl: BRIEF_URL, mockups: [], headline: null } }));
   await expect(page.getByTestId('brief-pictures')).toHaveCount(0);
 });
+
+test("the quoted version's 2 preview pictures sit on its card, above its price and button; none without them", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await beforeHoldEnds(page);
+  const full = [1, 2].map((n) => ({ url: `https://storage.test/storage/v1/object/sign/brief-mockups/o1/full-${n}.png?token=t`, alt: ['Sign in', 'Shared list'][n - 1]! }));
+  await openOrder(page, () => ({ ...BASIC, brief: { ...BASIC.brief, fullMockups: full } }));
+  await page.route('https://storage.test/storage/v1/object/sign/brief-mockups/**', (r) => r.fulfill({ contentType: 'image/png', body: PNG }));
+  await page.reload();
+  const card = page.getByTestId('path-quoted');
+  const pics = card.getByTestId('full-pictures');
+  await expect(pics.getByText('A peek at the full version')).toBeVisible();
+  await expect(pics.getByRole('img')).toHaveCount(2);
+  await expect(pics.getByRole('img', { name: 'Shared list' })).toBeVisible();
+  const picsBox = (await pics.boundingBox())!;
+  const priceBox = (await card.locator('.nw-paths__price').boundingBox())!;
+  expect(picsBox.y + picsBox.height).toBeLessThanOrEqual(priceBox.y + 1);
+  await noSideways(page);
+  if (process.env.SHOTS) {
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: '/tmp/nw-shots/order-full-pictures-360.png', fullPage: false });
+  }
+});
+
+test("no preview pictures on the quoted card when the brief has none", async ({ page }) => {
+  await beforeHoldEnds(page);
+  await openOrder(page, () => BASIC);
+  await expect(page.getByTestId('path-quoted')).toBeVisible();
+  await expect(page.getByTestId('full-pictures')).toHaveCount(0);
+});

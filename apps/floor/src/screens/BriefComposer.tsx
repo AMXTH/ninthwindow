@@ -476,6 +476,20 @@ function MockupView({ mockup, retry, busy, error, onRetry, onStop }: {
               ))}
             </ul>
           )}
+          {(mockup.fullShots?.length ?? 0) > 0 && (
+            <>
+              <p className="nw-sm">Full version preview</p>
+              <ul className="fl-mockup__shots" aria-label="Full version screens">
+                {mockup.fullShots!.map((url, i) => (
+                  <li key={url}>
+                    <a className="fl-mockup__shot" href={url} target="_blank" rel="noopener noreferrer">
+                      <img src={url} alt={mockup.fullScreens?.[i] || `Full version screen ${i + 1}`} loading="lazy" decoding="async" width={96} height={208} />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {mockup.pdfUrl && (
             <a className="nw-key fl-mockup__pdf" href={mockup.pdfUrl} target="_blank" rel="noopener noreferrer">Open designed PDF</a>
           )}

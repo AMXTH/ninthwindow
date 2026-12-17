@@ -29,3 +29,23 @@ export function BriefPictures({ mockups, headline }: { mockups: { url: string; a
     </div>
   );
 }
+
+/**
+ * The quoted bigger version's 2 preview pictures (owner 2026-12-17), on its card right above its button, so the client
+ * sees what they would pay for. Nothing unless there are exactly 2.
+ */
+export function FullPictures({ mockups, kind }: { mockups?: { url: string; alt: string }[]; kind: 'full' | 'recommended' }) {
+  if (!mockups || mockups.length !== 2) return null;
+  return (
+    <div className="nw-pics nw-pics--full" data-testid="full-pictures">
+      <h4 className="nw-pics__label">A peek at the {kind} version</h4>
+      <ul className="nw-pics__row" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+        {mockups.map((m) => (
+          <li key={m.url} className="nw-pics__phone">
+            <img src={m.url} alt={m.alt} width={390} height={844} loading="lazy" decoding="async" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

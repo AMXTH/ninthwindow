@@ -224,7 +224,11 @@ export type OrderView = {
   /** False when a failed hold has no intent to confirm (no saved card): the owner follows up. Missing means true. */
   confirmable?: boolean;
   /** The current brief: its text (null for an uploaded PDF) and a 10-minute signed link to the PDF. */
-  brief?: { markdown: string | null; pdfUrl: string; mockups?: { url: string; alt: string }[]; headline?: string | null };
+  brief?: {
+    markdown: string | null; pdfUrl: string; mockups?: { url: string; alt: string }[]; headline?: string | null;
+    /** The quoted bigger version's 2 preview pictures (owner 2026-12-17): both or none. */
+    fullMockups?: { url: string; alt: string }[];
+  };
   /** The first paragraph of the owner's brief (at most 200 characters); null for a PDF-only brief or an older server. */
   briefGist?: string | null;
   /** The Clickable preview, once the owner has sent a brief carrying it (https only); null or missing: none. */

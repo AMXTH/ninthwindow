@@ -426,12 +426,41 @@ Deno.test('studio-order: uploads for a running mockup are fresh signed URLs for 
   const [status, body] = await ask(s, { buildId, uploads: true });
   assertEquals(status, 200);
   const prefix = `${o.id}/d${draftId}-b${buildId}`;
-  const paths = { pdf: `${prefix}/brief.pdf`, shots: [1, 2, 3].map((i) => `${prefix}/shot-${i}.png`) };
+  const paths = { pdf: `${prefix}/brief.pdf`, shots: [1, 2, 3].map((i) => `${prefix}/shot-${i}.png`), full: [] as string[] };
   const url = (p: string) => `https://proj.supabase.co/storage/v1/object/upload/sign/brief-mockups/${p}?token=t&upsert=true`;
-  assertEquals(body, { buildId, uploads: { pdf: url(paths.pdf), shots: paths.shots.map(url) }, paths });
+  assertEquals(body, { buildId, uploads: { pdf: url(paths.pdf), shots: paths.shots.map(url), full: [] }, paths });
   assert(/^[0-9a-f-]{36}\/d[1-9][0-9]*-b[1-9][0-9]*\/brief\.pdf$/.test(body.paths.pdf), 'lowercase uuid prefix');
   // the robot asks again (a retried ship job): fresh URLs for the same paths
   assertEquals((await ask(s, { buildId, uploads: true }))[1].paths, paths);
+});
+
+// The quoted bigger version's 2 preview screens (owner 2026-12-17)
+const FULL = { kind: 'full' as const, screens: ['Sign in', 'Shared list'], adds: ['Each kid signs in', 'Lists stay in step'] };
+
+Deno.test('studio-order: a deck with full keeps it for a $39 order with offers on, and the uploads add full-1 and full-2', async () => {
+  const s = setup();
+  const { o, draftId, buildId } = await mockupSeed(s);
+  s.db.briefDrafts.find((x) => x.id === draftId)!.deck = { ...DECK, full: FULL };
+  assertEquals((await ask(s, { buildId }))[1].deck, { ...DECK, full: FULL });
+  const [, body] = await ask(s, { buildId, uploads: true });
+  const prefix = `${o.id}/d${draftId}-b${buildId}`;
+  assertEquals(body.paths.full, [`${prefix}/full-1.png`, `${prefix}/full-2.png`]);
+  assertEquals(body.uploads.full.length, 2);
+  assertEquals(body.uploads.shots.length, 3);
+  assert(body.uploads.full[0].includes('/full-1.png?'));
+});
+
+Deno.test('studio-order: full is left out of the deck and the uploads when full-version offers are paused or the order is not $39', async () => {
+  for (const which of ['paused', 'plan'] as const) {
+    const s = setup();
+    const { o, draftId, buildId } = await mockupSeed(s);
+    s.db.briefDrafts.find((x) => x.id === draftId)!.deck = { ...DECK, full: FULL };
+    if (which === 'paused') s.db.ownerSettings.path2.paused = true;
+    else s.db.orders.find((x) => x.id === o.id)!.plan = 'two_weeks';
+    assertEquals((await ask(s, { buildId }))[1].deck, DECK, which);
+    const [, body] = await ask(s, { buildId, uploads: true });
+    assertEquals([body.paths.full, body.uploads.full], [[], []], which);
+  }
 });
 
 Deno.test('studio-order: uploads refused for a finished build, for a build that is not a mockup, and with a bad flag', async () => {

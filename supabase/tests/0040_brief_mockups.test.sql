@@ -251,7 +251,7 @@ select is((select outcome from send_brief('00000000-0000-0000-0000-0000000040f1'
 select is((select (designed, mockup_shots is null)::text from briefs where order_id = '00000000-0000-0000-0000-0000000040f1' and version = 3),
   '(f,t)', 'shots are kept only with a designed send');
 select throws_ok($$insert into briefs(order_id, version, pdf_path, counted, designed, mockup_shots) values
-  ('00000000-0000-0000-0000-0000000040f1', 9, 'x', false, true, array['a', 'b', 'c', 'd'])$$, '23514', null, 'at most 3 shots');
+  ('00000000-0000-0000-0000-0000000040f1', 9, 'x', false, true, array['a', 'b', 'c', 'd', 'e', 'f'])$$, '23514', null, 'at most 5 shots (3 until 0041)');
 select ok(has_function_privilege('service_role', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute')
   and not has_function_privilege('anon', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute')
   and not has_function_privilege('authenticated', 'send_brief(uuid,int,text,text,boolean,bigint,boolean,boolean,text[])', 'execute'),

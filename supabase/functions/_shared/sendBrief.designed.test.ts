@@ -220,3 +220,34 @@ Deno.test('sendBrief: an order on an old plan goes plain (page 6 offers the $39 
   assert(r2.ok && !r2.designed);
   assertEquals((await sentPdf(s2)).pages, 2);
 });
+
+// The quoted bigger version's page and pictures (owner 2026-12-17)
+const withFull = (orderId: string, id: number) => {
+  const prefix = `${orderId}/d${id}-b7`;
+  return [`${prefix}/shot-1.png`, `${prefix}/shot-2.png`, `${prefix}/full-1.png`, `${prefix}/full-2.png`];
+};
+
+Deno.test('sendBrief: a 6-page robot PDF (the full version) goes with the quote as 7 pages, all 4 shots recorded', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id, { mockup_shots: withFull(o.id, 1) }, 6);
+  const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+  assert(r.ok && r.designed);
+  const { brief, pages, last } = await sentPdf(s);
+  assertEquals(pages, 7);
+  assert(last.includes('Your options') && last.includes('07'));
+  assertEquals(brief.mockup_shots, withFull(o.id, 1));
+});
+
+Deno.test('sendBrief: with full-version offers paused, the full page and its 2 shots are left out (6 pages)', async () => {
+  const s = setup();
+  s.db.ownerSettings.path2.paused = true;
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id, { mockup_shots: withFull(o.id, 1) }, 6);
+  const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id });
+  assert(r.ok && r.designed);
+  const { brief, pages, last } = await sentPdf(s);
+  assertEquals(pages, 6);
+  assert(last.includes('Your options') && last.includes('06'));
+  assertEquals(brief.mockup_shots, withFull(o.id, 1).slice(0, 2));
+});

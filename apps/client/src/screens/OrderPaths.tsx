@@ -1,3 +1,4 @@
+import { FullPictures } from './BriefPictures.tsx';
 import { useId, useState, type ReactNode } from 'react';
 import type { OrderView, Path2View } from '../api.ts';
 import { Card } from '../ui/Card.tsx';
@@ -121,6 +122,7 @@ export function BriefPaths({ view, canApprove, canChoose, canDecline, busy, onAp
       {p.items.length > 0 && (
         <ul className="nw-paths__items">{p.items.map((i) => <li key={i}><Rich text={i} /></li>)}</ul>
       )}
+      <FullPictures mockups={view.brief?.fullMockups} kind={p.kind} />
       <p className="nw-paths__price"><b>{whole(p.totalCents)}</b><span>after your {hold} credit</span></p>
       <p className="nw-sm nw-paths__when">
         Half to start, half at the halfway check{p.eta && <> · Estimated finish <b className="nw-paths__eta">{etaDay(p.eta)}</b></>}

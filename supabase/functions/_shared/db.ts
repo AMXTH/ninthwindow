@@ -214,7 +214,11 @@ export type MockupStatus = 'none' | 'running' | 'ready' | 'failed';
 export interface BriefDeck {
   headline: string; pitch: string; why: string; success: string[]; goals: string[]; notNow: string[]; failure: string[];
   steps: { title: string; text: string }[]; screens: string[];
+  /** The quoted bigger version's 2 preview screens (owner 2026-12-17); absent on older decks or when Claude's was off. */
+  full?: DeckFull;
 }
+/** kind: 'full' for a trimmed idea's full version, 'recommended' for an idea that fits (set by cleanDraft from the fit). */
+export interface DeckFull { kind?: 'full' | 'recommended'; screens: string[]; adds: string[] }
 /** A checked draft from Claude, ready to store. */
 export interface DraftResult {
   brief: string; buildPlan: string; fit: 'fits' | 'trimmed'; fitNote: string; title: string; model: string;

@@ -420,7 +420,8 @@ function layout(page: PDFPage, f: Fonts, p: Palette, c: Quoted | null, hold: str
  * most 8 items (PAGE_ITEMS), then "+N more on your order page". Throws options_page_overflow when even the smallest
  * level does not fit (the send then goes as the plain PDF).
  */
-export async function optionsPage(card: OfferCard | null, theme: MockupTheme, holdCents: number = START_CREDIT_CENTS): Promise<Uint8Array> {
+export async function optionsPage(card: OfferCard | null, theme: MockupTheme, holdCents: number = START_CREDIT_CENTS, pageNo = 6): Promise<Uint8Array> {
+  const num = String(pageNo).padStart(2, '0');
   const doc = await PDFDocument.create();
   doc.setTitle('Your options');
   doc.setProducer('NinthWindow');
@@ -441,10 +442,10 @@ export async function optionsPage(card: OfferCard | null, theme: MockupTheme, ho
   const labelText = 'YOUR OPTIONS';
   const lw = spacedWidth(labelText, 9, f.bold, 1.26);
   spaced(page, labelText, W - SIDE - lw, mid - 3.2, 9, f.bold, p.muted, 1.26);
-  const numW = f.bold.widthOfTextAtSize('06', 9.75) + 12;
+  const numW = f.bold.widthOfTextAtSize(num, 9.75) + 12;
   const numX = W - SIDE - lw - 9 - numW;
   roundRect(page, numX, mid - 8.5, numW, 17, 6, { color: p.accent });
-  page.drawText('06', { x: numX + 6, y: mid - 3.4, size: 9.75, font: f.bold, color: p.onAccent });
+  page.drawText(num, { x: numX + 6, y: mid - 3.4, size: 9.75, font: f.bold, color: p.onAccent });
   const rule = chipTop - chipH - 12;
   page.drawRectangle({ x: SIDE, y: rule - 1.5, width: CARD_W, height: 1.5, color: p.accent });
 
@@ -459,7 +460,7 @@ export async function optionsPage(card: OfferCard | null, theme: MockupTheme, ho
   // Footer, as the robot's pages: a hairline, "DESIGN BRIEF" and the page number
   page.drawLine({ start: { x: SIDE, y: FOOT_RULE }, end: { x: W - SIDE, y: FOOT_RULE }, thickness: 0.75, color: mix(theme.bg, theme.text, 0.14) });
   spaced(page, 'DESIGN BRIEF', SIDE, FOOT_Y, 8.25, f.bold, p.muted, 0.5);
-  page.drawText('6', { x: W - SIDE - f.bold.widthOfTextAtSize('6', 8.25), y: FOOT_Y, size: 8.25, font: f.bold, color: p.muted });
+  page.drawText(String(pageNo), { x: W - SIDE - f.bold.widthOfTextAtSize(String(pageNo), 8.25), y: FOOT_Y, size: 8.25, font: f.bold, color: p.muted });
 
   // The cards: the largest scale whose stack fits above the footer (long items cut to fewer lines at the end)
   const q = card ? quoted(card) : null;
@@ -489,16 +490,22 @@ export async function optionsPage(card: OfferCard | null, theme: MockupTheme, ho
 }
 
 /**
- * The designed brief: the robot's pages 1-5 with page 6 joined on (the robot's document keeps its own title and
- * metadata). Throws when the robot's PDF is not exactly 5 pages or page 6 is not one page.
+ * The designed brief: the robot's pages (5, or 6 with "The full version" page) with the options page joined on (the robot's
+ * document keeps its own title and metadata). `optionsFor(pageNo)` draws the options page for its number. With
+ * `keepFull` false (no quote goes with this brief) a 6th robot page is taken out, so the brief never shows a version it
+ * does not offer. Throws when the robot's PDF is not 5 or 6 pages or the options page is not one page. Returns the PDF
+ * and whether the full-version page is in it.
  */
-export async function designedPdf(robotPdf: Uint8Array, page6: Uint8Array): Promise<Uint8Array> {
+export async function designedPdf(robotPdf: Uint8Array, optionsFor: (pageNo: number) => Promise<Uint8Array>, keepFull = true):
+  Promise<{ pdf: Uint8Array; full: boolean }> {
   // Edge CPU: no metadata rewrite on load, and no object streams on save (cheaper to write; the PDF is a little larger)
   const doc = await PDFDocument.load(robotPdf, { updateMetadata: false });
-  if (doc.getPageCount() !== 5) throw new Error('robot_pdf_pages');
-  const six = await PDFDocument.load(page6, { updateMetadata: false });
+  const n = doc.getPageCount();
+  if (n !== 5 && n !== 6) throw new Error('robot_pdf_pages');
+  if (n === 6 && !keepFull) doc.removePage(5);
+  const six = await PDFDocument.load(await optionsFor(doc.getPageCount() + 1), { updateMetadata: false });
   if (six.getPageCount() !== 1) throw new Error('options_page_pages');
   const [copied] = await doc.copyPages(six, [0]);
   doc.addPage(copied!);
-  return await doc.save({ useObjectStreams: false });
+  return { pdf: await doc.save({ useObjectStreams: false }), full: n === 6 && keepFull };
 }
