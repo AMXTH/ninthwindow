@@ -1,3 +1,4 @@
+import { SAMPLE_IDEAS, testDraft } from '../_shared/testDraft.ts';
 import { endpoint, json, readJson } from '../_shared/http.ts';
 import { type BriefDraftRow, dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
@@ -428,6 +429,9 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *                              409 no_draft, busy, limit, wrong_stage, wrong_plan; 502 dispatch_failed. See retryMockup.
  *   { orderId, action: 'example', briefVersion, on }   Use as example on a sent brief: 200 { briefVersion, example };
  *                              404 not_found; 409 pdf_only.
+ *   { orderId, action: 'reuse' }   Reuse these answers (test orders only): a fresh questionnaire draft with the order's answers
+ *                              and summary; 200 { link, expiresAt } (the client site's resume link); 409 not_test.
+ *   { sample: 'plants' | 'chores' | 'workout' }   A test idea (SAMPLE_IDEAS): the same, with ready-made answers.
  *   { orderId, action: 'delete_test', confirm }   Delete test order: 200 { deleted: true, cleanup }; 409 not_test, busy;
  *                              502 storage_failed. See deleteTest. cleanup: 'dispatched', 'later' (the hourly job) or 'none'.
  *   { orderId, action: 'path2_start' | 'path2_cancel' }   Plan 4a: the full build's job (path2Action).
@@ -473,7 +477,21 @@ export function makeHandler(deps: Deps) {
       }, 200, origin);
     }
 
+    if (b.sample !== undefined) {
+      if (typeof b.sample !== 'string' || !Object.hasOwn(SAMPLE_IDEAS, b.sample) || b.orderId !== undefined) return bad();
+      const d = await testDraft(deps, SAMPLE_IDEAS[b.sample], null);
+      return d ? json(d, 200, origin) : json({ error: 'no_token_secret' }, 500, origin);
+    }
+
     if (typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
+    if (b.action === 'reuse') {
+      if (b.reveal !== undefined) return bad();
+      const o = await deps.db.getOrder(b.orderId);
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      if (!o.test) return json({ error: 'not_test' }, 409, origin);
+      const d = await testDraft(deps, o.answers ?? {}, o.summary ?? null);
+      return d ? json(d, 200, origin) : json({ error: 'no_token_secret' }, 500, origin);
+    }
     if (b.action === 'redraft') {
       if (b.reveal !== undefined || typeof b.note !== 'string') return bad();
       return redraft(deps, b.orderId, b.note, origin);

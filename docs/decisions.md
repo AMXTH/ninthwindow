@@ -503,3 +503,8 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Safety shape stays.** The robot's Claude job has no secrets; the layout and PDF print run in a job with no secrets and no write token and load no network resources; only the ship job holds `STUDIO_KEY`. The robot's colours must be `#rrggbb` and the font one of four system fonts; the trusted job rejects anything else (the run fails cleanly). Client text (brief, deck, notes) is HTML-escaped wherever it is placed.
 - **Judgement call: the pictures show on the brief-stage card of the order page only,** not on later stages.
 - **Storage.** Pictures and PDF live in the private `brief-mockups` bucket (made by migration 0040), served through short-lived signed links.
+
+## Test orders without the questionnaire (2026-12-17)
+
+- **Reuse these answers** (Floor, a test order's Money and clean-up card) and **Test ideas** (Floor Settings: plant list, family chore chart, workout timer) make a fresh questionnaire draft on the server (`owner-order` `{ orderId, action: 'reuse' }` / `{ sample }`) and show its 7-day resume link. Opening it fills every answer in on the client site; the owner checks them and pays as usual.
+- Test orders only for Reuse (409 `not_test` otherwise), so a real client's answers are never copied into a new draft. The draft has no email (no save-for-later or day-5 email) and no photos (they belong to the old draft's folder); link references and the summary come along. Source `floor`.
