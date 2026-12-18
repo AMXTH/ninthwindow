@@ -13,9 +13,9 @@ const SAVED = 'Saved.';
 const isLink = (s: string) => /^https:\/\//i.test(s);
 
 /**
- * The owner's settings (owner-settings): a sound and a Test key per alert kind, the monthly AI limit, the key dates shown on the Floor
+ * The owner's settings (owner-settings): a sound and a Test key per alert kind, the key dates shown on the Floor
  * before they expire, the brief promise in hours, the brief and handover auto-send waits, the full version (Plan 4a: rate,
- * margin, jobs at once, weekly hours and the pause switch), texts to clients, and Sign out.
+ * margin, jobs at once, weekly hours and the pause switch), texts to clients, the monthly AI limit, and Sign out.
  * Each part saves on its own.
  */
 export function Settings() {
@@ -48,7 +48,6 @@ export function Settings() {
       {s && (
         <>
           <Alerts settings={s} save={save} />
-          <AiLimit limit={s.aiMonthlyLimitUsd ?? null} spent={s.aiSpendMonthUsd ?? null} save={save} />
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
           <BriefAutoHours hours={s.briefAutoHours ?? 3} save={save} />
@@ -57,6 +56,7 @@ export function Settings() {
           <HandoverExtra text={s.handoverExtra ?? ''} save={save} />
           <IdleSignOut minutes={s.idleMinutes ?? DEFAULT_IDLE_MINUTES} save={save} />
           <Texts on={s.smsEnabled} save={save} />
+          <AiLimit limit={s.aiMonthlyLimitUsd ?? null} spent={s.aiSpendMonthUsd ?? null} save={save} />
           <TestIdeasCard />
         </>
       )}
