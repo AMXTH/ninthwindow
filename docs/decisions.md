@@ -530,3 +530,10 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Handover:** "Keep building with your own AI" plus a Claude Code mod (CLAUDE.md and a SessionStart hook that prints NOTES.md), only when the app has the Notes harness.
 - **Security basics:** Your data export and delete; `npm audit --omit=dev --audit-level=high` in verify and studio CI.
 
+
+## The brief is paramount (2026-12-18)
+
+- **Owner:** "The brief is paramount. We must try to avoid sending out a plain brief at all costs." Several updates went as plain PDFs after he changed the quote's hours and re-sent: the Floor cleared the box after a send, so the update named no draft and `designedBrief` had nothing to draw from.
+- **Never plain unless the owner chooses it.** When the pictures are ready and a send would still go plain, Send asks first: "This brief will go as the plain PDF, without the pictures. Send it plain?" with the reason. Past the 3 changes it asks after the limit question.
+- **Updates stay designed.** The Floor keeps the sent text and its draft in the box (and on the phone), so the next update carries the draftId. On the server, a text send without a draftId follows the draft of the order's newest brief row (`briefs.draft_id`) and records it; `designedBrief` keeps all its checks ($39 plan, hold held, mockup ready, the draft's own words). A quote change never touches pages 1-5 (the options page is drawn per send), so a re-send with unchanged words always can be designed. An uploaded PDF follows no draft.
+- **The Floor says which before Send.** Right above Send, for a $39 order whose draft has a mockup: "Goes out as: Designed brief ✓", or in red "Goes out as: PLAIN PDF, because …": you changed the brief's words (the designed pages would show the old ones) / the pictures aren't ready yet / this is an uploaded PDF / the card hold isn't active. It replaces the earlier "You changed the words" note.
