@@ -13,7 +13,7 @@ const SAVED = 'Saved.';
 const isLink = (s: string) => /^https:\/\//i.test(s);
 
 /**
- * The owner's settings (owner-settings): a sound and a Test key per alert kind, the key dates shown on the Floor
+ * The owner's settings (owner-settings): a sound and a Test key per alert kind, the monthly AI limit, the key dates shown on the Floor
  * before they expire, the brief promise in hours, the brief and handover auto-send waits, the full version (Plan 4a: rate,
  * margin, jobs at once, weekly hours and the pause switch), texts to clients, and Sign out.
  * Each part saves on its own.
@@ -48,6 +48,7 @@ export function Settings() {
       {s && (
         <>
           <Alerts settings={s} save={save} />
+          <AiLimit limit={s.aiMonthlyLimitUsd ?? null} spent={s.aiSpendMonthUsd ?? null} save={save} />
           <KeyDates dates={s.keyDates} save={save} />
           <BriefHours hours={s.briefHours} save={save} />
           <BriefAutoHours hours={s.briefAutoHours ?? 3} save={save} />
@@ -104,6 +105,37 @@ function Alerts({ settings, save }: { settings: OwnerSettings; save: Save }) {
           </li>
         ))}
       </ul>
+      <Said note={note} />
+    </Card>
+  );
+}
+
+/**
+ * The owner's copy of the Anthropic Console's monthly spend limit (AI spend warnings): whole dollars 1 to 10,000, blank
+ * is off. The hourly job warns at 75% and 90% of it. Below it, this month's spend so far: our own estimate.
+ */
+function AiLimit({ limit, spent, save }: { limit: number | null; spent: number | null; save: Save }) {
+  const shown = limit === null ? '' : String(limit);
+  const [value, setValue] = useState(shown);
+  const [note, setNote] = useState<Note>(null);
+  const id = useId();
+  useEffect(() => setValue(shown), [shown]);
+  const off = value.trim() === '';
+  const valid = off || whole(value, 1, 10000);
+  const next = off ? null : Number(value);
+  return (
+    <Card className="fl-set">
+      <label htmlFor={id}><h2>Monthly AI limit ($)</h2></label>
+      <p className="nw-sm">Set it to the monthly spend limit in the Anthropic Console. You get a warning at 75% and at 90% of it. Leave it blank to turn the warnings off.</p>
+      <div className="nw-row">
+        <input id={id} className="nw-field fl-hours" type="number" inputMode="numeric" min={1} max={10000} step={1} value={value}
+          placeholder="Off" onChange={(e) => { setValue(e.target.value); setNote(null); }} />
+        <Key tone="dark" disabled={!valid || next === limit} onPress={async () => setNote(await save({ aiMonthlyLimitUsd: next }))}>Save</Key>
+      </div>
+      {!valid && <p className="nw-error">Blank, or a whole number from 1 to 10,000.</p>}
+      {spent !== null && (
+        <p className="nw-sm">This month so far: about ${spent.toFixed(2)} (an estimate: other use of the same API key isn't counted).</p>
+      )}
       <Said note={note} />
     </Card>
   );

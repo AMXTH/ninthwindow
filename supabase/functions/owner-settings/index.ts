@@ -48,9 +48,22 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
   return out;
 }
 
+/** The settings and this month's AI spend estimate; a spend that cannot be read is null, never a failed answer. */
+async function withSpend(deps: Deps) {
+  const [settings, spent] = await Promise.all([
+    deps.db.getOwnerSettings(),
+    deps.db.aiSpendMonth().catch(() => {
+      console.warn('ai_spend_read_failed');
+      return null;
+    }),
+  ]);
+  return { ...settings, aiSpendMonthUsd: spent };
+}
+
 /**
  * GET (owner only) -> OwnerSettings { smsEnabled, keyDates, alertSounds, briefHours, briefAutoHours, idleMinutes, handoverAutoHours,
- * handoverExtra, path2 }.
+ * handoverExtra, path2, aiMonthlyLimitUsd } plus aiSpendMonthUsd (read only: our estimate of this UTC month's Claude spend,
+ * ai_spend_month; null when it could not be read).
  * POST a partial of those (owner only) changes the fields given and answers with all of them:
  *   keyDates     at most 10 of { key, label (1-60), expires (a real YYYY-MM-DD date), doc (at most 120) }
  *   alertSounds  { <alert kind>: <Pushover built-in sound> }, replacing the whole map
@@ -60,6 +73,7 @@ function alertSounds(v: unknown): OwnerSettings['alertSounds'] | null {
  *   handoverAutoHours  a whole number, 1 to 47: hours after Handover ready before the handover sends by itself
  *   handoverExtra      the handover email's optional block, trimmed, at most 2,000 characters ('' removes it)
  *   smsEnabled   boolean; switching it on needs the TWILIO_* secrets (else 409 sms_not_configured)
+ *   aiMonthlyLimitUsd  the Console's monthly spend limit, whole dollars 1 to 10000, or null (the 75% and 90% warnings off)
  *   path2        the whole Path 2 object: rateCents 1000 to 50000 (cents an hour past the base), marginPct 0 to 100,
  *                baseCents and recBaseCents 0 to 100000 (the full and recommended versions' base price), baseHours and
  *                recBaseHours 0 to 20 (the hours each base covers), slots (jobs in
@@ -70,11 +84,11 @@ export function makeHandler(deps: Deps) {
   return endpoint('owner-settings', async (req, origin) => {
     const owner = await requireOwner(deps, req, origin);
     if (owner instanceof Response) return owner;
-    if (req.method === 'GET') return json(await deps.db.getOwnerSettings(), 200, origin);
+    if (req.method === 'GET') return json(await withSpend(deps), 200, origin);
 
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req);
-    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'briefAutoHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra', 'path2'].includes(k))) return bad();
+    if (!b || Object.keys(b).some((k) => !['smsEnabled', 'keyDates', 'alertSounds', 'briefHours', 'briefAutoHours', 'idleMinutes', 'handoverAutoHours', 'handoverExtra', 'path2', 'aiMonthlyLimitUsd'].includes(k))) return bad();
     const patch: Partial<OwnerSettings> = {};
     if (b.smsEnabled !== undefined) {
       if (typeof b.smsEnabled !== 'boolean') return bad();
@@ -114,6 +128,11 @@ export function makeHandler(deps: Deps) {
       if ([...extra].length > MAX_EXTRA) return bad();
       patch.handoverExtra = extra;
     }
+    if (b.aiMonthlyLimitUsd !== undefined) {
+      const v = b.aiMonthlyLimitUsd;
+      if (v !== null && !int(v, 1, 10000)) return bad();
+      patch.aiMonthlyLimitUsd = v;
+    }
     if (b.path2 !== undefined) {
       const p = path2(b.path2);
       if (!p) return bad();
@@ -123,7 +142,7 @@ export function makeHandler(deps: Deps) {
       return json({ error: 'sms_not_configured' }, 409, origin);
     }
     await deps.db.updateOwnerSettings(patch);
-    return json(await deps.db.getOwnerSettings(), 200, origin);
+    return json(await withSpend(deps), 200, origin);
   }, { get: true });
 }
 

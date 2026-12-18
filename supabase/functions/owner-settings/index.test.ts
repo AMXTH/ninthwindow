@@ -18,7 +18,7 @@ Deno.test('owner-settings: GET and POST reject non-owners', async () => {
 Deno.test('owner-settings: GET returns the settings', async () => {
   const s = setupOwner();
   const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
-  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 3, handoverExtra: '' });
+  assertEquals(await res.json(), { ...JSON.parse(JSON.stringify(s.db.ownerSettings)), handoverAutoHours: 3, handoverExtra: '', aiSpendMonthUsd: 0 });
   assertEquals(s.db.ownerSettings.briefAutoHours, 3, 'the brief auto-send waits 3 hours by default');
 });
 
@@ -147,4 +147,28 @@ Deno.test('owner-settings: path2 is the whole object (rate, margin, bases, slots
     assertEquals((await post(s, { path2: bad })).status, 400, JSON.stringify(bad));
   }
   assertEquals(s.db.ownerSettings.path2, ok, 'nothing written on a refusal');
+});
+
+Deno.test('owner-settings: aiMonthlyLimitUsd is whole dollars 1 to 10000, or null (warnings off); off by default', async () => {
+  const s = setupOwner();
+  assertEquals(s.db.ownerSettings.aiMonthlyLimitUsd, null);
+  for (const n of [1, 40, 10000]) assertEquals((await post(s, { aiMonthlyLimitUsd: n })).status, 200, String(n));
+  assertEquals((await (await post(s, { aiMonthlyLimitUsd: 40 })).json()).aiMonthlyLimitUsd, 40);
+  for (const n of [0, 10001, 40.5, '40', -1, true]) assertEquals((await post(s, { aiMonthlyLimitUsd: n })).status, 400, String(n));
+  assertEquals(s.db.ownerSettings.aiMonthlyLimitUsd, 40);
+  assertEquals((await (await post(s, { aiMonthlyLimitUsd: null })).json()).aiMonthlyLimitUsd, null);
+  assertEquals(s.db.ownerSettings.aiMonthlyLimitUsd, null);
+});
+
+Deno.test('owner-settings: GET and POST carry this month\'s AI spend estimate; an unreadable one is null, not a failure', async () => {
+  const s = setupOwner();
+  s.db.aiSpend.push({ source: 'robot', ref: '1', model: null, costUsd: 3.1, at: '2026-12-05T10:00:00.000Z' });
+  s.db.aiSpend.push({ source: 'draft', ref: '2', model: null, costUsd: 0.25, at: '2026-12-06T09:00:00.000Z' });
+  s.db.aiSpend.push({ source: 'robot', ref: '0', model: null, costUsd: 9, at: '2026-11-30T23:00:00.000Z' }); // last month
+  assertEquals((await (await makeHandler(s.deps)(ownerReq(undefined, 'GET'))).json()).aiSpendMonthUsd, 3.35);
+  assertEquals((await (await post(s, { aiMonthlyLimitUsd: 40 })).json()).aiSpendMonthUsd, 3.35);
+  s.db.aiSpendMonth = () => Promise.reject(new Error('db_error'));
+  const res = await makeHandler(s.deps)(ownerReq(undefined, 'GET'));
+  assertEquals([res.status, (await res.json()).aiSpendMonthUsd], [200, null]);
+  assertEquals((await post(s, { aiSpendMonthUsd: 5 })).status, 400, 'the estimate is read only');
 });

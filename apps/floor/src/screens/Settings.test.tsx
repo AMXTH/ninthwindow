@@ -9,7 +9,10 @@ vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts'
 const { Settings } = await import('./Settings.tsx');
 
 const PATH2 = { rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, slots: 2, weeklyHours: 15, paused: false };
-const SETTINGS = { smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 24, briefAutoHours: 3, idleMinutes: 15, path2: PATH2 };
+const SETTINGS = {
+  smsEnabled: false, keyDates: [], alertSounds: {}, briefHours: 24, briefAutoHours: 3, idleMinutes: 15, path2: PATH2,
+  aiMonthlyLimitUsd: null, aiSpendMonthUsd: 3.35,
+};
 
 let host: HTMLDivElement;
 let root: Root;
@@ -86,5 +89,51 @@ describe('Settings: the full version', () => {
     act(() => sw.click());
     await flush();
     expect(posts()).toEqual([{ path2: { ...PATH2, paused: true } }]);
+  });
+});
+
+describe('Settings: the monthly AI limit', () => {
+  const aiCard = () => [...host.querySelectorAll('.fl-set')].find((c) => c.querySelector('h2')?.textContent === 'Monthly AI limit ($)')!;
+  const aiSave = () => [...aiCard().querySelectorAll('button')].find((b) => b.textContent === 'Save') as HTMLButtonElement;
+
+  it('starts blank (off) and shows this month\'s estimate', () => {
+    expect(field('Monthly AI limit').value).toBe('');
+    expect(aiSave().disabled).toBe(true);
+    expect(aiCard().textContent).toContain('This month so far: about $3.35');
+    expect(aiCard().textContent).toContain('estimate');
+    expect(aiCard().textContent).toContain('75%');
+  });
+
+  it('saves whole dollars; out of range or not whole turns Save off', async () => {
+    for (const bad of ['0', '10001', '40.5']) {
+      type(field('Monthly AI limit'), bad);
+      expect(aiSave().disabled).toBe(true);
+      expect(aiCard().textContent).toContain('Blank, or a whole number from 1 to 10,000.');
+    }
+    type(field('Monthly AI limit'), '40');
+    expect(aiSave().disabled).toBe(false);
+    act(() => aiSave().click());
+    await flush();
+    expect(posts()).toEqual([{ aiMonthlyLimitUsd: 40 }]);
+    expect(aiCard().textContent).toContain('Saved.');
+    expect(field('Monthly AI limit').value).toBe('40');
+  });
+
+  it('clearing it saves null (warnings off)', async () => {
+    type(field('Monthly AI limit'), '40');
+    act(() => aiSave().click());
+    await flush();
+    type(field('Monthly AI limit'), '');
+    expect(aiSave().disabled).toBe(false);
+    act(() => aiSave().click());
+    await flush();
+    expect(posts()).toEqual([{ aiMonthlyLimitUsd: 40 }, { aiMonthlyLimitUsd: null }]);
+  });
+
+  it('the two AI alerts are listed with their default sounds', () => {
+    const sel = (k: string) => host.querySelector(`#sound-${k}`) as HTMLSelectElement;
+    expect([sel('ai_limit').value, sel('ai_spend').value]).toEqual(['siren', 'climb']);
+    expect(host.textContent).toContain('AI limit reached');
+    expect(host.textContent).toContain('AI spend warning');
   });
 });
