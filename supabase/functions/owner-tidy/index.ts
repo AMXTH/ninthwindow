@@ -11,7 +11,7 @@ const PER_HOUR = 30;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 /** An error's content-free code (callClaude's claude_*, notesAi's), or 'unknown': nothing else reaches a log. */
-const codeOf = (e: unknown) => (e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'unknown');
+const codeOf = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,40}$/.test(e.message) ? e.message : 'unknown');
 
 /**
  * POST { words, current? } (owner only): the Dev tools' talk-through. The same tidy step as client-notes (notesAi's

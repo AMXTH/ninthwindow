@@ -39,7 +39,7 @@ Deno.test('failures carry content-free codes', async () => {
   const code = async (f: typeof fetch, key = 'k') => {
     try { await callClaude('s', 'u', schema, f, key, 30); } catch (e) { return (e as Error).message; }
   };
-  assertEquals(await code((() => Promise.resolve(new Response('', { status: 500 }))) as unknown as typeof fetch), 'claude_http');
+  assertEquals(await code((() => Promise.resolve(new Response('', { status: 500 }))) as unknown as typeof fetch), 'claude_http_500');
   assertEquals(await code((() => Promise.resolve(new Response('not json'))) as unknown as typeof fetch), 'claude_invalid');
   assertEquals(await code((() => Promise.reject(new TypeError('secret detail'))) as unknown as typeof fetch), 'claude_network');
   assertEquals(await code((() => Promise.reject(new DOMException('x', 'TimeoutError'))) as unknown as typeof fetch), 'claude_timeout');
@@ -81,7 +81,10 @@ Deno.test('callClaudeJson failures carry content-free codes', async () => {
   assertEquals(await code(reply({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"a"' }] })), 'claude_truncated');
   assertEquals(await code(reply({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'not json' }] })), 'claude_invalid');
   assertEquals(await code(reply({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'x' }] })), 'claude_invalid');
-  assertEquals(await code((() => Promise.resolve(new Response('', { status: 400 }))) as unknown as typeof fetch), 'claude_http');
+  assertEquals(await code((() => Promise.resolve(new Response('', { status: 400 }))) as unknown as typeof fetch), 'claude_http_400');
+  const credit = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } });
+  assertEquals(await code((() => Promise.resolve(new Response(credit, { status: 400 }))) as unknown as typeof fetch), 'claude_credit');
+  assertEquals(await code((() => Promise.resolve(new Response('{"error":{"message":"overloaded"}}', { status: 529 }))) as unknown as typeof fetch), 'claude_http_529');
   assertEquals(await code((() => Promise.resolve(new Response('not json'))) as unknown as typeof fetch), 'claude_invalid');
   assertEquals(await code((() => Promise.reject(new TypeError('secret detail'))) as unknown as typeof fetch), 'claude_network');
   const hang = ((_u: string, init: RequestInit) =>
