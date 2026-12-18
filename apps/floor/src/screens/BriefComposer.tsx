@@ -112,7 +112,16 @@ function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[], saved: string 
   return empty || unedited ? fromDraft(d) : { ...b, seen: d.id };
 }
 
-type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean; withoutPreview?: boolean } };
+/** 'mockup': the brief would go as the plain PDF. `plain` names why when pictures are ready (else the early send). */
+type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean; withoutPreview?: boolean; plainOk?: boolean }; plain?: string };
+
+/** Why a $39 brief goes as the plain PDF, in the owner's words ("Goes out as:"). */
+export const PLAIN_WHY = {
+  pdf: 'this is an uploaded PDF',
+  hold: "the card hold isn't active",
+  pictures: "the pictures aren't ready yet",
+  words: "you changed the brief's words (the designed pages would show the old ones)",
+} as const;
 
 /**
  * Writes and sends the brief (owner-brief), with Claude's drafts (plan 3a-3 §1). The newest ready draft fills the brief
@@ -120,7 +129,9 @@ type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean;
  * offers the draft. "Redraft…" asks Claude again with a short note (owner-order redraft) and shows "Redrafting…" until
  * the new draft lands (the order screen looks again every 10 s meanwhile). Or paste the Markdown written in the Claude
  * app (Copy for Claude is here too), with a live preview of what the client will see, or upload a PDF (at most 8 MB).
- * Both boxes are kept on this phone (`nw-floor-brief-<orderId>`, `nw-floor-plan-<orderId>`) until sent.
+ * Both boxes are kept on this phone (`nw-floor-brief-<orderId>`, `nw-floor-plan-<orderId>`). After a send the brief box
+ * keeps the sent text and the draft it came from (the brief is paramount, 2026-12-18): an update (new hours, say) starts
+ * from it and carries the draftId, so it can go designed again; the plan box goes back to the saved plan.
  * The first send is "Send brief"; each later one uses one of the client's 3 changes. Past the third it asks first and
  * sends with force. The send carries the draft the text came from (draftId) and the build plan when it was touched here;
  * a Clickable preview order with no sketch answers no_preview, which asks "Send without the preview?" first. After a
@@ -129,8 +140,12 @@ type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean;
  * Plan 4a: beside the draft, the "Full version quote" fold (QuoteFold): prefilled from the draft the box came from (else
  * the newest ready one), its total live at today's rate and margin; it goes with Send brief as `quote`, and Send is off
  * while it can't go ("Past our line" over $1,000). Paused, or a job the client already chose: no quote is sent.
- * Brief mockups: the offered draft's mockup (MockupView) under its line; once it is ready, text that is no longer the
- * draft's own (sameText, as the server compares) gets the note that the brief goes as the plain PDF.
+ * Brief mockups: the offered draft's mockup (MockupView) under its line. Right above Send, a $39 order whose draft (the
+ * box's, else the offered one) has a mockup says "Goes out as:": "Designed brief ✓" when the client-side check holds
+ * (`designed`: hold active, the box's draft's mockup ready, the text its own by sameText, as the server compares), else
+ * "PLAIN PDF" and why (PLAIN_WHY). When it would go plain though pictures are ready, Send asks first (the 'mockup'
+ * confirm with `plain`; past the 3 changes, after that question). An unedited first send before the mockup is ready
+ * asks too (the 'mockup' confirm without `plain`).
  */
 export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
@@ -199,8 +214,19 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const basic = order.plan === 'basic';
   const mockup = basic ? offered?.mockup ?? null : null;
   const sentFrom = drafts.find((d) => d.id === box.from);
-  const designed = basic && tab === 'text' && sentFrom?.mockup?.status === 'ready' && sameText(text, sentFrom.brief ?? '');
-  const editedNote = mockup?.status === 'ready' && tab === 'text' && text.trim() !== '' && !designed;
+  const held = order.paymentState === 'held';
+  const designed = basic && held && tab === 'text' && sentFrom?.mockup?.status === 'ready' && sameText(text, sentFrom.brief ?? '');
+  // "Goes out as:" (the brief is paramount, 2026-12-18): for a $39 order whose draft (the box's, else the offered one) has
+  // a mockup, said right above Send. The box keeps the sent text and its draft, so an update says it too.
+  const ref = sentFrom ?? offered;
+  const goesOut = basic && !!ref?.mockup && ready;
+  const why = designed ? null
+    : tab === 'pdf' ? PLAIN_WHY.pdf
+    : !held ? PLAIN_WHY.hold
+    : ref?.mockup?.status !== 'ready' ? PLAIN_WHY.pictures
+    : PLAIN_WHY.words;
+  // It would go plain though pictures are ready (the box's draft or the offered one): Send asks first.
+  const askPlain = goesOut && !designed && [sentFrom, offered].some((d) => d?.mockup?.status === 'ready') ? why : null;
   // The first send of a $39 order's unedited draft while its mockup is not ready yet: the brief would go plain for good
   // (a later send is plain too), so Send asks first. A draft with no mockup field comes from an older server: no question.
   const early = basic && order.briefVersion === 0 && tab === 'text' && offered !== null && box.from === offered.id
@@ -235,7 +261,9 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         ...(tab === 'pdf' ? { timeoutMs: UPLOAD_TIMEOUT_MS } : {}),
       });
       setConfirm(null);
-      setBox((b) => ({ ...b, text: tab === 'text' ? '' : b.text, plan: r.planSaved === false ? b.plan : null, from: tab === 'text' ? null : b.from }));
+      // The sent text and its draft stay in the box (and on this phone): the next update starts from them and carries the
+      // draftId, so it can go designed again. The plan box goes back to the saved plan once it was saved.
+      setBox((b) => ({ ...b, plan: r.planSaved === false ? b.plan : null }));
       if (tab === 'pdf') setPdf(null);
       setDone(`Sent. Emailed ${r.emailed ? '✓' : '—'} · Texted ${r.texted ? '✓' : '—'}`
         + (r.planSaved === false ? ". The build plan wasn't saved. It's still in the box; send again or try later." : ''));
@@ -403,15 +431,21 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         </div>
       )}
 
-      {editedNote && (
-        <p className="fl-trim fl-plainnote"><span aria-hidden="true">✎</span>
-          <span>You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.</span></p>
-      )}
       {error && <p className="nw-error" role="alert">{error}</p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
+      {goesOut && (
+        <p className={designed ? 'fl-ok fl-goesout' : 'nw-error fl-goesout'}>
+          Goes out as: {designed ? 'Designed brief ✓' : <><b>PLAIN PDF</b>, because {why}</>}
+        </p>
+      )}
       {confirm ? (
         <div className="fl-confirm" role="group" aria-label="Confirm">
-          {confirm.kind === 'mockup' ? (
+          {confirm.kind === 'mockup' && confirm.plain ? (
+            <>
+              <p>This brief will go as the plain PDF, without the pictures. Send it plain?</p>
+              <p className="nw-sm">It goes plain because {confirm.plain}.</p>
+            </>
+          ) : confirm.kind === 'mockup' ? (
             <>
               <p>The mockup isn't ready yet. Send the plain brief?</p>
               <p className="nw-sm">{mockup?.status === 'running'
@@ -427,16 +461,22 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           ) : <p>This is beyond the 3 changes. The client's count stays at final. Send it anyway?</p>}
           <div className="nw-row">
             <Pill tone="dark" className="nw-grow" disabled={busy || !ready}
-              onPress={() => void send(confirm.kind === 'mockup' ? confirm.extra
-                : confirm.kind === 'preview' ? { ...confirm.extra, withoutPreview: true } : { ...confirm.extra, force: true })}>
+              onPress={() => {
+                if (confirm.kind === 'mockup') return void send({ ...confirm.extra, plainOk: true });
+                if (confirm.kind === 'preview') return void send({ ...confirm.extra, withoutPreview: true });
+                // past the 3 changes: still asked about the plain PDF before it goes
+                const extra = { ...confirm.extra, force: true };
+                return askPlain && !extra.plainOk ? setConfirm({ kind: 'mockup', extra, plain: askPlain }) : void send(extra);
+              }}>
               {confirm.kind === 'mockup' ? 'Send plain now' : 'Send anyway'}
             </Pill>
-            <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>{confirm.kind === 'mockup' ? 'Wait for it' : 'Cancel'}</Key>
+            <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>{confirm.kind === 'mockup' && !confirm.plain ? 'Wait for it' : 'Cancel'}</Key>
           </div>
         </div>
       ) : (
         <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirm({ kind: 'limit', extra: {} })
-          : early ? setConfirm({ kind: 'mockup', extra: {} }) : void send({}))}>
+          : early ? setConfirm({ kind: 'mockup', extra: {} })
+          : askPlain ? setConfirm({ kind: 'mockup', extra: {}, plain: askPlain }) : void send({}))}>
           {busy ? 'Sending…' : label}
         </Pill>
       )}
