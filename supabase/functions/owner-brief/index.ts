@@ -60,7 +60,8 @@ function decodePdf(s: string): Uint8Array | null {
  * Then the client gets brief_ready or brief_updated with the PDF attached, a text when they opted in, and the
  * order's new-order and brief-due alerts are dismissed. On an expired hold the email offers the second chance (above). A failed email or text never fails the call: emailed or
  * texted is false. Never charges or touches the hold. Logs reason codes only.
- * Plan 3a-3: draftId is the draft the brief came from (send_brief records it only for a draft of this order). buildPlan
+ * Plan 3a-3: draftId is the draft the brief came from (send_brief records it only for a draft of this order); a text
+ * send without one follows the draft of the order's latest brief (sendBrief, 2026-12-18), so an update stays designed. buildPlan
  * (at most 20,000 characters; blank clears it) is saved with set_build_plan once the send succeeded (R4); planSaved says
  * whether it was. A Clickable preview order with no ok sketch, not yet sent without one, is 409 no_preview unless
  * withoutPreview is true; then it sends, the $20 is owed and "Refund the $20 in Stripe: #<n>" rings. An ok sketch puts

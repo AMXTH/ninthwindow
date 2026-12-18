@@ -495,6 +495,26 @@ Deno.test('owner-brief: an idea that fits gives the recommended version with the
   assertEquals([(await u.db.path2Job(q.id))!.quote.kind, (await u.db.path2Job(q.id))!.quote.items], ['full', []]);
 });
 
+Deno.test("owner-brief (2026-12-18): an update without draftId follows the last brief's draft (recorded; its fit and suggestions)", async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const draftId = await readyDraft(s.db, o.id);
+  assertEquals((await send(s, o, { draftId, quote: QUOTE })).status, 200);
+  // the hours changed: the phone sent the same words again without the draft
+  assertEquals((await send(s, o, { quote: { ...QUOTE, hours: 8 } }, 1)).status, 200);
+  assertEquals(s.db.briefs.map((b) => b.draft_id), [draftId, draftId]);
+  const job = (await s.db.path2Job(o.id))!;
+  assertEquals([job.quote.kind, job.quote.items, job.quote.hours], ['recommended', DRAFT.suggestions, 8]);
+  // an uploaded PDF names no draft and follows none
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  assertEquals((await s.handler(req({ orderId: o.id, expectedVersion: 2, pdfBase64: b64(await pdf.save()) }))).status, 200);
+  assertEquals(s.db.briefs.map((b) => b.draft_id), [draftId, draftId, null]);
+  // and after it, a text send has no draft to follow
+  assertEquals((await send(s, o, {}, 3)).status, 200);
+  assertEquals(s.db.briefs.map((b) => b.draft_id), [draftId, draftId, null, null]);
+});
+
 Deno.test('owner-brief: the queue ahead pushes the finish date out', async () => {
   const s = setup();
   const ahead = await seed(s.db, { plan: 'basic', number: 1002 });
