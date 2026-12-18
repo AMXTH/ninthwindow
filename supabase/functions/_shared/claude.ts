@@ -3,7 +3,8 @@ const MODEL = 'claude-haiku-5-5';
 const TOOL = 'submit_cards';
 
 /**
- * The content-free code for a refused call: claude_credit when the account is out of credit, else
+ * The content-free code for a refused call: claude_credit when the account is out of credit,
+ * claude_limit when it hit its monthly spend limit, else
  * claude_http_<status> (e.g. claude_http_400, claude_http_401, claude_http_429, claude_http_529). Reads only the
  * API's own error message, never logs it.
  */
@@ -14,12 +15,13 @@ export async function httpCode(res: Response): Promise<string> {
     msg = typeof body?.error?.message === 'string' ? body.error.message : '';
   } catch { /* no body */ }
   if (/credit balance/i.test(msg)) return 'claude_credit';
+  if (/usage limit|spend limit|spending limit/i.test(msg)) return 'claude_limit';
   return `claude_http_${Number.isInteger(res.status) ? res.status : 0}`;
 }
 
 /**
  * One forced tool call to Claude; returns the tool_use input, or throws on any failure
- * (error message is a content-free code: claude_no_key | claude_credit | claude_http_<status> | claude_timeout | claude_network | claude_invalid). Never logs the key, prompts or responses.
+ * (error message is a content-free code: claude_no_key | claude_credit | claude_limit | claude_http_<status> | claude_timeout | claude_network | claude_invalid). Never logs the key, prompts or responses.
  * The key comes from ANTHROPIC_API_KEY via `apiKey` (the handler reads env).
  */
 export async function callClaude(
