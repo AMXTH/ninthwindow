@@ -279,3 +279,59 @@ Deno.test('fake: listBuilds oldest first, getCleanup, getHandoverExtra', async (
   db.settings.handover_extra = 'Thanks!';
   assertEquals(await db.getHandoverExtra(), 'Thanks!');
 });
+
+// ---- 0043: the robot's head start on the full version (mirrors the pgTAP tests) ----
+
+async function headSetup(state = 'in_progress') {
+  const db = createFakeDb(() => new Date('2026-12-09T10:00:00Z'));
+  const o = await seedOrder(db, { plan: 'basic', stage: 'full_build', payment_state: 'released', build_plan: '## Screens' });
+  await db.offerPath2(o.id, 1, { totalCents: 26900, halfCents: 13500, kind: 'full', items: [] } as never, '2026-12-19');
+  db.path2Jobs.find((j) => j.order_id === o.id)!.state = state;
+  return { db, o };
+}
+
+Deno.test('head start: started at full_build (the stage stays), one by auto, three in all; ok -> full_ready, nothing else moves', async () => {
+  const { db, o } = await headSetup();
+  const r = await db.startBuild(o.id, 'build', 'auto', null);
+  assertEquals(r.outcome, 'started');
+  assertEquals(o.stage, 'full_build');
+  assert(/^nw-[a-z]{10}$/.test(o.app_slug!));
+  assertEquals(db.orderEvents.find((e) => e.kind === 'build_started')?.detail.head_start, true);
+  assertEquals(await db.finishBuild(r.buildId!, { ok: true, previewUrl: 'https://b1.x.pages.dev', commit: null, summary: 'Built it' }), 'full_ready');
+  const b = (await db.getBuild(r.buildId!))!;
+  assertEquals([b.status, b.preview_url, b.summary, o.stage, o.preview_url ?? null], ['ok', 'https://b1.x.pages.dev', 'Built it', 'full_build', null]);
+  assertEquals(db.path2Jobs.find((j) => j.order_id === o.id)!.state, 'in_progress');
+  assertEquals((await db.startBuild(o.id, 'build', 'auto', null)).outcome, 'limit');
+  for (let i = 0; i < 2; i++) {
+    const again = await db.startBuild(o.id, 'build', 'owner', null);
+    assertEquals(again.outcome, 'started');
+    assertEquals(await db.finishBuild(again.buildId!, { ok: false, previewUrl: null, commit: null, summary: 'x' }), 'reverted');
+    assertEquals(o.stage, 'full_build', 'a failed head start leaves the stage');
+  }
+  assertEquals((await db.startBuild(o.id, 'build', 'owner', null)).outcome, 'limit');
+});
+
+Deno.test('head start: wrong_stage before the first half is paid, no_plan without a plan; kept once the client stops', async () => {
+  const early = await headSetup('awaiting_first');
+  assertEquals((await early.db.startBuild(early.o.id, 'build', 'auto', null)).outcome, 'wrong_stage');
+  const bare = await headSetup();
+  bare.o.build_plan = null;
+  assertEquals((await bare.db.startBuild(bare.o.id, 'build', 'auto', null)).outcome, 'no_plan');
+  const { db, o } = await headSetup();
+  const id = (await db.startBuild(o.id, 'build', 'auto', null)).buildId!;
+  assertEquals(await db.path2Stop(o.id, 'in_progress'), 'stopped');
+  assertEquals(await db.finishBuild(id, { ok: true, previewUrl: 'https://b1.x.pages.dev', commit: null, summary: null }), 'full_ready');
+  assertEquals(o.stage, 'complete');
+  const gone = await headSetup();
+  const gid = (await gone.db.startBuild(gone.o.id, 'build', 'auto', null)).buildId!;
+  gone.o.stage = 'declined';
+  assertEquals(await gone.db.finishBuild(gid, { ok: true, previewUrl: 'https://b1.x.pages.dev', commit: null, summary: null }), 'already');
+  assertEquals(gone.o.stage, 'declined');
+});
+
+Deno.test('head start: Stop leaves the stage at full_build', async () => {
+  const { db, o } = await headSetup();
+  await db.startBuild(o.id, 'build', 'owner', null);
+  assertEquals((await db.stopBuild(o.id)).outcome, 'stopped');
+  assertEquals(o.stage, 'full_build');
+});
