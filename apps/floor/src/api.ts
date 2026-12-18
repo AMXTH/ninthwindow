@@ -136,6 +136,19 @@ export type OwnerPath2 = {
   halfway?: { previewUrl: string; done: string[]; left: string[]; at: string | null } | null;
   appUrl?: string | null; deliveredAt?: string | null; stoppedAt?: string | null;
   stoppedFrom?: 'in_progress' | 'awaiting_second' | 'finishing' | null;
+  /** 0043: what the full version adds to the brief's first version (the robot's "Full version: also build"). */
+  alsoBuild?: string[];
+  /** 0043: the robot's latest head start on the full version, or null when none ran. Absent from an older server. */
+  headStart?: Path2HeadStart | null;
+};
+/**
+ * The robot's head start (0043): a robot build of the full version once the first half is paid (or the owner's Robot
+ * head start). count: head starts in all (at most 3). prefill: the halfway check filled from it once it is ok.
+ */
+export type Path2HeadStart = {
+  id: number; status: string; startedBy: string | null; previewUrl: string | null; summary: string | null;
+  startedAt: string | null; finishedAt: string | null; count: number;
+  prefill: { previewUrl: string; done: string[]; left: string[] } | null;
 };
 /**
  * What a new quote is priced with (owner settings: the rate past the base, the margin, and each version's base price and
