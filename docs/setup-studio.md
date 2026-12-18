@@ -830,6 +830,21 @@ as "Draft failed". Two alerts now cover this:
    app, or another tool using the key) is not counted, so compare it with the Console's **Usage** page now and then.
 5. Optional: in **Settings → Alerts**, **Test** "AI limit reached" and "AI spend warning" to hear their sounds.
 
+## Full version: the robot's head start (2026-12-18)
+
+When a client pays the first half of the full version, the robot now starts building it at once (a normal build, into
+its own preview). You get **"Full build head start ready: #n — review it, then send the halfway check"**. Nothing
+goes to the client by itself. Open the order's **Full build** panel: **Open the head start preview** to check it, then
+**Send the halfway check**, which is already filled in from the head start (change anything you like).
+
+- **Deploy:** merge the pull request and wait for Deploy Supabase (migration `0043_path2_head_start`, and the functions
+  `stripe-webhook`, `studio-order`, `studio-report`, `owner-build`, `owner-order` and `hourly`). No new secrets.
+- **An order already in progress** (first half paid before this shipped, like your test order): open it on the Floor,
+  **Full build** panel, and tap **Robot head start**. It works only while the job says **In progress**, and needs a
+  build plan on the order.
+- If a head start fails, you get "Full build head start failed: #n"; **Run the head start again** is on the same panel
+  (three head starts per order in all).
+
 ---
 
 ## The studio's secrets, in one place
