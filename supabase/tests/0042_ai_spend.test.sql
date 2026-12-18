@@ -1,6 +1,6 @@
 -- 0042: the AI spend ledger, the monthly limit setting and ai_spend_month()
 begin;
-select plan(17);
+select plan(21);
 
 select ok((select relrowsecurity from pg_class where oid = 'public.ai_spend'::regclass)
   and not exists (select 1 from pg_policies where tablename = 'ai_spend'), 'ai_spend: RLS on, no policies');
@@ -20,6 +20,12 @@ select throws_ok($$insert into ai_spend(source, cost_usd) values ('draft', null)
 select throws_ok($$insert into ai_spend(source, ref, cost_usd) values ('draft', repeat('x', 81), 1)$$, '23514', null, 'ref at most 80');
 select lives_ok($$insert into ai_spend(source, ref, model, cost_usd) values ('robot', '12', 'claude-sonnet-5-5', 100)$$, '$100 is allowed');
 
+select is(add_ai_spend('robot', '12', 'claude-opus-5-5', 3), false, 'a second robot row for the same build is skipped');
+select is(add_ai_spend('draft', '7', 'claude-opus-5-5', 0.25), true, 'a draft row');
+select is(add_ai_spend('draft', '7', 'claude-opus-5-5', 0.25), true, 'drafts may repeat a ref (a retried draft is billed again)');
+select ok(not has_function_privilege('anon', 'public.add_ai_spend(text, text, text, numeric)', 'execute')
+  and has_function_privilege('service_role', 'public.add_ai_spend(text, text, text, numeric)', 'execute'), 'add_ai_spend: service_role only');
+delete from ai_spend where source = 'draft';
 select is(ai_spend_month(), 100::numeric, 'this month: the one row');
 insert into ai_spend(at, source, cost_usd) values
   ((date_trunc('month', now() at time zone 'UTC') at time zone 'UTC') - interval '1 second', 'draft', 7),

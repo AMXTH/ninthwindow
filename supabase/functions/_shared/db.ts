@@ -467,8 +467,9 @@ export interface Db {
   markSmsOptedOut(orderId: string): Promise<boolean>;
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
-  /** ai_spend (0042): one priced Claude call, or one robot run's cost as the studio reported it. */
-  addAiSpend(r: NewAiSpend): Promise<void>;
+  /** SQL add_ai_spend (0042): one priced Claude call, or one robot run's cost as the studio reported it. False (nothing
+   * written) for a second robot row with the same ref (build id). Throws on a value the table's checks refuse. */
+  addAiSpend(r: NewAiSpend): Promise<boolean>;
   /** SQL ai_spend_month (0042): ai_spend's total in US dollars for the current UTC calendar month (0 when none). */
   aiSpendMonth(): Promise<number>;
   /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
@@ -1186,7 +1187,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       must(await sb.from('settings').update(row).eq('id', 1));
     },
     async addAiSpend(r) {
-      must(await sb.from('ai_spend').insert({ source: r.source, ref: r.ref, model: r.model, cost_usd: r.costUsd }));
+      return must(await sb.rpc('add_ai_spend', { p_source: r.source, p_ref: r.ref, p_model: r.model, p_cost: r.costUsd })) === true;
     },
     async aiSpendMonth() {
       const n = Number(must(await sb.rpc('ai_spend_month')));
@@ -2373,8 +2374,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         || (r.ref !== null && (r.ref.length < 1 || r.ref.length > 80)) || (r.model !== null && (r.model.length < 1 || r.model.length > 80))) {
         return Promise.reject(new Error('db_error')); // the table's checks
       }
+      if (r.source === 'robot' && aiSpend.some((x) => x.source === 'robot' && x.ref === r.ref)) return Promise.resolve(false); // one per build
       aiSpend.push({ ...r, costUsd: Math.round(r.costUsd * 10_000) / 10_000, at: now().toISOString() }); // numeric(10,4)
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     aiSpendMonth() {
       const t = now();

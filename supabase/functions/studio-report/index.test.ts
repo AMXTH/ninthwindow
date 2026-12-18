@@ -447,3 +447,57 @@ Deno.test('studio-report: a mockup on an order that moved on is already: the dra
   assertEquals([res.status, await res.json()], [200, { already: true }]);
   assertEquals([s.db.builds[0].status, draft().mockup_status, s.db.ownerAlerts.length], ['failed', 'failed', 0]);
 });
+
+// ---- AI spend warnings (2026-12-18): costUsd, models, aiLimit ----
+
+Deno.test('studio-report: costUsd and models are recorded once per build (source robot, ref the build id)', async () => {
+  const { s, h } = await setup();
+  const body = {
+    buildId: 1, event: 'finished', ok: true, previewUrl: 'https://r0.nw-abcdefghij.pages.dev', commit: COMMIT,
+    costUsd: 3.104567, models: 'claude-sonnet-5-5,claude-opus-5-5',
+  };
+  assertEquals((await h(req(body))).status, 200);
+  assertEquals((await (await h(req(body))).json()), { already: true }); // the robot reports again
+  assertEquals(s.db.aiSpend.map(({ at: _, ...r }) => r), [{ source: 'robot', ref: '1', model: 'claude-sonnet-5-5,claude-opus-5-5', costUsd: 3.1046 }]);
+  assertEquals(s.db.ownerAlerts.some((a) => a.kind === 'ai_limit'), false);
+});
+
+Deno.test('studio-report: a stopped build\'s cost is still recorded; no models or an empty list is a null model; no costUsd records nothing', async () => {
+  const { s, o, h } = await setup();
+  await s.db.stopBuild(o.id);
+  assertEquals(await (await h(req({ buildId: 1, event: 'finished', ok: false, costUsd: 0.5, models: '' }))).json(), { already: true });
+  assertEquals(s.db.aiSpend.map((r) => [r.ref, r.model, r.costUsd]), [['1', null, 0.5]]);
+  const t = await setup();
+  assertEquals((await t.h(req({ buildId: 1, event: 'finished', ok: false }))).status, 200);
+  assertEquals(t.s.db.aiSpend, []);
+});
+
+Deno.test('studio-report: bad costUsd, models or aiLimit are 400 and change nothing', async () => {
+  const { s, o, h } = await setup();
+  const base = { buildId: 1, event: 'finished', ok: false };
+  for (const extra of [
+    { costUsd: -0.01 }, { costUsd: 100.01 }, { costUsd: '3' }, { costUsd: null }, { costUsd: [1] },
+    { models: 'Claude-Opus' }, { models: 'a'.repeat(81) }, { models: 'opus; rm' }, { models: 5 },
+    { aiLimit: 'yes' }, { aiLimit: 1 },
+  ]) {
+    const res = await h(req({ ...base, ...extra }));
+    assertEquals([res.status, await res.json()], [400, { error: 'bad_request' }], JSON.stringify(extra));
+  }
+  // NaN and Infinity do not survive JSON: sent raw they are not JSON at all
+  assertEquals((await h(new Request('https://x/fn', { method: 'POST', headers: { authorization: `Bearer ${KEY}` }, body: '{"buildId":1,"event":"finished","ok":false,"costUsd":NaN}' }))).status, 400);
+  assertEquals([s.db.aiSpend.length, s.db.ownerAlerts.length, o.stage, s.db.builds[0].status], [0, 0, 'building', 'starting']);
+  assertEquals((await h(req({ ...base, costUsd: 100, models: 'claude-opus-5-5' }))).status, 200);
+  assertEquals((await h(req({ ...base, costUsd: 0 }))).status, 200);
+});
+
+Deno.test('studio-report: aiLimit true rings ai_limit (emergency, once a UTC day) beside the build\'s own alert', async () => {
+  const { s, h } = await setup();
+  const res = await h(req({ buildId: 1, event: 'finished', ok: false, summary: 'claude refused', aiLimit: true, costUsd: 0.02 }));
+  assertEquals(res.status, 200);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.priority]),
+    [['ai_limit', 'ai_limit:2026-12-06', 2], ['build_failed', 'build_failed:1', 1]]);
+  assertStringIncludes(s.db.ownerAlerts[0].title, 'AI limit reached');
+  const t = await setup();
+  assertEquals((await t.h(req({ buildId: 1, event: 'finished', ok: false, aiLimit: false }))).status, 200);
+  assertEquals(t.s.db.ownerAlerts.some((a) => a.kind === 'ai_limit'), false);
+});
