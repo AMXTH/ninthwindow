@@ -1299,3 +1299,49 @@ Deno.test('the auto-send uses the designed PDF', async () => {
   assertEquals(o.stage, 'brief');
   assert(autoAlerts(s).some((a) => a[2] === `Brief sent by itself: #${o.number}`));
 });
+
+// ---- the advance AI spend warning (2026-12-18) ----
+
+const spendAlerts = (s: ReturnType<typeof setup>) => s.db.ownerAlerts.filter((a) => a.kind === 'ai_spend');
+const NONE = { due: 0, raised: 0, duplicate: 0, failed: 0, deferred: 0 };
+
+Deno.test('aiSpend: off while no limit is set, quiet under 75%', async () => {
+  const s = setup();
+  s.db.aiSpend.push({ source: 'robot', ref: '1', model: null, costUsd: 39, at: ago(1) });
+  assertEquals((await run(s)).body.steps.aiSpend, NONE);
+  s.db.ownerSettings.aiMonthlyLimitUsd = 100;
+  assertEquals((await run(s)).body.steps.aiSpend, NONE);
+  assertEquals(spendAlerts(s).length, 0);
+});
+
+Deno.test('aiSpend: 75% then 90% of the limit ring once each this month (climb, high); last month is not counted', async () => {
+  const s = setup();
+  s.db.ownerSettings.aiMonthlyLimitUsd = 40;
+  s.db.aiSpend.push({ source: 'robot', ref: '0', model: null, costUsd: 30, at: '2026-11-30T23:59:59.000Z' }); // last month
+  s.db.aiSpend.push({ source: 'robot', ref: '1', model: null, costUsd: 29.5, at: ago(2) });
+  s.db.aiSpend.push({ source: 'draft', ref: '2', model: null, costUsd: 0.5, at: ago(1) }); // 30 of 40: 75%
+  const first = await run(s);
+  assertEquals(first.body.steps.aiSpend, { ...NONE, due: 1, raised: 1 });
+  assertEquals(spendAlerts(s).map((a) => [a.dedupe_key, a.priority, a.title, a.order_id]),
+    [['ai_spend:75:2026-12', 1, 'AI spend at 75%: $30 of $40 this month', null]]);
+  assertEquals(s.pushes.at(-1)?.get('sound'), 'climb');
+  assertEquals((await run(s)).body.steps.aiSpend, { ...NONE, due: 1, duplicate: 1 }); // once a month
+  s.db.aiSpend.push({ source: 'robot', ref: '3', model: null, costUsd: 6.123, at: ago(0) }); // 36.123 of 40: 90.3%
+  await run(s);
+  assertEquals(spendAlerts(s).map((a) => [a.dedupe_key, a.title]), [
+    ['ai_spend:75:2026-12', 'AI spend at 75%: $30 of $40 this month'],
+    ['ai_spend:90:2026-12', 'AI spend at 90%: $36.12 of $40 this month'],
+  ]);
+});
+
+Deno.test('aiSpend: crossing 90% at once rings only the 90% warning; a new month starts again', async () => {
+  const s = setup();
+  s.db.ownerSettings.aiMonthlyLimitUsd = 10;
+  s.db.aiSpend.push({ source: 'robot', ref: '1', model: null, costUsd: 9.5, at: ago(1) });
+  await run(s);
+  assertEquals(spendAlerts(s).map((a) => a.dedupe_key), ['ai_spend:90:2026-12']);
+  s.setClock(new Date('2027-01-01T00:41:00Z'));
+  s.db.aiSpend.push({ source: 'robot', ref: '2', model: null, costUsd: 8, at: '2027-01-01T00:30:00.000Z' });
+  await run(s);
+  assertEquals(spendAlerts(s).map((a) => a.dedupe_key), ['ai_spend:90:2026-12', 'ai_spend:75:2027-01']);
+});
