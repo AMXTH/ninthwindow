@@ -229,6 +229,10 @@ export type OwnerSettings = {
   handoverAutoHours?: number; handoverExtra?: string;
   /** Plan 4a: hours after a draft is ready before its brief goes out by itself (1-23, default 3). */
   briefAutoHours?: number;
+  /** AI spend warnings: the Console's monthly spend limit in whole dollars (1-10000), null = warnings off; and this UTC
+   * month's spend so far, our own estimate (read only; null when it could not be read). */
+  aiMonthlyLimitUsd?: number | null;
+  aiSpendMonthUsd?: number | null;
   /**
    * Plan 4a: the full version's rate (cents an hour past the base), margin %, the full and recommended versions' base
    * (cents, 0-100000) and the hours each covers (0-20), jobs at once (1-5), the owner's hours a week (1-60), pause.

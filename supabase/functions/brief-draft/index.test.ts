@@ -194,3 +194,29 @@ Deno.test('a refused dispatch rings build_failed and the draft answer is still r
   assertEquals(t.db.builds[0].status, 'failed');
   assert(t.db.ownerAlerts.some((a) => a.kind === 'build_failed'));
 });
+
+Deno.test('AI spend: a ready draft records its cost (source draft, ref the draft id, priced by the answering model)', async () => {
+  const t = await setup(() => Response.json({
+    model: 'claude-sonnet-5-5', usage: { input_tokens: 30_000, output_tokens: 10_000 },
+    stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(DRAFT) }],
+  }));
+  assertEquals(await (await call(t.handler, { draftId: t.draftId })).json(), { outcome: 'ready' });
+  assertEquals(t.db.aiSpend.map(({ at: _, ...r }) => r), [{ source: 'draft', ref: String(t.draftId), model: 'claude-sonnet-5-5', costUsd: 0.16 }]);
+  assertEquals(t.db.ownerAlerts.some((a) => a.kind === 'ai_limit'), false);
+});
+
+Deno.test('AI spend: Anthropic refusing for the monthly limit fails the draft, records nothing and rings ai_limit once a day', async () => {
+  const t = await setup(() => Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.' } }, { status: 400 }));
+  const logs = await captureLogs(async () => {
+    assertEquals(await (await call(t.handler, { draftId: t.draftId })).json(), { outcome: 'failed' });
+  });
+  assertEquals(t.db.briefDrafts[0].error_code, 'claude_limit');
+  assertEquals(t.db.aiSpend.length, 0);
+  const ai = t.db.ownerAlerts.filter((a) => a.kind === 'ai_limit');
+  assertEquals(ai.map((a) => [a.dedupe_key, a.priority, a.order_id]), [['ai_limit:2026-12-12', 2, null]]);
+  assert(!JSON.stringify(logs).includes('usage limits'), 'the API message never reaches a log');
+  // a Redraft refused the same day rings nothing new
+  const again = await t.db.queueBriefDraft(t.o.id, 'shorter');
+  if (again.draftId) await call(t.handler, { draftId: again.draftId });
+  assertEquals(t.db.ownerAlerts.filter((a) => a.kind === 'ai_limit').length, 1);
+});

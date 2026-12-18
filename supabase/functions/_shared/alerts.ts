@@ -31,6 +31,8 @@ export const ALERT_STYLE: Record<AlertKind, { sound: string; priority: Priority 
   full_chosen: { sound: 'cashregister', priority: 0 },
   path2_paid: { sound: 'cashregister', priority: 0 },
   path2_stopped: { sound: 'gamelan', priority: 0 },
+  ai_limit: { sound: 'siren', priority: 2 },
+  ai_spend: { sound: 'climb', priority: 1 },
   test: { sound: 'pushover', priority: 0 },
 };
 
@@ -87,6 +89,8 @@ const LABEL: Record<AlertKind, string> = {
   full_chosen: 'Full version chosen',
   path2_paid: 'Full build paid',
   path2_stopped: 'Client stopped the build',
+  ai_limit: 'AI limit reached',
+  ai_spend: 'AI spend warning',
   test: 'Test alert',
 };
 

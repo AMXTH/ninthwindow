@@ -467,6 +467,11 @@ export interface Db {
   markSmsOptedOut(orderId: string): Promise<boolean>;
   getOwnerSettings(): Promise<OwnerSettings>;
   updateOwnerSettings(p: Partial<OwnerSettings>): Promise<void>;
+  /** SQL add_ai_spend (0042): one priced Claude call, or one robot run's cost as the studio reported it. False (nothing
+   * written) for a second robot row with the same ref (build id). Throws on a value the table's checks refuse. */
+  addAiSpend(r: NewAiSpend): Promise<boolean>;
+  /** SQL ai_spend_month (0042): ai_spend's total in US dollars for the current UTC calendar month (0 when none). */
+  aiSpendMonth(): Promise<number>;
   /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
    * (R3). busy while the order has an open build. A mockup (0040) needs `draftId`: the order's newest draft, ready, with
    * a deck (else no_draft), at stage submitted, on a $39 order (plan basic, else wrong_plan), at most 8 per order (limit);
@@ -719,7 +724,8 @@ export interface AlertableEvent {
 
 export type AlertKind = 'new_order' | 'approved' | 'declined' | 'brief_due' | 'hold_ending' | 'hold_lapsed' | 'stuck' | 'refund_needed' | 'build_ready' | 'build_failed' | 'build_auto' | 'handover_ready'
   | 'round_received' | 'handover_soon' | 'handover_auto_sent' | 'promise_missed' | 'cleanup_failed' | 'client_happy'
-  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'path2_paid' | 'path2_stopped' | 'test';
+  | 'draft_ready' | 'draft_failed' | 'preview_refund' | 'brief_auto_soon' | 'brief_auto_sent' | 'full_chosen' | 'path2_paid' | 'path2_stopped'
+  | 'ai_limit' | 'ai_spend' | 'test';
 export interface OwnerAlertRow {
   id: number;
   order_id: string | null;
@@ -733,6 +739,10 @@ export interface OwnerAlertRow {
   dismissed_at: string | null;
 }
 export interface KeyDate { key: string; label: string; expires: string; doc: string }
+/** Where an ai_spend row (0042) came from: the studio robot, a brief draft, a notes tidy, or another Claude caller. */
+export type AiSpendSource = 'robot' | 'draft' | 'tidy' | 'other';
+/** One ai_spend row to write: ref (a draft or build id) and model at most 80 characters, costUsd 0 to 100. */
+export interface NewAiSpend { source: AiSpendSource; ref: string | null; model: string | null; costUsd: number }
 export interface OwnerSettings {
   smsEnabled: boolean;
   keyDates: KeyDate[];
@@ -746,6 +756,9 @@ export interface OwnerSettings {
   handoverAutoHours: number;
   /** The owner's optional block for the handover email, at most 2,000 characters ('' is none) (0023). */
   handoverExtra: string;
+  /** The owner's copy of the Anthropic Console's monthly spend limit, whole dollars 1 to 10000; null turns the 75% and
+   * 90% warnings off (0042). */
+  aiMonthlyLimitUsd: number | null;
   /**
    * Path 2 (the full version) owner settings (0030, 0037): rate in cents per hour past the base, margin %, the full
    * version's base price and the hours it covers, the recommended version's base and hours, jobs in progress at once,
@@ -1134,16 +1147,18 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       return must(await sb.rpc('mark_sms_opted_out', { p_order: orderId })) as boolean;
     },
     async getOwnerSettings() {
-      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_base_cents,path2_base_hours,path2_rec_base_cents,path2_rec_base_hours,path2_slots,path2_weekly_hours,path2_paused')
+      const r = must(await sb.from('settings').select('sms_enabled,key_dates,alert_sounds,brief_hours,brief_auto_hours,idle_minutes,handover_auto_hours,handover_extra,path2_rate_cents,path2_margin_pct,path2_base_cents,path2_base_hours,path2_rec_base_cents,path2_rec_base_hours,path2_slots,path2_weekly_hours,path2_paused,ai_monthly_limit_usd')
         .eq('id', 1).single()) as {
           sms_enabled: boolean; key_dates: KeyDate[]; alert_sounds: OwnerSettings['alertSounds']; brief_hours: number; brief_auto_hours: number; idle_minutes: number;
           handover_auto_hours: number; handover_extra: string | null;
           path2_rate_cents: number; path2_margin_pct: number; path2_base_cents: number; path2_base_hours: number;
           path2_rec_base_cents: number; path2_rec_base_hours: number; path2_slots: number; path2_weekly_hours: number; path2_paused: boolean;
+          ai_monthly_limit_usd: number | string | null;
         };
       return {
         smsEnabled: r.sms_enabled, keyDates: r.key_dates, alertSounds: r.alert_sounds, briefHours: r.brief_hours, briefAutoHours: r.brief_auto_hours, idleMinutes: r.idle_minutes,
         handoverAutoHours: r.handover_auto_hours, handoverExtra: r.handover_extra ?? '',
+        aiMonthlyLimitUsd: r.ai_monthly_limit_usd === null ? null : Number(r.ai_monthly_limit_usd),
         path2: {
           rateCents: r.path2_rate_cents, marginPct: r.path2_margin_pct, baseCents: r.path2_base_cents, baseHours: r.path2_base_hours,
           recBaseCents: r.path2_rec_base_cents, recBaseHours: r.path2_rec_base_hours, slots: r.path2_slots, weeklyHours: r.path2_weekly_hours,
@@ -1161,6 +1176,7 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       if (p.idleMinutes !== undefined) row.idle_minutes = p.idleMinutes;
       if (p.handoverAutoHours !== undefined) row.handover_auto_hours = p.handoverAutoHours;
       if (p.handoverExtra !== undefined) row.handover_extra = p.handoverExtra;
+      if (p.aiMonthlyLimitUsd !== undefined) row.ai_monthly_limit_usd = p.aiMonthlyLimitUsd;
       if (p.path2 !== undefined) {
         row.path2_rate_cents = p.path2.rateCents; row.path2_margin_pct = p.path2.marginPct; row.path2_slots = p.path2.slots;
         row.path2_base_cents = p.path2.baseCents; row.path2_base_hours = p.path2.baseHours;
@@ -1169,6 +1185,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
       }
       if (Object.keys(row).length === 0) return;
       must(await sb.from('settings').update(row).eq('id', 1));
+    },
+    async addAiSpend(r) {
+      return must(await sb.rpc('add_ai_spend', { p_source: r.source, p_ref: r.ref, p_model: r.model, p_cost: r.costUsd })) === true;
+    },
+    async aiSpendMonth() {
+      const n = Number(must(await sb.rpc('ai_spend_month')));
+      return Number.isFinite(n) ? n : 0;
     },
     async startBuild(orderId, kind, by, note, draftId) {
       const args = { p_order: orderId, p_kind: kind, p_by: by, p_note: note, ...(draftId === undefined ? {} : { p_draft: draftId }) };
@@ -1577,6 +1600,8 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   notePhotos: Set<string>;
   /** The `brief-mockups` bucket (0040): path -> bytes. */
   mockupObjects: Map<string, Uint8Array>;
+  /** ai_spend rows (0042); `at` is ISO (now() when written). */
+  aiSpend: (NewAiSpend & { at: string })[];
 } {
   const drafts: DraftRow[] = [];
   const visits: { kind: VisitKind; source: string | null }[] = [];
@@ -1599,6 +1624,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const handoverZips = new Set<string>();
   const notePhotos = new Set<string>();
   const mockupObjects = new Map<string, Uint8Array>();
+  const aiSpend: (NewAiSpend & { at: string })[] = [];
   const objects = new Set<string>();
   const ownerAlerts: OwnerAlertRow[] = [];
   const ownerSettings: Omit<OwnerSettings, 'handoverAutoHours' | 'handoverExtra'> = {
@@ -1611,6 +1637,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     briefHours: 24,
     briefAutoHours: 3,
     idleMinutes: 5,
+    aiMonthlyLimitUsd: null,
     path2: {
       rateCents: 2500, marginPct: 5, baseCents: 15000, baseHours: 5, recBaseCents: 7500, recBaseHours: 3, slots: 2, weeklyHours: 15, paused: false,
     },
@@ -1819,7 +1846,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const due = (d: DraftRow) => !!d.email && !d.reminded_at && new Date(d.expires_at) > now()
     && new Date(d.created_at ?? now().toISOString()).getTime() <= now().getTime() - 5 * DAY;
   return {
-    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts, path2Jobs, mockupObjects,
+    drafts, visits, hits, orders, orderEvents, stripeEvents, settings, objects, ownerAlerts, ownerSettings, briefs, briefObjects, objectTimes, briefObjectTimes, builds, rounds, notesKeys, pairCodes, notes, cleanups, handoverZips, notePhotos, briefDrafts, path2Jobs, mockupObjects, aiSpend,
     hitRate(key, w) {
       const k = `${key}|${w.toISOString()}`;
       const n = (hits.get(k) ?? 0) + 1;
@@ -2341,6 +2368,21 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         else (ownerSettings as unknown as Record<string, unknown>)[k] = structuredClone(v);
       }
       return Promise.resolve();
+    },
+    addAiSpend(r) {
+      if (!['robot', 'draft', 'tidy', 'other'].includes(r.source) || !Number.isFinite(r.costUsd) || r.costUsd < 0 || r.costUsd > 100
+        || (r.ref !== null && (r.ref.length < 1 || r.ref.length > 80)) || (r.model !== null && (r.model.length < 1 || r.model.length > 80))) {
+        return Promise.reject(new Error('db_error')); // the table's checks
+      }
+      if (r.source === 'robot' && aiSpend.some((x) => x.source === 'robot' && x.ref === r.ref)) return Promise.resolve(false); // one per build
+      aiSpend.push({ ...r, costUsd: Math.round(r.costUsd * 10_000) / 10_000, at: now().toISOString() }); // numeric(10,4)
+      return Promise.resolve(true);
+    },
+    aiSpendMonth() {
+      const t = now();
+      const start = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 1);
+      const sum = aiSpend.filter((r) => new Date(r.at).getTime() >= start).reduce((a, r) => a + r.costUsd, 0);
+      return Promise.resolve(Math.round(sum * 10_000) / 10_000);
     },
     startBuild(orderId, kind, by, note, draftId) {
       const o = orders.find((x) => x.id === orderId);

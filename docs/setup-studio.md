@@ -804,6 +804,32 @@ The verify job also runs a dependency audit; a high or critical finding fails th
 - [ ] If a run stops at its time limit, check the log shows it ended cleanly (the limit is passed through sudo; this
       is the first real test of it).
 
+## AI spend warnings
+
+In December the Anthropic Console's monthly spend limit ($40) was reached with no warning, and brief drafts then failed
+as "Draft failed". Two alerts now cover this:
+
+- **AI limit reached** (siren, emergency): Anthropic is refusing calls because the account is out of credit or at its
+  monthly limit (or is rate limiting us). It rings the moment a brief draft, a notes tidy, a summary or a robot run is
+  refused, at most once a day. Raise the limit or add credit in the Console (**Settings → Limits → Spend limits**), then
+  tap **Done** on the Floor. Drafts that failed meanwhile need a **Redraft**.
+- **AI spend warning** (climb, high): our estimate of this month's spend has passed **75%**, then **90%**, of the
+  limit you set. Each rings once a month. The month runs on UTC, like Anthropic's (it resets at 00:00 UTC on the 1st).
+
+### Set it up (after the deploy)
+
+1. **Deploy.** Merge the studio pull request and the main pull request, and wait for Deploy Supabase (migration 0042,
+   and the functions `brief-draft`, `client-notes`, `owner-tidy`, `summarize`, `studio-report`, `hourly` and
+   `owner-settings`). No new secrets.
+2. In the Anthropic Console, open **Settings → Limits** and note the monthly **spend limit** (it was $40).
+3. On the Floor, open **Settings → Monthly AI limit ($)**, type the same number, and tap **Save**. Leave it blank to
+   turn the 75% and 90% warnings off (the "AI limit reached" alert always works). Change it whenever you change the
+   Console's limit.
+4. Under it, **This month so far** shows our estimate. It counts brief drafts, notes tidies, summaries and the robot's
+   runs, priced from their token counts. It is an estimate: any other use of the same API key (for example the Claude
+   app, or another tool using the key) is not counted, so compare it with the Console's **Usage** page now and then.
+5. Optional: in **Settings → Alerts**, **Test** "AI limit reached" and "AI spend warning" to hear their sounds.
+
 ---
 
 ## The studio's secrets, in one place
