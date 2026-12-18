@@ -94,3 +94,51 @@ Deno.test('callClaudeJson failures carry content-free codes', async () => {
   assertEquals(await code(hang), 'claude_timeout');
   assertEquals(await code(reply({}), ''), 'claude_no_key');
 });
+
+// --- the meter (AI spend warnings) ---
+type MeterEvent = Parameters<import('./claude.ts').ClaudeMeter>[0];
+const usage = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 0 };
+
+Deno.test('meter: callClaude reports the answering model and usage after a 200', async () => {
+  const seen: MeterEvent[] = [];
+  const f = (() => Promise.resolve(Response.json({
+    model: 'claude-haiku-5-5-20261001', usage, content: [{ type: 'tool_use', name: 'submit_cards', input: { cards: [] } }],
+  }))) as unknown as typeof fetch;
+  assertEquals(await callClaude('s', 'u', schema, f, 'k', undefined, (e) => { seen.push(e); }), { cards: [] });
+  assertEquals(seen, [{ model: 'claude-haiku-5-5-20261001', usage }]);
+});
+
+Deno.test('meter: a 200 without a model is priced as the model asked for; without usage nothing is reported', async () => {
+  const seen: MeterEvent[] = [];
+  const f = (() => Promise.resolve(Response.json({ usage: { input_tokens: 3 }, stop_reason: 'end_turn', content: [{ type: 'text', text: '{"a":1}' }] }))) as unknown as typeof fetch;
+  await callClaudeJson({ model: 'claude-opus-5-5', system: 's', content: [], schema, maxTokens: 10, effort: 'low', timeoutMs: 1000 }, f, 'k', (e) => { seen.push(e); });
+  assertEquals(seen, [{ model: 'claude-opus-5-5', usage: { input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }]);
+  const bare = (() => Promise.resolve(Response.json({ content: [{ type: 'tool_use', name: 'submit_cards', input: {} }] }))) as unknown as typeof fetch;
+  const none: MeterEvent[] = [];
+  await callClaude('s', 'u', schema, bare, 'k', undefined, (e) => { none.push(e); });
+  assertEquals(none, []);
+});
+
+Deno.test('meter: a billed answer that is then refused reports usage and the code; a refused call only the code', async () => {
+  const seen: MeterEvent[] = [];
+  const cut = (() => Promise.resolve(Response.json({ model: 'claude-sonnet-5-5', usage, stop_reason: 'max_tokens', content: [] }))) as unknown as typeof fetch;
+  await assertRejects(() => callClaudeJson({ model: 'claude-opus-5-5', system: 's', content: [], schema, maxTokens: 10, effort: 'low', timeoutMs: 1000 },
+    cut, 'k', (e) => { seen.push(e); }), Error, 'claude_truncated');
+  assertEquals(seen, [{ model: 'claude-sonnet-5-5', usage }, { error: 'claude_truncated' }]);
+
+  const limit: MeterEvent[] = [];
+  const spent = (() => Promise.resolve(Response.json({ error: { message: 'You have reached your specified API usage limits.' } }, { status: 400 }))) as unknown as typeof fetch;
+  await assertRejects(() => callClaude('s', 'u', schema, spent, 'k', undefined, (e) => { limit.push(e); }), Error, 'claude_limit');
+  assertEquals(limit, [{ error: 'claude_limit' }]);
+
+  const nokey: MeterEvent[] = [];
+  await assertRejects(() => callClaude('s', 'u', schema, spent, '', undefined, (e) => { nokey.push(e); }), Error, 'claude_no_key');
+  assertEquals(nokey, [{ error: 'claude_no_key' }]);
+});
+
+Deno.test('meter: a meter that throws never changes the answer', async () => {
+  const f = (() => Promise.resolve(Response.json({ usage, content: [{ type: 'tool_use', name: 'submit_cards', input: { ok: 1 } }] }))) as unknown as typeof fetch;
+  assertEquals(await callClaude('s', 'u', schema, f, 'k', undefined, () => { throw new Error('boom'); }), { ok: 1 });
+  const bad = (() => Promise.resolve(new Response('{}', { status: 529 }))) as unknown as typeof fetch;
+  await assertRejects(() => callClaude('s', 'u', schema, bad, 'k', undefined, () => Promise.reject(new Error('boom'))), Error, 'claude_http_529');
+});

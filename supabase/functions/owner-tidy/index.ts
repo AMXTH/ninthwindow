@@ -3,6 +3,7 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { type Item, tidyWords } from '../_shared/notesAi.ts';
+import { aiMeter } from '../_shared/aiSpend.ts';
 
 const MAX_WORDS = 24_000; // 20 minutes of words, as client-notes
 const MAX_CURRENT = 50;
@@ -34,7 +35,7 @@ export function makeHandler(deps: Deps) {
     if (!(await rateLimit(deps.db, `owner-tidy:${owner.userId}`, PER_HOUR, 3600, deps.now))) return json({ error: 'rate_limited' }, 429, origin);
 
     try {
-      return json({ items: await tidyWords(deps, b.words, current, '') }, 200, origin);
+      return json({ items: await tidyWords({ ...deps, meter: aiMeter(deps, 'tidy') }, b.words, current, '') }, 200, origin);
     } catch (e) {
       const code = codeOf(e);
       if (code === 'tidy_empty') return json({ error: 'nothing_found' }, 422, origin);

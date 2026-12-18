@@ -7,6 +7,7 @@ import { QUESTIONS, visibleQuestions } from '../_shared/questions.ts';
 import type { Answers } from '../_shared/types.ts';
 import { cardsFromAnswers, type SummaryCard } from '../_shared/summary.ts';
 import { scrub } from '../_shared/scrub.ts';
+import { aiMeter } from '../_shared/aiSpend.ts';
 
 /** Card updates per draft (SQL claim_rewrite_round caps the same, migration 0012). */
 const MAX_ROUNDS = 10;
@@ -121,7 +122,7 @@ export function makeHandler(deps: Deps) {
     /** Calls Claude; null on any failure. Logs only a content-free code. */
     const ask = async (user: string): Promise<unknown | null> => {
       try {
-        return await callClaude(SYSTEM, user, SCHEMA, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '');
+        return await callClaude(SYSTEM, user, SCHEMA, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '', undefined, aiMeter(deps, 'other'));
       } catch (e) {
         const m = e instanceof Error ? e.message : '';
         console.warn('claude_failed', /^claude_[a-z_]+$/.test(m) ? m : 'claude_error');

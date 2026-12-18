@@ -3,6 +3,7 @@ import { dbFromEnv, type DraftResult, type Deps, type OrderRow } from '../_share
 import { secretMatches } from '../_shared/cron.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
 import { callClaudeJson } from '../_shared/claude.ts';
+import { aiMeter } from '../_shared/aiSpend.ts';
 import { startAndDispatch } from '../_shared/studio.ts';
 import { photoPaths } from '../_shared/orderRefs.ts';
 import {
@@ -26,6 +27,8 @@ import {
  * deck_invalid): it starts no mockup and its brief goes as the plain PDF.
  * A failed draft is final: the hourly job retries only crashes (drafts left queued or running).
  *
+ * The call is metered (aiMeter): a billed answer is recorded in ai_spend (source 'draft', ref the draft id), and a refusal
+ * for credit, the monthly limit or 429 rings ai_limit (once a UTC day).
  * The call's timeout is 140 s, under the free plan's 150 s wall clock (docs/decisions.md). Answers 200 { outcome }:
  * ready | failed | already (finished elsewhere meanwhile) | skipped | not_found. Logs carry reason codes only.
  */
@@ -69,7 +72,7 @@ export function makeHandler(deps: Deps) {
           previous && d.owner_note !== null ? { previous, note: d.owner_note } : null);
         const raw = await callClaudeJson({
           model, system: ask.system, content: ask.content, schema: DRAFT_SCHEMA, maxTokens: MAX_TOKENS, effort: EFFORT, timeoutMs: TIMEOUT_MS,
-        }, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '');
+        }, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '', aiMeter(deps, 'draft', String(id)));
         const clean = cleanDraft(raw, o.first_name ?? '');
         result = clean ? { ...clean, model } : { error: 'draft_invalid', model };
       } catch (e) {
