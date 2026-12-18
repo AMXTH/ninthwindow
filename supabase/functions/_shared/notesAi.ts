@@ -4,7 +4,7 @@
 // carry `from`, a fragment copied from the client's text; a line whose `from` is not found there is dropped, so the
 // model can arrange and shorten but never add a change. Errors are content-free codes (claude_* from callClaude,
 // claude_invalid for a malformed answer, tidy_empty when nothing traceable came back).
-import { callClaude } from './claude.ts';
+import { callClaude, type ClaudeMeter } from './claude.ts';
 import type { Deps, NoteKind, NoteTag } from './db.ts';
 
 export interface Item { text: string; kind: NoteKind }
@@ -17,7 +17,8 @@ export interface CheckedItem extends Item {
   /** How many lines that request line became (only on split lines, > 1). */
   splitCount?: number;
 }
-export type AiDeps = Pick<Deps, 'fetch' | 'env'>;
+/** `meter`: the caller's aiMeter (ai_spend and the ai_limit alert), when it has one. */
+export type AiDeps = Pick<Deps, 'fetch' | 'env'> & { meter?: ClaudeMeter };
 
 export const NOTE_TAGS: readonly NoteTag[] = ['style', 'layout', 'wording', 'feature', 'bug', 'praise', 'complaint', 'other'];
 const MAX_LINE = 2000;
@@ -131,7 +132,7 @@ const lineText = (v: string): string | null => {
 };
 
 async function ask(deps: AiDeps, system: string, user: string, schema: object): Promise<Record<string, unknown>> {
-  const out = await callClaude(system, user, schema, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '');
+  const out = await callClaude(system, user, schema, deps.fetch, deps.env('ANTHROPIC_API_KEY') ?? '', undefined, deps.meter);
   if (!isObj(out)) throw new Error('claude_invalid');
   return out;
 }

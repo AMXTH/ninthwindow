@@ -16,7 +16,7 @@ function setup(opts: { user?: string | null; tidy?: (user: string) => unknown } 
       const b = JSON.parse(init!.body as string) as Body;
       calls.push(b);
       if (b.system !== TIDY_SYSTEM || !opts.tidy) return new Response('{}', { status: 500 });
-      return Response.json({ content: [{ type: 'tool_use', name: 'submit_cards', input: opts.tidy(b.messages[0].content) }] });
+      return Response.json({ usage: { input_tokens: 2_000, output_tokens: 400 }, content: [{ type: 'tool_use', name: 'submit_cards', input: opts.tidy(b.messages[0].content) }] });
     },
   });
   return { ...s, calls, post: (body: unknown) => makeHandler(s.deps)(ownerReq(body)) };
@@ -64,4 +64,10 @@ Deno.test('owner-tidy: answers CORS for https://ninthwindow.app', async () => {
   const s = setup({ tidy: blue });
   const res = await s.post({ words: 'make it blue' });
   assertEquals(res.headers.get('access-control-allow-origin'), 'https://ninthwindow.app');
+});
+
+Deno.test('owner-tidy: AI spend: a tidy records its cost (source tidy, no ref)', async () => {
+  const s = setup({ tidy: blue });
+  assertEquals((await s.post({ words: 'make it blue' })).status, 200);
+  assertEquals(s.db.aiSpend.map(({ at: _, ...r }) => r), [{ source: 'tidy', ref: null, model: 'claude-haiku-5-5', costUsd: 0.0004 }]);
 });

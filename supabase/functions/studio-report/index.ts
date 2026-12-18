@@ -8,9 +8,13 @@ import { sendText, textBody } from '../_shared/sms.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { dayLine, deadline, orderHowLink, orderLink } from '../_shared/orders.ts';
 import { checkTheme, mockupPaths } from '../_shared/mockup.ts';
+import { raiseAiLimit, recordAiSpend } from '../_shared/aiSpend.ts';
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const MAX_SUMMARY = 200;
+/** The robot's Claude models, as a comma list (AI spend warnings): lower-case letters, digits, dots, commas and dashes. */
+const MODELS = /^[a-z0-9.,-]{0,80}$/;
+const MAX_COST_USD = 100;
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
 /** The owner's alert for a finish_build result: [kind, title head], or null (the client hears instead, or nothing). */
@@ -123,6 +127,11 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  *       { ok: false, error: 'bad_mockup' }; that and any failed mockup ring build_failed "Mockup failed: #<n>".
  *       Alert dedupe keys are <kind>:<buildId>. A build that is no longer open (stopped, already reported, or dropped by
  *       the stage guard) answers 200 { already: true } and raises and sends nothing.
+ *       AI spend (2026-12-18), all optional: costUsd (a finite number, 0 to 100: the run's Claude cost in US dollars) is
+ *       recorded in ai_spend (source 'robot', ref the build id, model `models`) once per build, also when the build is no
+ *       longer open (a stopped build still spent it); models is a comma list of at most 80 characters [a-z0-9.,-] ('' is
+ *       none); aiLimit: true (Anthropic refused the run for credit or the usage limit) rings ai_limit (once a UTC day).
+ *       A bad value is 400 bad_request like the other fields.
  *   { cleanupId, event: 'cleanup', ok }   finishes a running clean-up (done or failed). 200 { ok: true }, or 200
  *       { already: true } when it is not running (so a late report never fails the studio job).
  * Exactly one of buildId and cleanupId. 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found. Logs reason
@@ -157,11 +166,19 @@ export function makeHandler(deps: Deps) {
     if (b.commit !== undefined && (typeof b.commit !== 'string' || !COMMIT.test(b.commit))) return bad();
     if (b.summary !== undefined && (typeof b.summary !== 'string' || b.summary.length > MAX_SUMMARY)) return bad();
     if (b.previewUrl !== undefined && typeof b.previewUrl !== 'string') return bad();
+    if (b.costUsd !== undefined
+      && (typeof b.costUsd !== 'number' || !Number.isFinite(b.costUsd) || b.costUsd < 0 || b.costUsd > MAX_COST_USD)) return bad();
+    if (b.models !== undefined && (typeof b.models !== 'string' || !MODELS.test(b.models))) return bad();
+    if (b.aiLimit !== undefined && typeof b.aiLimit !== 'boolean') return bad();
+    if (b.aiLimit === true) await raiseAiLimit(deps); // never throws
 
     const build = await deps.db.getBuild(buildId);
     if (!build) return json({ error: 'not_found' }, 404, origin);
     const o = await deps.db.getOrder(build.order_id);
     if (!o) return json({ error: 'not_found' }, 404, origin);
+    if (typeof b.costUsd === 'number') {
+      await recordAiSpend(deps, { source: 'robot', ref: String(buildId), model: (b.models as string | undefined) || null, costUsd: b.costUsd });
+    }
 
     if (build.status !== 'starting' && build.status !== 'running') return json({ already: true }, 200, origin); // before the preview check: a late report is not a bad one
     let previewUrl: string | null = null;

@@ -26,7 +26,7 @@ async function setup(over: Partial<OrderRow> = {}) {
   db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: '# Plant Pal\n\nOne screen: a list of plants.', pdf_path: 'p', counted: true, created_at: T0 });
   await db.mintPairCode(o.id, 'seed');
   await db.redeemPairCode('seed', await hashToken(KEY));
-  const claude = { tidy: null as Reply | null, check: null as Reply | null, calls: [] as Body[] };
+  const claude = { tidy: null as Reply | null, check: null as Reply | null, calls: [] as Body[], status: 500 };
   const emails: { to: string; subject: string; text: string }[] = [];
   const f = ((url: string, init?: RequestInit) => {
     if (url === 'https://api.resend.com/emails') {
@@ -38,8 +38,10 @@ async function setup(over: Partial<OrderRow> = {}) {
     const b = JSON.parse(init!.body as string) as Body;
     claude.calls.push(b);
     const reply = b.system === TIDY_SYSTEM ? claude.tidy : b.system === CHECK_SYSTEM ? claude.check : null;
-    if (!reply) return Promise.resolve(new Response('{}', { status: 500 }));
-    return Promise.resolve(Response.json({ content: [{ type: 'tool_use', name: 'submit_cards', input: reply(b.messages[0].content) }] }));
+    if (!reply) return Promise.resolve(new Response('{}', { status: claude.status }));
+    return Promise.resolve(Response.json({
+      usage: { input_tokens: 10_000, output_tokens: 1_000 }, content: [{ type: 'tool_use', name: 'submit_cards', input: reply(b.messages[0].content) }],
+    }));
   }) as unknown as typeof fetch;
   const ENV: Record<string, string> = { ANTHROPIC_API_KEY: 'sk-test', ORDER_TOKEN_SECRET: 's'.repeat(32) };
   const h = makeHandler({ db, fetch: f, now: () => t, env: (k) => ENV[k] });
@@ -433,4 +435,21 @@ Deno.test('client-notes send: no client email sends no email; a failing email or
     assertEquals([r.status, r.body.number], [200, 1]);
   });
   assertEquals(logs, 'alert_failed round_received\nclient_email_failed round_received error');
+});
+
+Deno.test('client-notes: AI spend: tidy and check record their cost (source tidy, ref the order); a 429 rings ai_limit', async () => {
+  const { db, o, claude, h } = await setup();
+  claude.tidy = () => ({ items: [{ from: 'make it blue', text: 'Make it blue', kind: 'change' }] });
+  claude.check = echoCheck;
+  assertEquals((await call(h, { action: 'tidy', key: KEY, words: 'make it blue' })).status, 200);
+  assertEquals((await call(h, { action: 'check', key: KEY, items: lines(1) })).status, 200);
+  assertEquals(db.aiSpend.map(({ at: _, ...r }) => r), [
+    { source: 'tidy', ref: o.id, model: 'claude-haiku-5-5', costUsd: 0.0015 },
+    { source: 'tidy', ref: o.id, model: 'claude-haiku-5-5', costUsd: 0.0015 },
+  ]);
+  claude.tidy = null;
+  claude.status = 429;
+  assertEquals((await call(h, { action: 'tidy', key: KEY, words: 'make it blue' })).status, 502);
+  assertEquals(db.aiSpend.length, 2);
+  assertEquals(db.ownerAlerts.filter((a) => a.kind === 'ai_limit').map((a) => a.dedupe_key), [`ai_limit:${T0.slice(0, 10)}`]);
 });

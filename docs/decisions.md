@@ -537,3 +537,27 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Never plain unless the owner chooses it.** When the pictures are ready and a send would still go plain, Send asks first: "This brief will go as the plain PDF, without the pictures. Send it plain?" with the reason. Past the 3 changes it asks after the limit question.
 - **Updates stay designed.** The Floor keeps the sent text and its draft in the box (and on the phone), so the next update carries the draftId. On the server, a text send without a draftId follows the draft of the order's newest brief row (`briefs.draft_id`) and records it; `designedBrief` keeps all its checks ($39 plan, hold held, mockup ready, the draft's own words). A quote change never touches pages 1-5 (the options page is drawn per send), so a re-send with unchanged words always can be designed. An uploaded PDF follows no draft.
 - **The Floor says which before Send.** Right above Send, for a $39 order whose draft has a mockup: "Goes out as: Designed brief ✓", or in red "Goes out as: PLAIN PDF, because …": you changed the brief's words (the designed pages would show the old ones) / the pictures aren't ready yet / this is an uploaded PDF / the card hold isn't active. It replaces the earlier "You changed the words" note.
+
+## AI spend warnings (2026-12-18)
+
+- **Owner ask:** the Anthropic Console's monthly spend limit ($40) was reached with no warning and drafts failed. The
+  owner wants an alert the moment Anthropic refuses for money, and a warning before the month's limit is reached.
+- **Our own ledger.** Migration 0042 adds `ai_spend` (server only): one row per billed Claude call (brief drafts
+  `draft`, notes tidies `tidy`, summaries `other`) and one per robot run (`robot`, ref the build id; `add_ai_spend`
+  keeps one row per build, so a repeated or late report is not counted twice). Calls are priced from the usage the API
+  returns (`_shared/aiPrice.ts`: per million tokens, Opus $4 / $20, Sonnet $2 / $10, Haiku $0.10 / $0.50, cache reads
+  5% and cache writes 1.25x of input; an unknown model is priced as Opus, so the estimate errs high), by the model in the
+  response when a fallback answered. The robot sends Claude Code's own `total_cost_usd` (studio-report `costUsd`, 0 to
+  100, with `models`).
+- **Judgement call: a billed answer is recorded even when we then refuse it** (truncated, a refusal, or a draft that
+  fails our checks): Anthropic charged for it. A call Anthropic refused (any HTTP error), a timeout or a network
+  failure records nothing. Recording never fails the caller and logs a reason code only.
+- **Instant alert `ai_limit`** (siren, priority 2, key `ai_limit:<YYYY-MM-DD UTC>`, at most once a day): any Claude call
+  that fails with `claude_credit`, `claude_limit` or `claude_http_429`, and a robot report with `aiLimit: true`. 429 is
+  included as asked, though it can also mean plain rate limiting.
+- **Advance warning `ai_spend`** (climb, priority 1): the hourly job compares this UTC calendar month's total with
+  `settings.ai_monthly_limit_usd` (whole dollars 1 to 10,000; null is off, the default) and rings at 75% and 90%
+  (keys `ai_spend:<75|90>:<YYYY-MM>`). Crossing both at once rings only the 90% one.
+- **Both carry a Done key on the Floor** (the fix is in the Console, and they belong to no order, so nothing else would
+  settle them).
+- **The Floor's "This month so far" is labelled an estimate:** other use of the same API key is not counted.

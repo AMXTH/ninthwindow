@@ -70,6 +70,11 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               (once; the retry uses BRIEF_RETRY_MODEL); one stale a second time is failed by the call, and rings
  *               draft_failed:<draftId> "Draft failed: write it in the Claude app: #<n>" while the order still waits for its
  *               brief (submitted or brief). Counts { due, kicked, failed }.
+ *   aiSpend     the advance AI spend warning (2026-12-18): when settings.ai_monthly_limit_usd is set, ai_spend_month (our
+ *               estimate for the current UTC calendar month; Anthropic resets the limit at 00:00 UTC on the 1st) at 75% or
+ *               more of it rings ai_spend:75:<YYYY-MM> "AI spend at 75%: $X of $Y this month", at 90% or more
+ *               ai_spend:90:<YYYY-MM> the same with 90 (only the higher one when both are crossed at once); each once a month.
+ *               Counts as the other alert steps (due 0 when off or under 75%).
  *   retry       the stored alerts that were never delivered (not the ones this run just raised). After 45 s the
  *               rest are counted as `deferred` and wait for the next hour.
  *
@@ -623,6 +628,22 @@ async function briefAuto(deps: Deps, run: Run) {
   return deferred > 0 ? { ...c, deferred } : c;
 }
 
+/** The 75% and 90% marks of the owner's monthly AI limit, highest first. */
+const SPEND_MARKS = [90, 75] as const;
+const dollars = (n: number) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+
+async function aiSpend(deps: Deps, run: Run) {
+  const { aiMonthlyLimitUsd: limit } = await deps.db.getOwnerSettings();
+  if (limit === null || !(limit > 0)) return raiseAll(deps, run, []);
+  const spent = await deps.db.aiSpendMonth();
+  const mark = SPEND_MARKS.find((m) => spent >= (limit * m) / 100);
+  if (!mark) return raiseAll(deps, run, []);
+  return raiseAll(deps, run, [{
+    orderId: null, kind: 'ai_spend', dedupeKey: `ai_spend:${mark}:${deps.now().toISOString().slice(0, 7)}`, order: null,
+    title: `AI spend at ${mark}%: ${dollars(Math.round(spent * 100) / 100)} of ${dollars(limit)} this month`,
+  }]);
+}
+
 async function retry(deps: Deps, run: Run) {
   const rows = (await deps.db.unsentAlerts()).filter((r) => !run.raised.has(r.dedupe_key)).slice(0, MAX_RETRIES);
   const c = { due: rows.length, sent: 0, failed: 0, deferred: 0 };
@@ -656,6 +677,7 @@ const STEPS: [string, (deps: Deps, run: Run) => Promise<object>][] = [
   ['promises', promises],
   ['cleanups', cleanups],
   ['drafts', drafts],
+  ['aiSpend', aiSpend],
   ['retry', retry],
 ];
 

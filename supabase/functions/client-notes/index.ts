@@ -16,6 +16,7 @@ import { type CheckedItem, checkItems, type Item, MAX_SPLIT, NOTE_TAGS, tidyWord
 import { parseMarkdown } from '../_shared/markdown.ts';
 import { deadline, orderLink, TIME_ZONE } from '../_shared/orders.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
+import { aiMeter } from '../_shared/aiSpend.ts';
 import { sendEmail } from '../_shared/email.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 
@@ -33,7 +34,9 @@ const KEY_RE = /^[A-Za-z0-9_-]{20,100}$/;
 
 type Origin = string | null;
 /** An error's content-free code (callClaude's claude_*, notesAi's), or 'unknown': nothing else reaches a log. */
-const codeOf = (e: unknown) => (e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'unknown');
+/** The notes calls' deps with their meter: ai_spend source 'tidy', ref the order id (and ai_limit on a refusal for money). */
+const metered = (deps: Deps, orderId: string) => ({ ...deps, meter: aiMeter(deps, 'tidy', orderId) });
+const codeOf = (e: unknown) => (e instanceof Error && /^[a-z0-9_]{1,40}$/.test(e.message) ? e.message : 'unknown');
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const reply = (origin: Origin) => (body: unknown, status = 200) => json(body, status, origin, isAppOrigin);
 
@@ -165,7 +168,7 @@ export function makeHandler(deps: Deps) {
         if (!(await underDaily(deps, 'tidy', keyHash, PER_DAY))) return answer({ error: 'limit' }, 429);
         const { title } = await briefOf(deps, k.orderId);
         try {
-          return answer({ items: await tidyWords(deps, body.words, current, title) });
+          return answer({ items: await tidyWords(metered(deps, k.orderId), body.words, current, title) });
         } catch (e) {
           const code = codeOf(e);
           if (code === 'tidy_empty') return answer({ error: 'nothing_found' }, 422);
@@ -183,7 +186,7 @@ export function makeHandler(deps: Deps) {
         const { text } = await briefOf(deps, k.orderId);
         let checked: CheckedItem[];
         try {
-          checked = await checkItems(deps, items.map(({ text, kind }) => ({ text, kind })), text);
+          checked = await checkItems(metered(deps, k.orderId), items.map(({ text, kind }) => ({ text, kind })), text);
         } catch (e) {
           console.warn('check_failed', codeOf(e));
           return answer({ error: 'check_failed' }, 502);
@@ -232,7 +235,7 @@ export function makeHandler(deps: Deps) {
           const { text } = await briefOf(deps, k.orderId);
           let checked: CheckedItem[];
           try {
-            checked = await checkItems(deps, fresh.map(({ it }) => ({ text: it.text, kind: it.kind })), text, SEND_MAX_SPLIT);
+            checked = await checkItems(metered(deps, k.orderId), fresh.map(({ it }) => ({ text: it.text, kind: it.kind })), text, SEND_MAX_SPLIT);
           } catch (e) {
             console.warn('check_failed', codeOf(e));
             return answer({ error: 'check_failed' }, 502); // never sent unchecked

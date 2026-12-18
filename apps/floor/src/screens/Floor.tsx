@@ -11,8 +11,8 @@ const ALWAYS_SHOWN = ['submitted', 'brief', 'approved'];
 /** Segments in the briefs-owed meter, and how close a due brief turns its segment amber. */
 const SEGMENTS = 8;
 const SOON_HOURS = 12;
-/** Needs-you kinds whose work happens outside the app, so they carry a Done key. */
-const DONE_KINDS = new Set(['stuck', 'refund_needed', 'preview_refund']);
+/** Needs-you kinds whose work happens outside the app, so they carry a Done key (the AI alerts: in the Anthropic Console). */
+const DONE_KINDS = new Set(['stuck', 'refund_needed', 'preview_refund', 'ai_limit', 'ai_spend']);
 
 /** Needs-you kinds that are about the brief being owed. */
 const BRIEF_KINDS = new Set(['new_order', 'brief_due']);

@@ -373,3 +373,20 @@ Deno.test('11th card update is 429 no_rounds', async () => {
   assertEquals([res.status, await res.json()], [429, { error: 'no_rounds' }]);
   assertEquals(s.sent.length, 0);
 });
+
+Deno.test('AI spend: a summary records its cost (source other); out of credit rings ai_limit and still falls back', async () => {
+  const s = setup((body) => {
+    const r = echo(body) as Response;
+    return r.json().then((j) => Response.json({ ...j, model: 'claude-haiku-5-5', usage: { input_tokens: 4_000, output_tokens: 1_000 } }));
+  });
+  await seed(s.db);
+  assertEquals((await summarize(s.deps)(post(req('initial')))).status, 200);
+  assertEquals(s.db.aiSpend.map(({ at: _, ...r }) => r), [{ source: 'other', ref: null, model: 'claude-haiku-5-5', costUsd: 0.0009 }]);
+
+  const t = setup(() => Response.json({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }, { status: 400 }));
+  await seed(t.db);
+  const res = await summarize(t.deps)(post(req('initial')));
+  assertEquals([res.status, (await res.json()).fallback], [200, true]);
+  assertEquals(t.db.aiSpend.length, 0);
+  assertEquals(t.db.ownerAlerts.map((a) => [a.kind, a.priority]), [['ai_limit', 2]]);
+});
