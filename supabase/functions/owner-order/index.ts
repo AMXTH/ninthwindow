@@ -1,7 +1,8 @@
 import { SAMPLE_IDEAS, testDraft } from '../_shared/testDraft.ts';
 import { splitShots } from '../_shared/mockup.ts';
 import { endpoint, json, readJson } from '../_shared/http.ts';
-import { type BriefDraftRow, dbFromEnv, type Deps, type OrderRow } from '../_shared/db.ts';
+import { type BriefDraftRow, dbFromEnv, type Deps, isHeadStart, type OrderRow } from '../_shared/db.ts';
+import { fullScope, halfwayPrefill } from '../_shared/headStart.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { timelineText } from '../_shared/timeline.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
@@ -445,7 +446,10 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *   { orderId, action: 'path2_deliver', appUrl }   The finished app (0038; see deliver): 400 app_url.
  * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
  * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt, halfway { previewUrl, done, left, at } or null, appUrl,
- * deliveredAt, stoppedAt, stoppedFrom (where the client stopped: in_progress, awaiting_second or finishing); null when none) and path2Settings (rateCents, marginPct,
+ * deliveredAt, stoppedAt, stoppedFrom (where the client stopped: in_progress, awaiting_second or finishing); 0043: alsoBuild
+ * (what the full version adds, headStart.ts fullExtras) and headStart (the robot's latest head start: id, status,
+ * startedBy, previewUrl, summary, startedAt, finishedAt, count (head starts in all), prefill { previewUrl, done, left } for
+ * the halfway check once it is ok, else null; null when none ran); null when none) and path2Settings (rateCents, marginPct,
  * baseCents, baseHours, recBaseCents, recBaseHours, paused, slots, busy: what the brief's quote is priced with, and the
  * slots in use).
  * 400 bad_request, 404 not_found. Logs nothing about the order (reason codes only).
@@ -546,7 +550,11 @@ export function makeHandler(deps: Deps) {
     ]);
     // the latest build that is not a sketch (sketches have their own list below) or a mockup (shown on its draft, 0040);
     // listBuilds is oldest first
-    const build = builds.filter((x) => x.kind !== 'sketch' && x.kind !== 'mockup').at(-1) ?? null;
+    // or the robot's head start (0043: shown on the Full build panel, with its preview)
+    const build = builds.filter((x) => x.kind !== 'sketch' && x.kind !== 'mockup' && !isHeadStart(x)).at(-1) ?? null;
+    // the robot's head start on the full version (0043): its latest run, and what the full version adds
+    const head = builds.filter(isHeadStart).at(-1) ?? null;
+    const scope = job ? await fullScope(deps, o, job) : null;
     const rounds = await Promise.all(roundRows.map(async (r) => ({
       id: r.id, number: r.number, status: r.status, sentAt: r.sent_at, dueAt: r.due_at, deliveredAt: r.delivered_at, rawWords: r.raw_words,
       notes: await Promise.all((await deps.db.listNotes(r.id)).map(async (n) => ({
@@ -644,6 +652,15 @@ export function makeHandler(deps: Deps) {
         firstPaidAt: job.firstPaidAt, secondPaidAt: job.secondPaidAt,
         halfway: job.halfway, appUrl: job.appUrl, deliveredAt: job.deliveredAt, stoppedAt: job.stoppedAt,
         stoppedFrom: job.stoppedFrom,
+        alsoBuild: scope?.extras ?? [],
+        headStart: head && {
+          id: head.id, status: head.status, startedBy: head.started_by, previewUrl: head.preview_url, summary: head.summary,
+          startedAt: head.started_at, finishedAt: head.finished_at, count: builds.filter(isHeadStart).length,
+          // the halfway check filled from an ok head start (the owner edits it before sending)
+          prefill: head.status === 'ok' && head.preview_url
+            ? { previewUrl: head.preview_url, ...halfwayPrefill(head.summary, scope?.screens ?? [], scope?.extras ?? []) }
+            : null,
+        },
       },
       path2Settings: {
         rateCents: settings.path2.rateCents, marginPct: settings.path2.marginPct,

@@ -80,3 +80,11 @@ Deno.test('timelineText: the halfway check, the client\'s stop (with where they 
   // an older event from before the halfway check still reads
   assertEquals(timelineText('path2_ready', { job: 1 }), 'Full build ready: second half asked for');
 });
+
+Deno.test('timeline: the robot\'s head start on the full version (0043) says so', () => {
+  assertEquals(timelineText('build_started', { kind: 'build', by: 'auto', head_start: true }), 'Robot head start on the full version started automatically');
+  assertEquals(timelineText('build_started', { kind: 'build', by: 'owner', head_start: true }), 'Robot head start on the full version started by you');
+  assertEquals(timelineText('build_ok', { head_start: true }), 'Robot head start ready: review it, then send the halfway check');
+  assertEquals(timelineText('build_failed', { head_start: true }), 'Robot head start failed');
+  assertEquals(timelineText('build_failed', {}), 'Build failed');
+});

@@ -1165,7 +1165,7 @@ Deno.test('owner-order: the order carries its Path 2 job and the Path 2 settings
   assertEquals(body.path2, {
     state: 'queued', kind: 'full', items: ['Sign-in'], hours: 6, claudeCents: 1500, hostingCents: 0, totalCents: 26900, halfCents: 13500,
     lines: quoteLines(P2), eta: '2026-12-19', firstPaidAt: null, secondPaidAt: null,
-    halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, stoppedFrom: null,
+    halfway: null, appUrl: null, deliveredAt: null, stoppedAt: null, stoppedFrom: null, alsoBuild: ['Sign-in'], headStart: null,
   });
   // the halfway check and the finished app, once there
   Object.assign(jobOf(s, o.id), {
@@ -1243,4 +1243,27 @@ Deno.test('owner-order sample and reuse: 401 without a session, and nothing is w
   assertEquals((await call(s, { sample: 'plants' })).status, 401);
   assertEquals((await call(s, { orderId: o.id, action: 'reuse' })).status, 401);
   assertEquals(s.db.drafts.length, 0);
+});
+
+Deno.test('owner-order: path2 carries the robot\'s head start (0043) and, once it is ok, the halfway check filled from it', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'in_progress', { build_plan: '## Screens' });
+  const deck = { headline: 'H', pitch: 'P', why: 'W', success: [], goals: [], notNow: [], failure: [], steps: [], screens: ['Today', 'Plants'] };
+  s.db.briefDrafts.push({ id: 77, order_id: o.id, n: 1, status: 'ready', deck } as never);
+  s.db.briefs.push({ id: 1, order_id: o.id, version: 1, markdown: '# B', pdf_path: 'p', counted: true, created_at: 'x', draft_id: 77 } as never);
+  assertEquals((await p2Call(s, { orderId: o.id }))[1].path2.headStart, null);
+  const { buildId } = await s.db.startBuild(o.id, 'build', 'auto', null);
+  const running = (await p2Call(s, { orderId: o.id }))[1];
+  assertEquals([running.path2.headStart.status, running.path2.headStart.prefill, running.build], ['starting', null, null]);
+  await s.db.finishBuild(buildId!, { ok: true, previewUrl: 'https://b1.nw-abcdefghij.pages.dev', commit: null, summary: 'Built the plant app' });
+  const [, body] = await p2Call(s, { orderId: o.id });
+  assertEquals(body.path2.alsoBuild, ['Sign-in']);
+  assertEquals(body.path2.headStart, {
+    id: buildId, status: 'ok', startedBy: 'auto', previewUrl: 'https://b1.nw-abcdefghij.pages.dev', summary: 'Built the plant app',
+    startedAt: s.db.builds[0].started_at, finishedAt: s.db.builds[0].finished_at, count: 1,
+    prefill: {
+      previewUrl: 'https://b1.nw-abcdefghij.pages.dev', done: ['Built the plant app', 'Today screen', 'Plants screen'], left: ['Sign-in'],
+    },
+  });
+  assertEquals(body.build, null, 'the head start is not the Build panel\'s build');
 });

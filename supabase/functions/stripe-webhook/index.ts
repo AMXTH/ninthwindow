@@ -9,6 +9,7 @@ import { alertForOrder, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { deadline, isPlan, isTier, orderLink, usd } from '../_shared/orders.ts';
 import { kickInBackground } from '../_shared/briefDraft.ts';
 import { sendText, textBody } from '../_shared/sms.ts';
+import { startAndDispatch } from '../_shared/studio.ts';
 
 const MAX_BODY = 1024 * 1024;
 const HOLD_DAYS = 7;
@@ -215,6 +216,7 @@ async function startDraft(deps: Deps, orderId: string): Promise<void> {
  * retried event is 'already': nothing. A session that is not paid, or names no order, is a checkout_rejected event. A
  * paid session for an order with no job (path2_paid no_job or bad_half) is a checkout_rejected event and rings
  * refund_needed too (on the order when it exists; deduped per session).
+ * The first half paid starts the robot's head start on the full version (0043, headStart below).
  * Alerts never fail the event.
  */
 async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
@@ -253,6 +255,23 @@ async function onPath2Half(deps: Deps, eventId: string, s: Obj): Promise<void> {
     }
   } catch {
     console.warn('alert_failed', out === 'paid' ? 'path2_paid' : 'refund_needed');
+  }
+  if (out === 'paid' && half === 'first') await headStart(deps, orderId);
+}
+
+/**
+ * The robot's head start (owner, 2026-12-18; migration 0043): once the client pays the first half, work begins at once.
+ * A robot build of the full version starts by 'auto' (start_build at stage full_build: one by auto, ever, so a retried
+ * event starts nothing more). The owner reviews it ("Full build head start ready: #n") before the halfway check; nothing
+ * goes to the client by itself. A refusal (no_plan, busy, limit, ...) is logged as a reason code and the Floor offers
+ * Robot head start; a refused dispatch rings build_failed (startAndDispatch). Never throws: the payment is recorded already.
+ */
+async function headStart(deps: Deps, orderId: string): Promise<void> {
+  try {
+    const r = await startAndDispatch(deps, orderId, 'build', 'auto', null);
+    if (r.outcome !== 'dispatched' && r.outcome !== 'dispatch_failed') console.warn('head_start_skipped', r.outcome);
+  } catch {
+    console.warn('head_start_failed', 'error');
   }
 }
 

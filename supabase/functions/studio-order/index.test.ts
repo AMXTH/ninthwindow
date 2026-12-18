@@ -511,3 +511,38 @@ Deno.test('studio-order: a first build after only a failed mockup starts from th
   const body = (await ask(s, { buildId: id! }))[1];
   assertEquals([body.firstBuild, body.fromSketch], [true, false]);
 });
+
+// ---- 0043: the robot's head start on the full version ----
+
+Deno.test('studio-order: a head start is a build with headStart and the full version\'s extras under the build plan', async () => {
+  const s = setup();
+  const o = await seed(s);
+  Object.assign(o, { plan: 'basic', stage: 'submitted' });
+  const draftId = (await s.db.queueBriefDraft(o.id, null)).draftId!;
+  await s.db.claimBriefDraft(draftId);
+  await s.db.finishBriefDraft(draftId, DRAFT);
+  Object.assign(o, { stage: 'full_build', payment_state: 'released', build_plan: '## Screens\n- Today' });
+  s.db.briefDrafts.find((x) => x.id === draftId)!.deck = { ...DECK, full: FULL };
+  s.db.briefs.push({
+    id: 1, order_id: o.id, version: 1, markdown: '# Plants\n\n## Later, if you want it\n\n- Photos of each plant\n', pdf_path: 'p1',
+    counted: true, created_at: 'x', draft_id: draftId, example: false, designed: true, mockup_shots: null,
+  } as never);
+  await s.db.offerPath2(o.id, 1, { totalCents: 26900, halfCents: 13500, kind: 'full', items: ['Each kid signs in'] } as never, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = 'in_progress';
+  const { outcome, buildId } = await s.db.startBuild(o.id, 'build', 'auto', null);
+  assertEquals(outcome, 'started');
+  const [status, body] = await ask(s, { buildId });
+  assertEquals([status, body.kind, body.headStart, body.firstBuild], [200, 'build', true, true]);
+  assertEquals(body.buildPlan, '## Screens\n- Today\n\n## Full version: also build\n\n'
+    + 'The client paid for the full version. Build everything in the plan above, and also these, in the same look:\n\n'
+    + '- Each kid signs in\n- Lists stay in step\n- Photos of each plant\n');
+  assertEquals(body.brief.markdown, '# Plants\n\n## Later, if you want it\n\n- Photos of each plant\n');
+});
+
+Deno.test('studio-order: a Path 1 build has no headStart and its plan as stored', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const { buildId } = await s.db.startBuild(o.id, 'build', 'owner', null);
+  const [, body] = await ask(s, { buildId });
+  assertEquals(['headStart' in body, body.buildPlan], [false, 'Make it blue']);
+});
