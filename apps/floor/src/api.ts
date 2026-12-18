@@ -216,6 +216,11 @@ export type BriefAnswer = {
   /** Plan 3a-3: present when a buildPlan was sent; false when the brief went out but the plan wasn't saved. */
   planSaved?: boolean;
 };
+/** owner-brief { preview: true } (Preview PDF): the PDF a send would make now, and why it would go plain. */
+export type BriefPreviewAnswer = {
+  pdfBase64: string; designed: boolean;
+  plainWhy?: 'old_plan' | 'hold' | 'no_draft' | 'no_mockup' | 'mockup_running' | 'mockup_failed' | 'edited' | 'failed';
+};
 /** owner-order { action: 'redraft' } */
 export type RedraftAnswer = { draftId: number };
 /** owner-order { action: 'mockup' } (Try the mockup again) */

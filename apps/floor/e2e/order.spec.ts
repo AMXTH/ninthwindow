@@ -132,6 +132,30 @@ test('the composer previews the Markdown and sends the first brief', async ({ pa
   await expect(page.getByRole('button', { name: 'Send updated brief (uses 1 of 3)' })).toBeVisible();
 });
 
+test('Preview PDF asks for the PDF the send would make, says plain and why, and links it; nothing is sent', async ({ page }) => {
+  await mockAuth(page);
+  const fns = await mockFunctions(page, {
+    'owner-order': () => ({ json: orderView() }),
+    'owner-brief': () => ({ json: { pdfBase64: Buffer.from('%PDF-1.7\n%preview').toString('base64'), designed: false, plainWhy: 'old_plan' } }),
+  });
+  await open(page);
+  await page.getByRole('textbox', { name: /Brief text/ }).fill('### The plan');
+  await page.getByRole('button', { name: 'Preview PDF' }).click();
+  await expect(page.locator('.fl-previewpdf p')).toHaveText("Preview: PLAIN PDF, because this isn't a $39 order (only those get the designed brief)");
+  expect(fns.filter((c) => c.path === 'owner-brief').map((c) => c.body))
+    .toEqual([{ orderId: ID, expectedVersion: 0, markdown: '### The plan', preview: true }]);
+  const href = await page.getByRole('link', { name: 'Open preview PDF' }).getAttribute('href');
+  expect(href).toMatch(/^blob:/);
+  // the same blob saved (the CSP's connect-src keeps a page fetch off blob: URLs; a download is not a fetch)
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Save it' }).click()]);
+  expect(download.suggestedFilename()).toBe('NinthWindow-brief-12-preview.pdf');
+  const chunks: Buffer[] = [];
+  for await (const c of (await download.createReadStream())!) chunks.push(c as Buffer);
+  expect(Buffer.concat(chunks).toString()).toBe('%PDF-1.7\n%preview');
+  // the brief is not sent: Send is still the first send
+  await expect(page.getByRole('button', { name: 'Send brief' })).toBeVisible();
+});
+
 test('after the third change the button says so and asks first, then sends with force', async ({ page }) => {
   await mockAuth(page);
   const fns = await mockFunctions(page, {
