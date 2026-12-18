@@ -137,20 +137,33 @@ async function cancelOffer(deps: Deps, o: OrderRow, version: number | null): Pro
 const sameText = (a: string, b: string) => a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim();
 
 /**
+ * Why a text brief went (or would go) as the plain PDF, as a code (the Floor's preview words it): `old_plan` (not a $39
+ * order), `hold` (the hold is not active), `no_draft` (no draft of this order behind the text), `no_mockup` (the draft
+ * has no mockup), `mockup_running`, `mockup_failed`, `edited` (the text is not the draft's own), `failed` (the robot's
+ * PDF could not be used, or the draft could not be read: logged).
+ */
+export type PlainWhy = 'old_plan' | 'hold' | 'no_draft' | 'no_mockup' | 'mockup_running' | 'mockup_failed' | 'edited' | 'failed';
+
+/**
  * The designed brief (plan 2026-12-16-brief-mockups): the robot's pages 1-5 (and 6, "The full version", when it drew the
  * quoted version's 2 pictures and a quote goes with this send; otherwise that page and its shots are left out) with "Your options",
  * drawn from this send's card in the mockup's colours, joined on. Only for a $39 order (plan basic: page 6 offers the $39
  * version) whose hold is active (payment_state held: page 6 says "held on your card"; a failed or expired hold goes
  * plain), whose draft's mockup is ready and whose text is the draft's own, unedited (an edited brief would show old
- * words on the designed pages): otherwise null, and the brief goes as the plain PDF. Any failure (the robot's PDF
- * missing or unreadable, not 5 pages, page 6 not fitting one page) logs designed_pdf_failed and is null too: a brief is
- * never held back by a mockup. A designed PDF logs its time, designed_pdf_ms <ms> (the number only), to watch Edge CPU.
+ * words on the designed pages): otherwise `{ why }` (PlainWhy), and the brief goes as the plain PDF. Any failure (the
+ * robot's PDF missing or unreadable, not 5 pages, page 6 not fitting one page) logs designed_pdf_failed and is
+ * `{ why: 'failed' }` too: a brief is never held back by a mockup. A designed PDF logs its time, designed_pdf_ms <ms>
+ * (the number only), to watch Edge CPU.
  */
 async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: BriefDraftRow | null, card: OfferCard | null):
-  Promise<{ pdf: Uint8Array; shots: string[] | null } | null> {
-  if (o.plan !== 'basic' || o.payment_state !== 'held') return null;
-  if (!draft || draft.mockup_status !== 'ready' || !draft.mockup_pdf_path || !draft.mockup_theme) return null;
-  if (!sameText(markdown, draft.brief_md ?? '')) return null;
+  Promise<{ pdf: Uint8Array; shots: string[] | null } | { why: PlainWhy }> {
+  if (o.plan !== 'basic') return { why: 'old_plan' };
+  if (o.payment_state !== 'held') return { why: 'hold' };
+  if (!draft) return { why: 'no_draft' };
+  if (draft.mockup_status === 'running') return { why: 'mockup_running' };
+  if (draft.mockup_status === 'failed') return { why: 'mockup_failed' };
+  if (draft.mockup_status !== 'ready' || !draft.mockup_pdf_path || !draft.mockup_theme) return { why: 'no_mockup' };
+  if (!sameText(markdown, draft.brief_md ?? '')) return { why: 'edited' };
   try {
     const t0 = performance.now();
     const robot = await deps.db.downloadMockup(draft.mockup_pdf_path);
@@ -162,7 +175,7 @@ async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: B
     return { pdf, shots };
   } catch {
     console.error('designed_pdf_failed');
-    return null;
+    return { why: 'failed' };
   }
 }
 
@@ -185,45 +198,35 @@ async function lastDraftId(deps: Deps, o: OrderRow): Promise<number | null> {
   }
 }
 
+/** What buildBrief needs from a send or a preview. */
+type BriefInput = Pick<BriefSend, 'markdown' | 'uploaded' | 'draftId' | 'quote' | 'auto'>;
+
+/** The brief's PDF and the quote that goes with it, as buildBrief made them (nothing saved yet). */
+type BuiltBrief = {
+  pdf: Uint8Array;
+  /** The designed PDF's shots, when the PDF is the designed one. */
+  designed: { shots: string[] | null } | null;
+  /** A text brief that goes plain: why (null for the designed PDF and an uploaded one). */
+  plainWhy: PlainWhy | null;
+  /** The draft the brief came from (given, else the latest brief's for a text brief). */
+  draftId: number | null;
+  offer: { quote: Path2Quote; eta: string } | null;
+  dropped: 'past_line' | 'bad_quote' | null;
+  quoteKind: QuoteKind | null;
+  /** The quote card the email and the PDF carry (this send's quote, else the frozen one), or null. */
+  card: OfferCard | null;
+  /** The job the client already chose (its quote is frozen and shown), else null. */
+  frozen: Awaited<ReturnType<Deps['db']['path2Job']>>;
+};
+
 /**
- * Sends a brief, shared by owner-brief (the owner's Send brief) and the brief auto-send (the hourly function's
- * 10-minute job). Refuses what send_brief would refuse before uploading anything (send_brief stays the authority, under
- * its lock): not_found, stale (with the order's version), wrong_stage, not_paid; then no_preview (a Clickable preview
- * order with no ok sketch, not yet sent without one, unless withoutPreview).
- *
- * The Path 2 quote is only for plan 'basic' (the $39 start): on an old plan the quote is ignored, as if absent.
- * The Path 2 quote: a job the client already chose keeps its frozen quote and the card shows it. Otherwise, with a quote
- * and Path 2 not paused, it is priced at today's base (the full or recommended version's, by kind), rate and margin
- * less the $24 start (priceQuote): bad_quote when the
- * total is under $2, past_line over $1,000 (nothing sent), or with `auto` the quote is dropped (dropped says why) and
- * the brief goes out without it. Its finish date counts the hours of the jobs ahead (etaDate). kind defaults from the
- * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
- * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
- *
- * A text send with no draftId follows the draft of the order's latest sent brief (lastDraftId) and records it, so a
- * re-send with unchanged words (a new quote, say: the options page is drawn per send) stays designed.
- *
- * The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order on an active
- * hold whose text is the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
- * Each attempt's PDF gets its own object, briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; one send_brief refuses is
- * deleted. Then: the build plan saved, the preview refund owed, the quote frozen, the client's brief_ready or
- * brief_updated email (PDF attached, the card, the second chance on an expired hold) and text, and the order's
- * brief_sent alerts dismissed. A failed email or text never fails the send (emailed / texted false). Logs reason codes only.
+ * Builds the brief's PDF, shared by the send and the preview (the brief is paramount, 2026-12-18: the preview is the
+ * PDF the send would make). Reads only: the draft (given, else lastDraftId), the job, the settings and the queue ahead;
+ * prices the quote (bad_quote / past_line, or dropped with `auto`) and draws the designed PDF (designedBrief, logging
+ * designed_pdf_ms) or else the plain one (briefPdf). Writes, sends and uploads nothing.
  */
-/** A quote total under $2 is bad_quote: too small to offer as two card payments. */
-export const MIN_TOTAL_CENTS = 200;
-
-export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResult> {
-  const o = await deps.db.getOrder(b.orderId);
-  if (!o) return { ok: false, error: 'not_found' };
-  if ((o.brief_version ?? 0) !== b.expectedVersion) return { ok: false, error: 'stale', version: o.brief_version ?? 0 };
-  if (!['submitted', 'brief'].includes(o.stage)) return { ok: false, error: 'wrong_stage' };
-  if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return { ok: false, error: 'not_paid' };
-  // The Clickable preview (plan 3a-3 §5): bought, no ok sketch, and the owner has not chosen yet -> "Send without the preview?"
-  const noSketch = o.add_preview === true && !o.sketch_url && !o.preview_refund;
-  if (noSketch && b.withoutPreview !== true) return { ok: false, error: 'no_preview' };
-
-  const now = deps.now();
+async function buildBrief(deps: Deps, o: OrderRow, b: BriefInput, now: Date):
+  Promise<{ ok: false; error: 'bad_quote' | 'past_line' } | ({ ok: true } & BuiltBrief)> {
   const draftId = b.draftId ?? (b.uploaded ? null : await lastDraftId(deps, o));
   // the draft the brief came from, read once (its fit and suggestions fill in the quote; its mockup makes the designed PDF)
   let draftRead: Promise<BriefDraftRow | null> | null = null;
@@ -257,13 +260,63 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   const card: OfferCard | null = offer
     ? offerCard(offer.quote, offer.eta)
     : frozen?.eta ? offerCard(frozen.quote, frozen.eta) : null;
-  const designed = b.uploaded ? null : await designedBrief(deps, o, b.markdown!, await myDraft().catch(() => {
+  let readFailed = false;
+  const made = b.uploaded ? null : await designedBrief(deps, o, b.markdown!, await myDraft().catch(() => {
     console.warn('designed_draft_read_failed'); // the brief goes plain
+    readFailed = true;
     return null;
   }), card);
+  const designed = made && 'pdf' in made ? made : null;
+  const plainWhy = made && 'why' in made ? (readFailed && made.why === 'no_draft' ? 'failed' : made.why) : null;
   const pdf = b.uploaded ?? designed?.pdf ?? await briefPdf(b.markdown!, {
     number: o.number, firstName: o.first_name, date: dayLine(now.toISOString()), offer: card,
   });
+  return { ok: true, pdf, designed: designed ? { shots: designed.shots } : null, plainWhy, draftId, offer, dropped, quoteKind, frozen, card };
+}
+
+/**
+ * Sends a brief, shared by owner-brief (the owner's Send brief) and the brief auto-send (the hourly function's
+ * 10-minute job). Refuses what send_brief would refuse before uploading anything (send_brief stays the authority, under
+ * its lock): not_found, stale (with the order's version), wrong_stage, not_paid; then no_preview (a Clickable preview
+ * order with no ok sketch, not yet sent without one, unless withoutPreview).
+ *
+ * The Path 2 quote is only for plan 'basic' (the $39 start): on an old plan the quote is ignored, as if absent.
+ * The Path 2 quote: a job the client already chose keeps its frozen quote and the card shows it. Otherwise, with a quote
+ * and Path 2 not paused, it is priced at today's base (the full or recommended version's, by kind), rate and margin
+ * less the $24 start (priceQuote): bad_quote when the
+ * total is under $2, past_line over $1,000 (nothing sent), or with `auto` the quote is dropped (dropped says why) and
+ * the brief goes out without it. Its finish date counts the hours of the jobs ahead (etaDate). kind defaults from the
+ * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
+ * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
+ *
+ * A text send with no draftId follows the draft of the order's latest sent brief (lastDraftId) and records it, so a
+ * re-send with unchanged words (a new quote, say: the options page is drawn per send) stays designed.
+ *
+ * The quote and the PDF are buildBrief's, shared with the owner's Preview PDF (previewBrief), so a preview is the PDF this
+ * send makes. The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order on an active
+ * hold whose text is the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
+ * Each attempt's PDF gets its own object, briefs/<orderId>/v<expectedVersion+1>-<uuid>.pdf; one send_brief refuses is
+ * deleted. Then: the build plan saved, the preview refund owed, the quote frozen, the client's brief_ready or
+ * brief_updated email (PDF attached, the card, the second chance on an expired hold) and text, and the order's
+ * brief_sent alerts dismissed. A failed email or text never fails the send (emailed / texted false). Logs reason codes only.
+ */
+/** A quote total under $2 is bad_quote: too small to offer as two card payments. */
+export const MIN_TOTAL_CENTS = 200;
+
+export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResult> {
+  const o = await deps.db.getOrder(b.orderId);
+  if (!o) return { ok: false, error: 'not_found' };
+  if ((o.brief_version ?? 0) !== b.expectedVersion) return { ok: false, error: 'stale', version: o.brief_version ?? 0 };
+  if (!['submitted', 'brief'].includes(o.stage)) return { ok: false, error: 'wrong_stage' };
+  if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return { ok: false, error: 'not_paid' };
+  // The Clickable preview (plan 3a-3 §5): bought, no ok sketch, and the owner has not chosen yet -> "Send without the preview?"
+  const noSketch = o.add_preview === true && !o.sketch_url && !o.preview_refund;
+  if (noSketch && b.withoutPreview !== true) return { ok: false, error: 'no_preview' };
+
+  const now = deps.now();
+  const built = await buildBrief(deps, o, b, now);
+  if (!built.ok) return built;
+  const { pdf, designed, draftId, offer, dropped, quoteKind, frozen, card } = built;
   // Each attempt has its own object, so a losing attempt can never replace the winner's PDF.
   const pdfPath = `${o.id}/v${b.expectedVersion + 1}-${crypto.randomUUID()}.pdf`;
   await deps.db.uploadBriefPdf(pdfPath, pdf);
@@ -321,4 +374,28 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
     ok: true, outcome: r.outcome, version: r.version, changes, emailed, texted, ...(planSaved === undefined ? {} : { planSaved }),
     offered: offer !== null, dropped, kind: quoteKind, designed: designed !== null,
   };
+}
+
+export type BriefPreviewError = 'not_found' | 'wrong_stage' | 'not_paid' | 'bad_quote' | 'past_line';
+export type BriefPreviewResult =
+  | { ok: false; error: BriefPreviewError }
+  | { ok: true; pdf: Uint8Array; designed: boolean; plainWhy: PlainWhy | null };
+
+/**
+ * The owner's Preview PDF (the brief is paramount, 2026-12-18): the PDF a text send with this body would make now
+ * (buildBrief: the same draft fallback, quote, card and designed-or-plain choice), and why it would go plain. Refuses
+ * what a send refuses before its PDF (not_found, wrong_stage, not_paid; bad_quote and past_line from the quote) but not
+ * stale (the owner previews whatever the order is at) and not no_preview (the Clickable preview question is the send's).
+ * Saves nothing, uploads nothing, sends no email or text, uses none of the 3 changes. Logs reason codes only
+ * (designed_pdf_ms as a send does).
+ */
+export async function previewBrief(deps: Deps, b: { orderId: string; markdown: string; draftId?: number | null; quote?: QuoteBody | null }):
+  Promise<BriefPreviewResult> {
+  const o = await deps.db.getOrder(b.orderId);
+  if (!o) return { ok: false, error: 'not_found' };
+  if (!['submitted', 'brief'].includes(o.stage)) return { ok: false, error: 'wrong_stage' };
+  if (!['held', 'hold_failed', 'hold_expired'].includes(o.payment_state ?? '')) return { ok: false, error: 'not_paid' };
+  const built = await buildBrief(deps, o, { markdown: b.markdown, uploaded: null, draftId: b.draftId ?? null, quote: b.quote ?? null }, deps.now());
+  if (!built.ok) return built;
+  return { ok: true, pdf: built.pdf, designed: built.designed !== null, plainWhy: built.plainWhy };
 }
