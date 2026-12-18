@@ -3,7 +3,7 @@ import { dbFromEnv, type Deps } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { MAX_BRIEF_CHARS } from '../_shared/markdown.ts';
 import { MAX_BUILD_PLAN_CHARS, MAX_ESTIMATE_HOURS, MAX_SUGGESTION, oneLine } from '../_shared/briefDraft.ts';
-import { MAX_QUOTE_ITEMS as MAX_ITEMS, type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
+import { MAX_QUOTE_ITEMS as MAX_ITEMS, previewBrief, type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
 
 const MAX_PDF = 8 * 1024 * 1024;
 /** An 8 MB PDF as base64, plus room for the rest of the JSON. */
@@ -30,6 +30,13 @@ function readQuote(v: unknown): QuoteBody | null {
     hours, claudeCents, hostingCents, ...(kind ? { kind } : {}),
     ...(items ? { items: (items as string[]).map(oneLine).filter(Boolean) } : {}),
   };
+}
+
+/** Bytes as base64, in chunks (a designed PDF runs to megabytes: one spread call would overflow the stack). */
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 /** The uploaded PDF's bytes, or null when it is not base64, over 8 MB, or does not start with %PDF-. */
@@ -80,6 +87,12 @@ function decodePdf(s: string): Uint8Array | null {
  * A failed quote save or cancel never fails the send: the owner gets a `stuck` alert ("quote not saved", "quote not
  * saved: job already chosen" or "offer not cancelled").
  * Plan 4a Task 6b: the send itself is _shared/sendBrief.ts, shared with the brief auto-send (hourly, job brief-auto).
+ * Preview PDF (the brief is paramount, 2026-12-18): `preview: true` with markdown (the same body as a text send; a
+ * pdfBase64 is 400 bad_request: an uploaded PDF is the owner's own file) -> 200 { pdfBase64, designed, plainWhy? }:
+ * the PDF this send would make now (previewBrief: the same draft fallback, quote card and designed-or-plain choice;
+ * plainWhy is the PlainWhy code when it would go plain). It saves, uploads and sends nothing and uses none of the 3
+ * changes; expectedVersion may be left out and is never stale; force and withoutPreview are checked but play no part
+ * (no no_preview). Errors as a send: 404 not_found, 409 wrong_stage / not_paid, 400 bad_quote / past_line.
  */
 export function makeHandler(deps: Deps) {
   return endpoint('owner-brief', async (req, origin) => {
@@ -89,8 +102,12 @@ export function makeHandler(deps: Deps) {
     const bad = () => json({ error: 'bad_request' }, 400, origin);
     const b = await readJson(req, MAX_REQUEST);
     if (!b || typeof b.orderId !== 'string' || !UUID.test(b.orderId)) return bad();
-    const { orderId, expectedVersion, markdown, pdfBase64, force, draftId, buildPlan, withoutPreview } = b;
-    if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) return bad();
+    const { orderId, expectedVersion, markdown, pdfBase64, force, draftId, buildPlan, withoutPreview, preview } = b;
+    if (preview !== undefined && typeof preview !== 'boolean') return bad();
+    const previewing = preview === true;
+    if (!(previewing && expectedVersion === undefined)
+      && (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0)) return bad();
+    if (previewing && pdfBase64 !== undefined) return bad();
     if (force !== undefined && typeof force !== 'boolean') return bad();
     if (draftId !== undefined && (typeof draftId !== 'number' || !Number.isSafeInteger(draftId) || draftId < 1)) return bad();
     if (buildPlan !== undefined && (typeof buildPlan !== 'string' || buildPlan.length > MAX_BUILD_PLAN_CHARS)) return bad();
@@ -108,8 +125,16 @@ export function makeHandler(deps: Deps) {
       if (!uploaded) return bad();
     }
 
+    if (previewing) {
+      const p = await previewBrief(deps, { orderId, markdown: md!, draftId: (draftId as number | undefined) ?? null, quote: quoteBody });
+      if (!p.ok) {
+        if (p.error === 'not_found') return json({ error: 'not_found' }, 404, origin);
+        return json({ error: p.error }, p.error === 'bad_quote' || p.error === 'past_line' ? 400 : 409, origin);
+      }
+      return json({ pdfBase64: toBase64(p.pdf), designed: p.designed, ...(p.plainWhy ? { plainWhy: p.plainWhy } : {}) }, 200, origin);
+    }
     const r = await sendBrief(deps, {
-      orderId, expectedVersion, markdown: md, uploaded, force: force === true, draftId: (draftId as number | undefined) ?? null,
+      orderId, expectedVersion: expectedVersion as number, markdown: md, uploaded, force: force === true, draftId: (draftId as number | undefined) ?? null,
       ...(typeof buildPlan === 'string' ? { buildPlan } : {}), withoutPreview: withoutPreview === true, quote: quoteBody,
     });
     if (!r.ok) {

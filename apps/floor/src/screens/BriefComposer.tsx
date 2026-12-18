@@ -1,10 +1,10 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { MAX_BRIEF_CHARS, parseMarkdown } from '@ninthwindow/shared';
 import { Markdown } from '@nw/ui/Markdown.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { Pill } from '@nw/ui/Pill.tsx';
 import { safeStorage } from '@nw/lib/storage.ts';
-import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type MockupAnswer, type OwnerOrder, type RedraftAnswer } from '../api.ts';
+import { ownerFetch, OwnerError, type BriefAnswer, type BriefDraft, type BriefPreviewAnswer, type MockupAnswer, type OwnerOrder, type RedraftAnswer } from '../api.ts';
 import { copyForClaude } from '../copyForClaude.ts';
 import { failWords, soonStamp } from './parts.tsx';
 import { fieldsFrom, foldMode, kindOf, QuoteFold, readFields, type QuoteFields } from './QuoteFold.tsx';
@@ -123,6 +123,24 @@ export const PLAIN_WHY = {
   words: "you changed the brief's words (the designed pages would show the old ones)",
 } as const;
 
+/** Why the preview went plain (owner-brief's plainWhy), in the owner's words. */
+export const PREVIEW_WHY: Record<NonNullable<BriefPreviewAnswer['plainWhy']>, string> = {
+  old_plan: "this isn't a $39 order (only those get the designed brief)",
+  hold: PLAIN_WHY.hold,
+  no_draft: "the text doesn't come from one of Claude's drafts",
+  no_mockup: 'the draft has no pictures',
+  mockup_running: PLAIN_WHY.pictures,
+  mockup_failed: 'the pictures failed',
+  edited: PLAIN_WHY.words,
+  failed: "the designed pages couldn't be made just now (preview again in a minute)",
+};
+
+/** The PDF's bytes from base64, as a PDF Blob. */
+const pdfBlob = (b64: string) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'application/pdf' });
+
+/** A preview that is ready: its blob URL, what it went as, and the body it was made from (a changed body hides it). */
+type Preview = { url: string; designed: boolean; why: string | null; key: string };
+
 /**
  * Writes and sends the brief (owner-brief), with Claude's drafts (plan 3a-3 §1). The newest ready draft fills the brief
  * box and the Build plan box when this phone holds nothing for them; otherwise the owner's text stays and "Use draft"
@@ -146,6 +164,14 @@ export const PLAIN_WHY = {
  * "PLAIN PDF" and why (PLAIN_WHY). When it would go plain though pictures are ready, Send asks first (the 'mockup'
  * confirm with `plain`; past the 3 changes, after that question). An unedited first send before the mockup is ready
  * asks too (the 'mockup' confirm without `plain`).
+ * Preview PDF (the brief is paramount, 2026-12-18): beside Send on the text tab, on the same terms as Send. It asks
+ * owner-brief with `preview: true` and the body Send would send, and gets back the PDF the send would make now (nothing
+ * saved or sent). It then says "Preview: designed ✓" or "Preview: PLAIN PDF, because …" (PREVIEW_WHY) and shows an
+ * "Open preview PDF" link (a blob URL, target _blank) and "Save it" (the same blob, downloaded). A link the owner taps,
+ * not a window opened after the await: iPhone Safari blocks a window.open that follows an await. Changing the text,
+ * the plan, the quote or the draft hides the preview (it would no longer be what goes out).
+ * The mockup card shows for the box's draft too (the one the sent brief came from), so after a send the pictures and
+ * "Open designed PDF" stay; Try the mockup again is left out once a brief is sent (owner-order refuses it, wrong_stage).
  */
 export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
@@ -170,6 +196,12 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const [askError, setAskError] = useState<string | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  /** The live blob URL, revoked when a new preview replaces it and when the screen goes. */
+  const previewUrl = useRef<string | null>(null);
+  useEffect(() => () => { if (previewUrl.current) URL.revokeObjectURL(previewUrl.current); }, []);
   /** The Redraft just asked for, until the order shows it written (or failed). */
   const [waiting, setWaiting] = useState<number | null>(null);
   const ids = { tabs: useId(), text: useId(), count: useId(), file: useId(), plan: useId(), ask: useId() };
@@ -214,6 +246,10 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   const basic = order.plan === 'basic';
   const mockup = basic ? offered?.mockup ?? null : null;
   const sentFrom = drafts.find((d) => d.id === box.from);
+  // The mockup card: the offered draft's, else the box's draft's (the one the sent brief came from), so the pictures and
+  // "Open designed PDF" stay after a send. Once a brief is sent, Try the mockup again would be refused (wrong_stage).
+  const shownMockup = basic ? mockup ?? sentFrom?.mockup ?? null : null;
+  const canRetry = !redrafting && order.briefVersion === 0;
   const held = order.paymentState === 'held';
   const designed = basic && held && tab === 'text' && sentFrom?.mockup?.status === 'ready' && sameText(text, sentFrom.brief ?? '');
   // "Goes out as:" (the brief is paramount, 2026-12-18): for a $39 order whose draft (the box's, else the offered one) has
@@ -251,12 +287,9 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       const content = tab === 'text' ? { markdown: text } : { pdfBase64: await toBase64(pdf!) };
       const r = await ownerFetch<BriefAnswer>('owner-brief', {
         body: JSON.stringify({
-          orderId: order.id, expectedVersion: order.briefVersion, ...content,
-          ...(tab === 'text' && box.from !== null ? { draftId: box.from } : {}),
-          ...(box.plan !== null ? { buildPlan: box.plan } : {}),
+          orderId: order.id, expectedVersion: order.briefVersion, ...content, ...common(),
           ...(extra.force ? { force: true } : {}),
           ...(extra.withoutPreview ? { withoutPreview: true } : {}),
-          ...(quote?.body ? { quote: quote.body } : {}),
         }),
         ...(tab === 'pdf' ? { timeoutMs: UPLOAD_TIMEOUT_MS } : {}),
       });
@@ -285,6 +318,41 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       setBusy(false);
     }
   };
+
+  /** What a send and a preview of the text both carry beside the text. */
+  function common() {
+    return {
+      ...(tab === 'text' && box.from !== null ? { draftId: box.from } : {}),
+      ...(box.plan !== null ? { buildPlan: box.plan } : {}),
+      ...(quote?.body ? { quote: quote.body } : {}),
+    };
+  }
+  // the preview's body: when it changes, the preview shown is no longer what Send would send
+  const previewKey = JSON.stringify({ text, v: order.briefVersion, held, ...common() });
+  const canPreview = tab === 'text' && ready;
+
+  const makePreview = async () => {
+    if (previewBusy || !canPreview) return;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    const key = previewKey;
+    try {
+      const r = await ownerFetch<BriefPreviewAnswer>('owner-brief', {
+        body: JSON.stringify({ orderId: order.id, expectedVersion: order.briefVersion, markdown: text, ...common(), preview: true }),
+        timeoutMs: UPLOAD_TIMEOUT_MS,
+      });
+      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+      const url = URL.createObjectURL(pdfBlob(r.pdfBase64));
+      previewUrl.current = url;
+      setPreview({ url, designed: r.designed, why: r.designed ? null : PREVIEW_WHY[r.plainWhy ?? 'failed'] ?? PREVIEW_WHY.failed, key });
+    } catch (e) {
+      setPreview(null);
+      setPreviewError(e instanceof OwnerError && ERROR_WORDS[e.code] ? ERROR_WORDS[e.code]! : failWords(e));
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+  const shownPreview = preview && preview.key === previewKey && tab === 'text' ? preview : null;
 
   const redraft = async () => {
     if (askBusy) return;
@@ -363,8 +431,8 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       {offered?.fit === 'trimmed' && (
         <p className="fl-trim"><span aria-hidden="true">✂</span><span><b>Trimmed:</b> {offered.fitNote}</span></p>
       )}
-      {mockup && (
-        <MockupView mockup={mockup} retry={!redrafting} busy={retryBusy} error={retryError} onRetry={() => void retryMockup()}
+      {shownMockup && (
+        <MockupView mockup={shownMockup} retry={canRetry} busy={retryBusy} error={retryError} onRetry={() => void retryMockup()}
           onStop={() => void stopMockup()} />
       )}
       {redrafting && <p className="nw-sm fl-drafting" role="status">{waiting !== null || (pending?.n ?? 1) > 1 ? 'Redrafting…' : 'Drafting the brief…'}</p>}
@@ -433,6 +501,23 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
 
       {error && <p className="nw-error" role="alert">{error}</p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
+      {canPreview && (
+        <div className="fl-keys">
+          <Key disabled={previewBusy || busy} onPress={() => void makePreview()}>{previewBusy ? 'Making the preview…' : 'Preview PDF'}</Key>
+        </div>
+      )}
+      {previewError && tab === 'text' && <p className="nw-error" role="alert">{previewError}</p>}
+      {shownPreview && (
+        <div className="fl-previewpdf" role="status">
+          <p className={shownPreview.designed ? 'fl-ok' : 'nw-error'}>
+            Preview: {shownPreview.designed ? 'designed ✓' : <><b>PLAIN PDF</b>, because {shownPreview.why}</>}
+          </p>
+          <div className="fl-keys">
+            <a className="nw-key" href={shownPreview.url} target="_blank" rel="noopener">Open preview PDF</a>
+            <a className="nw-key" href={shownPreview.url} download={`NinthWindow-brief-${order.number}-preview.pdf`}>Save it</a>
+          </div>
+        </div>
+      )}
       {goesOut && (
         <p className={designed ? 'fl-ok fl-goesout' : 'nw-error fl-goesout'}>
           Goes out as: {designed ? 'Designed brief ✓' : <><b>PLAIN PDF</b>, because {why}</>}

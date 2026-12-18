@@ -602,3 +602,59 @@ Deno.test('owner-brief: quote items never carry a newline: internal whitespace c
   const p = await seed(t.db, { plan: 'basic' });
   assertEquals((await send(t, p, { quote: { ...QUOTE, items: [`${'x'.repeat(60)}   ${'y'.repeat(58)}`] } })).status, 200);
 });
+
+// Preview PDF (owner 2026-12-18): preview: true answers the PDF a send would make, and saves or sends nothing.
+Deno.test('owner-brief preview: the PDF as base64 and designed:false with plainWhy; nothing saved, sent or counted', async () => {
+  const s = setup();
+  const o = await seed(s.db, { stage: 'brief', brief_version: 1, brief_changes: 2, brief_path: 'old.pdf', add_preview: true, preview_refund: null, plan: 'basic' });
+  const before = JSON.stringify(o);
+  // a stale expectedVersion is no failure, and the Clickable preview question is the send's, not the preview's
+  for (const extra of [{ expectedVersion: 0 }, {}]) {
+    const res = await s.handler(req({ orderId: o.id, markdown: '# Plant tracker\n\nWaters.', preview: true, ...extra }));
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals([body.designed, body.plainWhy], [false, 'no_draft']);
+    const pdf = fromB64(body.pdfBase64);
+    assertEquals(new TextDecoder().decode(pdf.slice(0, 5)), '%PDF-');
+    assertEquals((await PDFDocument.load(pdf)).getPageCount(), 1);
+  }
+  assertEquals(JSON.stringify(o), before, 'no version, no change used, no refund owed');
+  assertEquals([s.db.briefObjects.size, s.db.briefs.length, s.db.path2Jobs.length, s.db.ownerAlerts.length], [0, 0, 0, 0]);
+  assertEquals(s.calls.filter((c) => !c.url.endsWith('/auth/v1/user')).length, 0, 'no email, no text');
+});
+
+Deno.test('owner-brief preview: the same refusals as a send (404, not_paid, wrong_stage, past_line), and bad bodies 400', async () => {
+  const s = setup();
+  assertEquals((await s.handler(req({ orderId: crypto.randomUUID(), markdown: '# a', preview: true }))).status, 404);
+  const unpaid = await seed(s.db, { payment_state: 'fee_paid' });
+  const r1 = await s.handler(req({ orderId: unpaid.id, markdown: '# a', preview: true }));
+  assertEquals([r1.status, await r1.json()], [409, { error: 'not_paid' }]);
+  const done = await seed(s.db, { stage: 'approved', payment_state: 'captured' });
+  const r2 = await s.handler(req({ orderId: done.id, markdown: '# a', preview: true }));
+  assertEquals([r2.status, await r2.json()], [409, { error: 'wrong_stage' }]);
+  const o = await seed(s.db, { plan: 'basic' });
+  const r3 = await s.handler(req({ orderId: o.id, markdown: '# a', preview: true, quote: { ...QUOTE, hours: 40 } }));
+  assertEquals([r3.status, await r3.json()], [400, { error: 'past_line' }]);
+  for (const body of [
+    { orderId: o.id, markdown: '# a', preview: 'yes' },
+    { orderId: o.id, pdfBase64: b64(new TextEncoder().encode('%PDF-1.7')), preview: true },
+    { orderId: o.id, markdown: 'x'.repeat(60_001), preview: true },
+    { orderId: o.id, markdown: '# a' },
+    { orderId: o.id, expectedVersion: -1, markdown: '# a', preview: true },
+  ]) {
+    assertEquals((await s.handler(req(body))).status, 400, JSON.stringify(body).slice(0, 80));
+  }
+  assertEquals([s.db.briefObjects.size, s.db.briefs.length, emails(s.calls).length], [0, 0, 0]);
+});
+
+Deno.test('owner-brief preview: a quote is drawn on the plain PDF as the send would, and not frozen', async () => {
+  const s = setup();
+  const o = await seed(s.db, { plan: 'basic' });
+  const res = await s.handler(req({ orderId: o.id, expectedVersion: 0, markdown: '# a', preview: true, quote: QUOTE }));
+  assertEquals(res.status, 200);
+  const preview = await PDFDocument.load(fromB64((await res.json()).pdfBase64));
+  assertEquals(s.db.path2Jobs.length, 0);
+  assertEquals((await send(s, o, { quote: QUOTE })).status, 200);
+  const sent = await PDFDocument.load(s.db.briefObjects.get(o.brief_path!)!);
+  assertEquals(preview.getPageCount(), sent.getPageCount());
+});

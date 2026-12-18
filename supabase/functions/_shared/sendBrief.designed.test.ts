@@ -2,7 +2,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { PDFArray, PDFDocument, PDFRawStream, type PDFRef, StandardFonts } from 'npm:pdf-lib@1.17.1';
 import { type BriefDraftRow, createFakeDb } from './db.ts';
 import { captureLogs, seedOrder, T0 } from './orderTestKit.ts';
-import { sendBrief } from './sendBrief.ts';
+import { previewBrief, sendBrief } from './sendBrief.ts';
 
 // Brief mockups (Task M5): the designed PDF for an unedited draft whose mockup is ready; the plain one otherwise.
 
@@ -307,4 +307,72 @@ Deno.test('sendBrief: a failed read of the latest brief logs send_brief_last_dra
   });
   assert(/^send_brief_last_draft_failed$/m.test(logs), logs);
   assertEquals(s.db.briefs[1]!.draft_id ?? null, null);
+});
+
+// Preview PDF (owner 2026-12-18): the PDF a send would make, with nothing saved or sent.
+Deno.test('previewBrief: the designed PDF the send would make, and nothing saved, uploaded or sent', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  const before = JSON.stringify(o);
+  const logs = await captureLogs(async () => {
+    const p = await previewBrief(s.deps, { orderId: o.id, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+    assert(p.ok);
+    assertEquals([p.designed, p.plainWhy], [true, null]);
+    const doc = await PDFDocument.load(p.pdf);
+    assertEquals(doc.getPageCount(), 6);
+    const last = await pageText(doc, 5);
+    assert(last.includes('Your options') && last.includes('The recommended version'), 'the options page with the quote');
+  });
+  assert(/^designed_pdf_ms \d+$/m.test(logs), 'the preview logs its time as a send does');
+  assertEquals(JSON.stringify(o), before, 'the order is untouched');
+  assertEquals([s.db.briefs.length, s.db.briefObjects.size, s.mails.length], [0, 0, 0]);
+  assertEquals(await s.db.path2Job(o.id), null, 'no quote frozen');
+
+  // then the send with the same body makes the same PDF
+  const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+  assert(r.ok && r.designed);
+  assertEquals((await sentPdf(s)).pages, 6);
+});
+
+Deno.test('previewBrief: says why it goes plain (a code per reason), as the send would', async () => {
+  const cases: [string, (s: Setup, orderId: string) => Promise<{ md?: string; draftId?: number | null }>, string][] = [
+    ['edited', async (s, id) => ({ md: `${DRAFT_MD}\n\nMore.`, draftId: (await mockupDraft(s, id)).id }), 'edited'],
+    ['running', async (s, id) => ({ draftId: (await mockupDraft(s, id, { mockup_status: 'running', mockup_pdf_path: null, mockup_theme: null }, 0)).id }), 'mockup_running'],
+    ['failed mockup', async (s, id) => ({ draftId: (await mockupDraft(s, id, { mockup_status: 'failed' })).id }), 'mockup_failed'],
+    ['no mockup', async (s, id) => ({ draftId: (await mockupDraft(s, id, { mockup_status: 'none', mockup_pdf_path: null, mockup_theme: null }, 0)).id }), 'no_mockup'],
+    ['no draft', async (s, id) => (await mockupDraft(s, id), { draftId: null }), 'no_draft'],
+    ['robot PDF missing', async (s, id) => ({ draftId: (await mockupDraft(s, id, {}, 0)).id }), 'failed'],
+  ];
+  for (const [name, make, why] of cases) {
+    const s = setup();
+    const o = await seed(s);
+    const { md, draftId } = await make(s, o.id);
+    const p = await previewBrief(s.deps, { orderId: o.id, markdown: md ?? DRAFT_MD, draftId });
+    assert(p.ok, name);
+    assertEquals([p.designed, p.plainWhy], [false, why], name);
+    assertEquals((await PDFDocument.load(p.pdf)).getPageCount(), 1, name);
+    // the send makes the same choice
+    const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: md ?? DRAFT_MD, draftId });
+    assert(r.ok && !r.designed, name);
+  }
+  const s = setup();
+  const o = await seed(s, 'starter');
+  const d = await mockupDraft(s, o.id);
+  const p = await previewBrief(s.deps, { orderId: o.id, markdown: DRAFT_MD, draftId: d.id });
+  assert(p.ok && p.plainWhy === 'old_plan');
+  o.plan = 'basic';
+  o.payment_state = 'hold_failed';
+  const p2 = await previewBrief(s.deps, { orderId: o.id, markdown: DRAFT_MD, draftId: d.id });
+  assert(p2.ok && p2.plainWhy === 'hold');
+});
+
+Deno.test('previewBrief: an update with no draftId follows the latest brief\'s draft, as the send does', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  assert((await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id })).ok);
+  const p = await previewBrief(s.deps, { orderId: o.id, markdown: DRAFT_MD, quote: QUOTE });
+  assert(p.ok && p.designed);
+  assertEquals([s.db.briefs.length, o.brief_version, o.brief_changes], [1, 1, 0], 'no version, no change used');
 });

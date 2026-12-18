@@ -152,6 +152,9 @@ textarea.fl-brief__plan { min-height: 140px; }
 textarea.fl-redraft__note { min-height: 72px; resize: vertical; }
 .fl-brief .fl-keys .nw-key { flex: 1 1 120px; }
 .fl-goesout { margin: 0; font-size: 15px; line-height: 1.4; }
+.fl-previewpdf { display: grid; gap: 8px; }
+.fl-previewpdf p { margin: 0; font-size: 15px; line-height: 1.4; }
+.fl-previewpdf .nw-key { text-decoration: none; }
 .fl-confirm { display: grid; gap: 10px; padding: 12px 14px; border-radius: 16px; background: #fff4d6; color: #4a3500; }
 .fl-confirm .nw-pill { padding: 0 16px; }
 .fl-contact__ways { display: grid; gap: 8px; }
