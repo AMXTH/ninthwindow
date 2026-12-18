@@ -78,6 +78,8 @@ const HEAD_START_ERROR: Record<string, string> = {
   ...BUILD_ERROR,
   wrong_stage: "The head start runs only while the full build is in progress (first half paid). Look again.",
   limit: 'Three head starts already ran for this order: build the rest by hand.',
+  // the plan comes with the brief and can't be changed at this stage
+  no_plan: "This order has no build plan (it comes with the brief), so the robot can't start. Build it by hand.",
 };
 const headRunning = (h: Path2HeadStart | null | undefined) => !!h && (h.status === 'starting' || h.status === 'running');
 
