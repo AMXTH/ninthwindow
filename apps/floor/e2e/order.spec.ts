@@ -126,9 +126,9 @@ test('the composer previews the Markdown and sends the first brief', async ({ pa
   await page.getByRole('button', { name: 'Send brief' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Sent.' })).toHaveText('Sent. Emailed ✓ · Texted —');
   expect(fns.find((c) => c.path === 'owner-brief')?.body).toEqual({ orderId: ID, expectedVersion: 0, markdown: '### The plan\n\n- **Water** reminders' });
-  // sent: the draft is gone and the order is reloaded at its new version
-  await expect(box).toHaveValue('');
-  expect(await page.evaluate((k) => localStorage.getItem(k), DRAFT_KEY)).toBeNull();
+  // sent: the box keeps the sent text (the next update starts from it) and the order is reloaded at its new version
+  await expect(box).toHaveValue('### The plan\n\n- **Water** reminders');
+  expect(await page.evaluate((k) => localStorage.getItem(k), DRAFT_KEY)).toBe('### The plan\n\n- **Water** reminders');
   await expect(page.getByRole('button', { name: 'Send updated brief (uses 1 of 3)' })).toBeVisible();
 });
 
@@ -468,7 +468,7 @@ test('a ready draft fills the brief and the build plan; Send brief carries draft
 });
 
 // Brief mockups (M6): the draft's mockup on the brief card.
-test('the mockup: Making the mockup…, then Mockup ready with phone thumbnails and the designed PDF; edits say it goes plain', async ({ page }) => {
+test('the mockup: Making the mockup…, then Mockup ready with phone thumbnails and the designed PDF; Goes out as says designed or plain', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await mockAuth(page);
   const asked = await mockMockupFiles(page);
@@ -495,12 +495,12 @@ test('the mockup: Making the mockup…, then Mockup ready with phone thumbnails 
   expect((await pdf.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await page.getByRole('img', { name: 'Today' }).scrollIntoViewIfNeeded();
   await expect.poll(() => asked.filter((p) => p.endsWith('.png')).length).toBeGreaterThan(0);
-  const note = 'You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.';
-  await expect(page.getByText(note)).toHaveCount(0);
+  const goesOut = page.locator('.fl-goesout');
+  await expect(goesOut).toHaveText('Goes out as: Designed brief ✓');
   await page.getByRole('textbox', { name: /Brief text/ }).fill(`${DRAFT_2.brief}\n\nOne more line.`);
-  await expect(page.getByText(note)).toBeVisible();
+  await expect(goesOut).toHaveText("Goes out as: PLAIN PDF, because you changed the brief's words (the designed pages would show the old ones)");
   await page.getByRole('textbox', { name: /Brief text/ }).fill(DRAFT_2.brief);
-  await expect(page.getByText(note)).toHaveCount(0);
+  await expect(goesOut).toHaveText('Goes out as: Designed brief ✓');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
 

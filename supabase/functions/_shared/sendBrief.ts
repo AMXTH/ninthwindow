@@ -167,6 +167,25 @@ async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: B
 }
 
 /**
+ * The brief is paramount (2026-12-18): an update sent without a draftId (a phone that cleared its box after the last
+ * send, another device) follows the draft of the order's latest sent brief, so it still goes designed when its words are
+ * that draft's own (designedBrief keeps all its checks), and the quote keeps the draft's fit and suggestions. The newest
+ * brief row's draft_id, or null (a first brief, a pasted or uploaded one, or the read failed: logs
+ * send_brief_last_draft_failed and the brief goes as before).
+ */
+async function lastDraftId(deps: Deps, o: OrderRow): Promise<number | null> {
+  if ((o.brief_version ?? 0) === 0) return null;
+  try {
+    const briefs = await deps.db.listBriefs(o.id);
+    const newest = briefs.reduce<(typeof briefs)[number] | null>((a, x) => (!a || x.version > a.version ? x : a), null);
+    return newest?.draft_id ?? null;
+  } catch {
+    console.error('send_brief_last_draft_failed');
+    return null;
+  }
+}
+
+/**
  * Sends a brief, shared by owner-brief (the owner's Send brief) and the brief auto-send (the hourly function's
  * 10-minute job). Refuses what send_brief would refuse before uploading anything (send_brief stays the authority, under
  * its lock): not_found, stale (with the order's version), wrong_stage, not_paid; then no_preview (a Clickable preview
@@ -180,6 +199,9 @@ async function designedBrief(deps: Deps, o: OrderRow, markdown: string, draft: B
  * the brief goes out without it. Its finish date counts the hours of the jobs ahead (etaDate). kind defaults from the
  * draft's fit (trimmed: full, fits: recommended), items from the draft's suggestions for a recommended version. Once
  * sent it is frozen (offer_path2); with no quote priced an 'offered' job is cancelled.
+ *
+ * A text send with no draftId follows the draft of the order's latest sent brief (lastDraftId) and records it, so a
+ * re-send with unchanged words (a new quote, say: the options page is drawn per send) stays designed.
  *
  * The PDF: the designed brief (designedBrief: the draft's ready mockup with the options page, for a $39 order on an active
  * hold whose text is the draft's own; send_brief records designed and the draft's shots) or else the plain one (briefPdf).
@@ -202,7 +224,7 @@ export async function sendBrief(deps: Deps, b: BriefSend): Promise<BriefSendResu
   if (noSketch && b.withoutPreview !== true) return { ok: false, error: 'no_preview' };
 
   const now = deps.now();
-  const draftId = b.draftId ?? null;
+  const draftId = b.draftId ?? (b.uploaded ? null : await lastDraftId(deps, o));
   // the draft the brief came from, read once (its fit and suggestions fill in the quote; its mockup makes the designed PDF)
   let draftRead: Promise<BriefDraftRow | null> | null = null;
   const myDraft = () => (draftRead ??= draftId === null ? Promise.resolve(null)

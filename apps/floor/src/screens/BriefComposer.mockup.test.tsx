@@ -22,7 +22,10 @@ const draft = (mockup: DraftMockup | null, over: Partial<BriefDraft> = {}): Brie
 });
 const view = (drafts: BriefDraft[], plan = 'basic') => orderView({ stage: 'submitted', paymentState: 'held', briefVersion: 0, plan },
   { buildPlan: null, drafts, path2: null });
-const NOTE = 'You changed the words, so this brief goes as the plain PDF. Redraft to get the mockups with your changes.';
+const DESIGNED = 'Goes out as: Designed brief ✓';
+const WORDS = "you changed the brief's words (the designed pages would show the old ones)";
+const plain = (why: string) => `Goes out as: PLAIN PDF, because ${why}`;
+const goesOut = () => host.querySelector('.fl-goesout')?.textContent ?? null;
 
 let host: HTMLDivElement;
 let root: Root;
@@ -105,7 +108,7 @@ describe('BriefComposer: the mockup', () => {
     expect(anchors.map((a) => [a.getAttribute('href'), a.target, a.rel])).toEqual(SHOTS.map((u) => [u, '_blank', 'noopener noreferrer']));
     const pdf = link('Open designed PDF')!;
     expect([pdf.getAttribute('href'), pdf.target]).toEqual([PDF, '_blank']);
-    expect(host.textContent).not.toContain(NOTE);
+    expect(goesOut()).toBe(DESIGNED);
   });
 
   it('ready with the full version\'s 2 pictures: a labelled second row, named from fullScreens', () => {
@@ -151,32 +154,139 @@ describe('BriefComposer: the mockup', () => {
     expect(button('Try the mockup again')).toBeUndefined();
   });
 
-  it('the edited-text note: only once the box differs from the draft (as the server compares), and only with the mockup ready', () => {
+  it('"Goes out as:" says Designed brief ✓ for the draft\'s own text, PLAIN PDF once the words differ (as the server compares)', () => {
     render(view([draft(READY)]));
     expect(box().value).toBe(BRIEF);
-    expect(host.textContent).not.toContain(NOTE);
+    expect(goesOut()).toBe(DESIGNED);
+    expect(host.querySelector('.fl-goesout')!.className).toContain('fl-ok');
     type(box(), `  ${BRIEF.replace(/\n/g, '\r\n')}\n\n`); // line endings and the ends: the same text to the server
-    expect(host.textContent).not.toContain(NOTE);
+    expect(goesOut()).toBe(DESIGNED);
     type(box(), `${BRIEF} More.`);
-    expect(host.textContent).toContain(NOTE);
+    expect(goesOut()).toBe(plain(WORDS));
+    expect(host.querySelector('.fl-goesout')!.className).toContain('nw-error');
     type(box(), BRIEF);
-    expect(host.textContent).not.toContain(NOTE);
+    expect(goesOut()).toBe(DESIGNED);
   });
 
-  it('the edited-text note is not shown while the mockup is running or failed', () => {
+  it('"Goes out as:" PLAIN PDF while the pictures are not ready, and nothing without a mockup or on another plan', () => {
     for (const status of ['running', 'failed'] as const) {
       localStorage.clear();
       render(view([draft({ status, shots: [], pdfUrl: null, screens: [] })]));
-      type(box(), `${BRIEF} More.`);
-      expect(host.textContent).not.toContain(NOTE);
+      expect(goesOut()).toBe(plain("the pictures aren't ready yet"));
     }
+    localStorage.clear();
+    render(view([draft(null)]));
+    expect(goesOut()).toBeNull();
+    localStorage.clear();
+    render(view([draft(READY)], 'two_weeks'));
+    expect(goesOut()).toBeNull();
   });
 
-  it('the owner\'s own text in the box (not from the draft): the note says it goes plain', () => {
+  it('"Goes out as:" PLAIN PDF when the hold is not active', () => {
+    render(orderView({ stage: 'submitted', paymentState: 'hold_failed', briefVersion: 0, plan: 'basic' }, { buildPlan: null, drafts: [draft(READY)], path2: null }));
+    expect(goesOut()).toBe(plain("the card hold isn't active"));
+  });
+
+  it('"Goes out as:" PLAIN PDF for an uploaded PDF', () => {
+    render(view([draft(READY)]));
+    act(() => button('Upload PDF')!.click());
+    expect(goesOut()).toBeNull(); // nothing chosen yet: nothing to send
+    const input = host.querySelector('input[type=file]') as HTMLInputElement;
+    const dt = new DataTransfer();
+    dt.items.add(new File(['%PDF-1.4'], 'brief.pdf', { type: 'application/pdf' }));
+    act(() => { input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(goesOut()).toBe(plain('this is an uploaded PDF'));
+  });
+
+  it('the owner\'s own text in the box (not from the draft): PLAIN PDF, the words changed', () => {
     localStorage.setItem('nw-floor-brief-o1', '# Mine');
     render(view([draft(READY)]));
     expect(host.textContent).toContain('Use draft');
-    expect(host.textContent).toContain(NOTE);
+    expect(goesOut()).toBe(plain(WORDS));
+  });
+});
+
+describe('BriefComposer: Send asks before a plain PDF when the pictures are ready', () => {
+  const ASK = 'This brief will go as the plain PDF, without the pictures. Send it plain?';
+
+  it('edited words: Send asks with the reason; Cancel sends nothing; Send plain now sends', async () => {
+    render(view([draft(READY)]));
+    type(box(), `${BRIEF} More.`);
+    act(() => button('Send brief')!.click());
+    expect(host.textContent).toContain(ASK);
+    expect(host.textContent).toContain(`It goes plain because ${WORDS}.`);
+    act(() => button('Cancel')!.click());
+    expect(host.textContent).not.toContain(ASK);
+    expect(fetchMock).not.toHaveBeenCalled();
+    act(() => button('Send brief')!.click());
+    act(() => button('Send plain now')!.click());
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    expect(body).toMatchObject({ markdown: `${BRIEF} More.`, draftId: 7 });
+    expect(body.plainOk).toBeUndefined();
+  });
+
+  it('designed: no question', async () => {
+    render(view([draft(READY)]));
+    act(() => button('Send brief')!.click());
+    await flush();
+    expect(host.textContent).not.toContain(ASK);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('past the 3 changes: the limit question, then the plain one, then it sends with force', async () => {
+    localStorage.setItem('nw-floor-brief-o1', `${BRIEF} More.`);
+    localStorage.setItem('nw-floor-brief-from-o1', JSON.stringify({ from: 7, seen: 7 }));
+    const sent = { version: 4, markdown: BRIEF, pdfUrl: null, counted: true, createdAt: '2026-12-11T10:00:00Z' };
+    render(orderView({ stage: 'brief', paymentState: 'held', briefVersion: 4, briefChanges: 3, plan: 'basic' },
+      { buildPlan: null, drafts: [draft(READY)], path2: null, briefs: [sent] }));
+    act(() => button('Send updated brief (beyond the 3 changes)')!.click());
+    expect(host.textContent).toContain('beyond the 3 changes');
+    act(() => button('Send anyway')!.click());
+    expect(host.textContent).toContain(ASK);
+    expect(fetchMock).not.toHaveBeenCalled();
+    act(() => button('Send plain now')!.click());
+    await flush();
+    expect(JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body)).toMatchObject({ force: true, draftId: 7 });
+  });
+});
+
+describe('BriefComposer: after a send (the brief is paramount, 2026-12-18)', () => {
+  it('keeps the sent text and its draft, so the update carries the draftId and still goes designed', async () => {
+    fetchMock.mockResolvedValue({ outcome: 'sent', version: 1, changes: 0, emailed: true, texted: true, planSaved: true });
+    render(view([draft(READY)]));
+    act(() => button('Send brief')!.click());
+    await flush();
+    expect(box().value).toBe(BRIEF);
+    expect(localStorage.getItem('nw-floor-brief-o1')).toBe(BRIEF);
+    expect(JSON.parse(localStorage.getItem('nw-floor-brief-from-o1')!)).toMatchObject({ from: 7 });
+    // the order reloads at version 1: the draft is no longer offered, the box still follows it
+    const sent = { version: 1, markdown: BRIEF, pdfUrl: null, counted: false, createdAt: '2026-12-11T10:00:00Z' };
+    const after = orderView({ stage: 'brief', paymentState: 'held', briefVersion: 1, plan: 'basic' },
+      { buildPlan: 'plan', drafts: [draft(READY)], path2: null, briefs: [sent] });
+    act(() => root.unmount());
+    root = createRoot(host);
+    render(after);
+    expect(box().value).toBe(BRIEF);
+    expect(goesOut()).toBe(DESIGNED);
+    fetchMock.mockClear();
+    act(() => button('Send updated brief (uses 1 of 3)')!.click());
+    await flush();
+    expect(JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body)).toMatchObject({ expectedVersion: 1, markdown: BRIEF, draftId: 7 });
+  });
+
+  it('a newer draft after the send is offered with Use draft, as before', () => {
+    localStorage.setItem('nw-floor-brief-o1', BRIEF);
+    localStorage.setItem('nw-floor-brief-from-o1', JSON.stringify({ from: 7, seen: 7 }));
+    const sent = { version: 1, markdown: BRIEF, pdfUrl: null, counted: false, createdAt: '2026-12-11T10:00:00Z' };
+    const newer = draft(READY, { id: 8, n: 2, brief: '# Newer', createdAt: '2026-12-12T10:00:00Z' });
+    render(orderView({ stage: 'brief', paymentState: 'held', briefVersion: 1, plan: 'basic' },
+      { buildPlan: 'plan', drafts: [newer, draft(READY)], path2: null, briefs: [sent] }));
+    expect(box().value).toBe(BRIEF);
+    expect(host.textContent).toContain('Draft 2');
+    act(() => button('Use draft')!.click());
+    expect(box().value).toBe('# Newer');
   });
 });
 

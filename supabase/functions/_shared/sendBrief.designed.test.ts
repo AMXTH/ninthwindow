@@ -251,3 +251,60 @@ Deno.test('sendBrief: with full-version offers paused, the full page and its 2 s
   assert(last.includes('Your options') && last.includes('06'));
   assertEquals(brief.mockup_shots, withFull(o.id, 1).slice(0, 2));
 });
+
+// The brief is paramount (owner 2026-12-18): an update sent without a draftId follows the latest brief's draft.
+Deno.test('sendBrief: an update with the same words and no draftId stays designed (a new quote), and records the draft', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  const r1 = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id, quote: QUOTE });
+  assert(r1.ok && r1.designed);
+  const r2 = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 1, markdown: DRAFT_MD, quote: { ...QUOTE, hours: 6 } });
+  assert(r2.ok);
+  assertEquals([r2.designed, r2.kind], [true, 'recommended'], "the draft's fit still picks the kind");
+  const { brief, pages, last } = await sentPdf(s);
+  assertEquals([pages, brief.designed, brief.draft_id], [6, true, d.id]);
+  const job = (await s.db.path2Job(o.id))!;
+  assert(last.includes(`$${job.quote.totalCents / 100}`), 'the options page shows the new quote');
+  // and the one after that too (the chain holds through the recorded draft)
+  const r3 = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 2, markdown: DRAFT_MD, quote: QUOTE });
+  assert(r3.ok && r3.designed);
+});
+
+Deno.test('sendBrief: a following update still goes plain when its words changed, the hold is not active, or the last brief had no draft', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  assert((await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id })).ok);
+  const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 1, markdown: `${DRAFT_MD}\n\nEdited.` });
+  assert(r.ok && !r.designed);
+  assertEquals([(await sentPdf(s)).pages, s.db.briefs[1]!.draft_id], [1, d.id]);
+  o.payment_state = 'hold_failed';
+  const r2 = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 2, markdown: DRAFT_MD });
+  assert(r2.ok && !r2.designed);
+
+  // the first brief was pasted (no draft): nothing to follow
+  const t = setup();
+  const p = await seed(t);
+  await mockupDraft(t, p.id);
+  assert((await sendBrief(t.deps, { orderId: p.id, expectedVersion: 0, markdown: DRAFT_MD })).ok);
+  const r3 = await sendBrief(t.deps, { orderId: p.id, expectedVersion: 1, markdown: DRAFT_MD });
+  assert(r3.ok && !r3.designed);
+  assertEquals(t.db.briefs.map((b) => b.draft_id ?? null), [null, null]);
+});
+
+Deno.test('sendBrief: a failed read of the latest brief logs send_brief_last_draft_failed and the update goes plain', async () => {
+  const s = setup();
+  const o = await seed(s);
+  const d = await mockupDraft(s, o.id);
+  assert((await sendBrief(s.deps, { orderId: o.id, expectedVersion: 0, markdown: DRAFT_MD, draftId: d.id })).ok);
+  const real = s.db.listBriefs;
+  let calls = 0;
+  s.db.listBriefs = (id) => (calls++ === 0 ? Promise.reject(new Error('db_error')) : real(id));
+  const logs = await captureLogs(async () => {
+    const r = await sendBrief(s.deps, { orderId: o.id, expectedVersion: 1, markdown: DRAFT_MD });
+    assert(r.ok && !r.designed);
+  });
+  assert(/^send_brief_last_draft_failed$/m.test(logs), logs);
+  assertEquals(s.db.briefs[1]!.draft_id ?? null, null);
+});
