@@ -1,5 +1,5 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type MockupResult, type OrderRow } from '../_shared/db.ts';
+import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type FullReport, type MockupResult, type OrderRow } from '../_shared/db.ts';
 import { requireStudio, previewUrlOk, alertTitle, failedTitle, headStartReadyTitle } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
@@ -144,6 +144,23 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  * Exactly one of buildId and cleanupId. 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found. Logs reason
  * codes only. An email, text or alert that fails never changes the answer.
  */
+/**
+ * The robot's full-version report (studio scripts/full-report.mjs): { built, left: string[] (each 1 to 200 characters,
+ * at most 20), note: string (at most 400) or null }, or null when it is not that.
+ */
+export function readFullReport(x: unknown): FullReport | null {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const r = x as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) && v.length <= 20
+    && v.every((s) => typeof s === 'string' && s.trim() !== '' && [...s].length <= 200) ? (v as string[]).map((s) => s.trim()) : null);
+  const built = list(r.built);
+  const left = list(r.left);
+  if (!built || !left) return null;
+  if (r.note !== null && r.note !== undefined && (typeof r.note !== 'string' || [...r.note].length > 400)) return null;
+  const note = typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null;
+  return { built, left, note };
+}
+
 export function makeHandler(deps: Deps) {
   return endpoint('studio-report', async (req, origin) => {
     const ok = await requireStudio(deps, req, origin);
@@ -177,6 +194,9 @@ export function makeHandler(deps: Deps) {
       && (typeof b.costUsd !== 'number' || !Number.isFinite(b.costUsd) || b.costUsd < 0 || b.costUsd > MAX_COST_USD)) return bad();
     if (b.models !== undefined && (typeof b.models !== 'string' || !MODELS.test(b.models))) return bad();
     if (b.aiLimit !== undefined && typeof b.aiLimit !== 'boolean') return bad();
+    // the robot's full-version report (0044): optional; a bad one is dropped (logged), never fails the build
+    const fullReport = b.fullReport === undefined ? null : readFullReport(b.fullReport);
+    if (b.fullReport !== undefined && !fullReport) console.warn('bad_full_report');
     if (b.aiLimit === true) await raiseAiLimit(deps); // never throws
 
     const build = await deps.db.getBuild(buildId);
@@ -202,6 +222,9 @@ export function makeHandler(deps: Deps) {
       ? { ok: false, previewUrl: null, commit, summary: 'bad_mockup' }
       : { ok: b.ok, previewUrl, commit, summary: (b.summary as string | undefined) ?? null, ...(mockup ? { mockup } : {}) });
     if (result === 'already') return json({ already: true }, 200, origin);
+    if (fullReport && b.ok && build.kind === 'build') {
+      await deps.db.setFullReport(buildId, fullReport).catch(() => console.warn('full_report_failed'));
+    }
 
     const alert = ownerAlert(result, build, o);
     if (alert) {

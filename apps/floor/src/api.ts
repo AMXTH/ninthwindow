@@ -148,6 +148,9 @@ export type OwnerPath2 = {
 export type Path2HeadStart = {
   id: number; status: string; startedBy: string | null; previewUrl: string | null; summary: string | null;
   startedAt: string | null; finishedAt: string | null; count: number;
+  /** 0044: the robot's full-version report (what it built, what it left and why, its halfway note); null or absent from
+   * an older robot or server. */
+  report?: { built: string[]; left: string[]; note: string | null } | null;
   prefill: { previewUrl: string; done: string[]; left: string[] } | null;
 };
 /**

@@ -580,3 +580,12 @@ The owner Redrafted a brief, liked draft 2, pressed Send, and draft 1 went out; 
 - **Send asks.** When the box holds anything but the newest ready draft, Send asks first: "The box holds draft N (or your own text), not the newest draft (M). Send it anyway?" with **Use draft M**.
 - **All drafts.** A fold lists every ready draft not in the box, newest first, with its pictures and **Use draft N**, before and after a send. A draft left behind can go out as an update (uses 1 of the client's 3 changes) and goes designed when unedited: the server accepts any of the order's drafts as `draftId`.
 - With more than one draft the mockup card says whose pictures it shows ("Pictures for draft N").
+
+## 2026-12-19: the robot's full version, and what it reports
+
+The first head start (#1027) was told only "first build": Sonnet built the first version's 3 screens and stopped (78 turns, $1.37), and a later Build again ran 16 turns and changed nothing. The halfway check then listed every extra as still to build, and the owner had no clear preview to open.
+
+- **The robot knows it is the full version** (studio PR: meta.json `fullVersion`, the prompt and CLAUDE.md's Full version rule): build every plan screen and every "also build" item the phone-only rules allow, keep what works, don't stop early. An item that needs a server, accounts, sign-in or other people's phones is never faked: the robot leaves it and says why. Those parts are the owner's (Path 2: the client's own Supabase).
+- **Its report** (`apps/<slug>/full-version.md`: built, not built and why, and a "Halfway:" line) goes with the finished report as `fullReport` (read as data, capped). studio-report stores it on the build (migration 0044 `builds.full_report`); a bad one is dropped and never fails the build.
+- **Floor:** the head start shows the robot's halfway note and its Built / Not built lists. The halfway check is pre-filled from them: Built so far = the first version's screens plus what it built; Still to build = what it left, with why. **Preview the head start** is a key, and the halfway form has **Preview what the client gets**.
+- **Email:** "Try the halfway build" is a dark button above "Pay the second half", not a text link.

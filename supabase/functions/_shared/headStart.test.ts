@@ -41,3 +41,9 @@ Deno.test('halfwayPrefill: the summary and the screens are built so far; the ext
   const r = halfwayPrefill(long, Array.from({ length: 12 }, (_, i) => `S${i}`), Array.from({ length: 12 }, (_, i) => `E${i}`));
   assertEquals([r.done.length, r.left.length, [...r.done[0]].length, r.done[0].endsWith('…')], [10, 10, 160, true]);
 });
+
+Deno.test('halfwayPrefill with the robot\'s report: the screens and what it built are built so far; what it left (and why) is still to build', () => {
+  assertEquals(halfwayPrefill('Full version: 2 of 3 built', ['Studio'], ['Export', 'Fuller editing', 'Sign in'],
+    { built: ['Export: WAV share', 'Fuller editing: trim and fade'], left: ['Sign in: needs a server'], note: 'n' }),
+  { done: ['Studio screen', 'Export: WAV share', 'Fuller editing: trim and fade'], left: ['Sign in: needs a server'] });
+});

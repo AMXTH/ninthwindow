@@ -222,11 +222,21 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
       )}
       {head && (
         <div className="fl-path2__head" aria-label="Robot head start">
-          <p className="nw-sm"><b>{headWords(head)}</b>
-            {head.status === 'ok' && head.previewUrl && <>{' · '}
-              <a href={head.previewUrl} target="_blank" rel="noopener noreferrer">Open the head start preview</a></>}
-          </p>
+          <p className="nw-sm"><b>{headWords(head)}</b></p>
+          {/* a key, not a text link (2026-12-19: the owner sent a halfway check without finding the preview) */}
+          {head.status === 'ok' && head.previewUrl && (
+            <a className="nw-key fl-path2__preview" href={head.previewUrl} target="_blank" rel="noopener noreferrer">Preview the head start</a>
+          )}
           {head.status === 'ok' && head.summary && <p className="nw-sm">{head.summary}</p>}
+          {head.status === 'ok' && head.report && (
+            <div className="fl-path2__report" aria-label="What the robot built">
+              {head.report.note && <p className="nw-sm"><b>Robot's halfway note:</b> {head.report.note}</p>}
+              <p className="nw-sm">Built ({head.report.built.length})</p>
+              {head.report.built.length > 0 && <ul className="fl-path2__items">{head.report.built.map((l, i) => <li key={i}>{l}</li>)}</ul>}
+              <p className="nw-sm">Not built ({head.report.left.length})</p>
+              {head.report.left.length > 0 && <ul className="fl-path2__items">{head.report.left.map((l, i) => <li key={i}>{l}</li>)}</ul>}
+            </div>
+          )}
           {head.status === 'ok' && p.state === 'in_progress' && (
             <p className="nw-sm">Nothing goes to the client by itself. Check it, then send the halfway check below (it's filled in from
               the head start; change anything you like).</p>
@@ -261,6 +271,9 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
               <textarea id={ids.built} className="nw-field fl-build__note" value={built} onChange={(e) => setBuilt(e.target.value)} />
               <label className="nw-label" htmlFor={ids.left}>Still to build (one item a line, up to 10)</label>
               <textarea id={ids.left} className="nw-field fl-build__note" value={left} onChange={(e) => setLeft(e.target.value)} />
+              {/^https:\/\//.test(preview.trim()) && (
+                <a className="nw-key" href={preview.trim()} target="_blank" rel="noopener noreferrer">Preview what the client gets</a>
+              )}
               <Key act="click" tone="dark" disabled={busy}
                 onPress={() => void run('path2_halfway', { previewUrl: preview.trim(), done: built, left })}>Send the halfway check</Key>
             </div>

@@ -213,7 +213,8 @@ describe('Path2Panel', () => {
   it('a ready head start shows its preview and fills the halfway check, which still sends as the owner edits it', async () => {
     fetchMock.mockResolvedValue({ state: 'awaiting_second', emailed: true });
     render(job('in_progress', { headStart: head() }));
-    expect(host.querySelector('a[href="https://b7.nw-abcdefghij.pages.dev"]')?.textContent).toBe('Open the head start preview');
+    expect([...host.querySelectorAll('a[href="https://b7.nw-abcdefghij.pages.dev"]')].map((x) => x.textContent))
+      .toEqual(['Preview the head start', 'Preview what the client gets']);
     expect(host.textContent).toContain('Nothing goes to the client by itself.');
     expect(field('Preview link').value).toBe('https://b7.nw-abcdefghij.pages.dev');
     expect(field('Built so far').value).toBe('Built the plant app\nToday screen');
@@ -223,6 +224,16 @@ describe('Path2Panel', () => {
       orderId: 'o1', action: 'path2_halfway', previewUrl: 'https://b7.nw-abcdefghij.pages.dev', done: 'Built the plant app\nToday screen',
       left: 'Sign-in',
     }) });
+  });
+
+  it("a ready head start shows the robot's report: its halfway note, what it built and what it left", () => {
+    render(job('in_progress', { headStart: head({ report: { built: ['Export: WAV share'], left: ['Sign in: needs a server'], note: 'Phone part done.' } }) }));
+    const r = host.querySelector('[aria-label="What the robot built"]')!;
+    expect(r.textContent).toContain("Robot's halfway note: Phone part done.");
+    expect(r.textContent).toContain('Built (1)Export: WAV share');
+    expect(r.textContent).toContain('Not built (1)Sign in: needs a server');
+    render(job('in_progress', { headStart: head({ report: null }) }));
+    expect(host.querySelector('[aria-label="What the robot built"]')).toBeNull();
   });
 
   it('the fold summary says when the head start is building or ready', () => {

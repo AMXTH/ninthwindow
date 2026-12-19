@@ -1259,7 +1259,7 @@ Deno.test('owner-order: path2 carries the robot\'s head start (0043) and, once i
   const [, body] = await p2Call(s, { orderId: o.id });
   assertEquals(body.path2.alsoBuild, ['Sign-in']);
   assertEquals(body.path2.headStart, {
-    id: buildId, status: 'ok', startedBy: 'auto', previewUrl: 'https://b1.nw-abcdefghij.pages.dev', summary: 'Built the plant app',
+    id: buildId, status: 'ok', startedBy: 'auto', previewUrl: 'https://b1.nw-abcdefghij.pages.dev', summary: 'Built the plant app', report: null,
     startedAt: s.db.builds[0].started_at, finishedAt: s.db.builds[0].finished_at, count: 1,
     prefill: {
       previewUrl: 'https://b1.nw-abcdefghij.pages.dev', done: ['Built the plant app', 'Today screen', 'Plants screen'], left: ['Sign-in'],
