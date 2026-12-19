@@ -311,7 +311,9 @@ export function renderEmail(template: EmailTemplate, vars: Record<string, string
     + (c.internal ? '' : LOGO)
     + `<h1 style="font-family:Urbanist,Arial,sans-serif;font-size:20px;margin:0 0 12px">${esc(c.subject)}</h1>`
     + c.lines.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')
-    + leadLinks.map((l) => `<p style="${P}"><a href="${esc(l.url)}" style="color:#141518;font-weight:600">${esc(l.label)}</a></p>`).join('')
+    // a lead link is a button too (2026-12-19: "Try the halfway build" as bold text was missed under the pay button)
+    + leadLinks.map((l) => `<p style="margin:16px 0"><a href="${esc(l.url)}" style="display:inline-block;background:#141518;color:#ffffff;`
+      + `text-decoration:none;font-weight:600;padding:12px 20px;border-radius:12px">${esc(l.label)}</a></p>`).join('')
     + lists.map((l) => `<h2 style="${H2}">${esc(l.heading)}</h2>`
       + `<ul style="margin:0 0 12px;padding-left:20px;line-height:1.5">${l.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')
     + ask.map((l) => `<p style="${P}">${esc(l)}</p>`).join('')

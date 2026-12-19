@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { seedOrder, setupOwner } from '../_shared/orderTestKit.ts';
-import { makeHandler } from './index.ts';
+import { makeHandler, readFullReport } from './index.ts';
 import type { BriefDeck, DraftResult } from '../_shared/db.ts';
 import type { MockupTheme } from '../_shared/mockup.ts';
 
@@ -528,6 +528,26 @@ Deno.test('studio-report: a head start ok rings "Full build head start ready" an
   // nothing to the client: no email claimed, no text
   assertEquals(s.db.orderEvents.filter((e) => e.kind.startsWith('email_') || e.kind.startsWith('sms_')).length, 0);
   assertEquals(s.calls.length, 0, 'no email or text was tried');
+});
+
+Deno.test('studio-report: a head start stores the robot\'s full-version report; a bad one is dropped and the build still finishes', async () => {
+  const { s, buildId, h } = await headSetup();
+  const fullReport = { built: ['Export: share a session'], left: ['Account sign in: needs a server'], note: 'The phone-only part is done.' };
+  const res = await h(req({ buildId, event: 'finished', ok: true, previewUrl: `https://b${buildId}.nw-abcdefghij.pages.dev`, summary: 'x', fullReport }));
+  assertEquals(res.status, 200);
+  assertEquals(s.db.builds[0].full_report, fullReport);
+
+  const t = await headSetup();
+  const bad = await t.h(req({ buildId: t.buildId, event: 'finished', ok: true, previewUrl: `https://b${t.buildId}.nw-abcdefghij.pages.dev`,
+    fullReport: { built: ['x'.repeat(201)], left: [] } }));
+  assertEquals([bad.status, t.s.db.builds[0].status, t.s.db.builds[0].full_report ?? null], [200, 'ok', null]);
+});
+
+Deno.test('readFullReport: the shape, trimmed; anything else is null', () => {
+  assertEquals(readFullReport({ built: [' a '], left: [], note: '  ' }), { built: ['a'], left: [], note: null });
+  assertEquals(readFullReport({ built: [], left: ['b'] }), { built: [], left: ['b'], note: null });
+  for (const x of [null, [], 'x', { built: ['a'] }, { built: [''], left: [] }, { built: Array(21).fill('a'), left: [] },
+    { built: [], left: [], note: 'n'.repeat(401) }, { built: [1], left: [] }]) assertEquals(readFullReport(x), null);
 });
 
 Deno.test('studio-report: a failed head start rings "Full build head start failed" and the stage stays', async () => {

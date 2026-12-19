@@ -1,4 +1,4 @@
-import type { BriefDeck, Deps, OrderRow, Path2Job } from './db.ts';
+import type { BriefDeck, Deps, FullReport, OrderRow, Path2Job } from './db.ts';
 import { laterItems, oneLine } from './briefDraft.ts';
 
 /** The heading of the build plan's extra section on a head start (studio-order adds it; the robot builds it too). */
@@ -66,10 +66,15 @@ const fit = (s: string) => {
 };
 
 /**
- * The halfway check pre-filled from a finished head start: done = the robot's summary line, then the first version's
- * screens; left = the full version's extras. Each list 0 to 10 lines of at most 160 characters (the owner edits them).
+ * The halfway check pre-filled from a finished head start: done = the first version's screens, then what the robot's
+ * report says it built; left = what the report says it left (with why). With no report (a robot from before 0044): done
+ * = the robot's summary line and the first version's screens, left = the full version's extras. Each list 0 to 10 lines
+ * of at most 160 characters (the owner edits them).
  */
-export function halfwayPrefill(summary: string | null, screens: string[], extras: string[]): { done: string[]; left: string[] } {
-  const done = [...(summary && summary.trim() ? [summary] : []), ...screens.map((s) => `${s} screen`)].map(fit).filter(Boolean);
-  return { done: done.slice(0, LINES_MAX), left: extras.map(fit).filter(Boolean).slice(0, LINES_MAX) };
+export function halfwayPrefill(summary: string | null, screens: string[], extras: string[], report: FullReport | null = null):
+  { done: string[]; left: string[] } {
+  const shown = screens.map((s) => `${s} screen`);
+  const done = report ? [...shown, ...report.built] : [...(summary && summary.trim() ? [summary] : []), ...shown];
+  const left = report ? report.left : extras;
+  return { done: done.map(fit).filter(Boolean).slice(0, LINES_MAX), left: left.map(fit).filter(Boolean).slice(0, LINES_MAX) };
 }
