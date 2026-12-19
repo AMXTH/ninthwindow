@@ -100,7 +100,7 @@ const fromDraft = (d: BriefDraft): Box => ({ text: d.brief ?? '', plan: d.buildP
 
 /**
  * A new ready draft meets the box: it fills both boxes when they are empty, or still hold the earlier draft unedited
- * (a Redraft refreshes the box). Anything the owner typed or pasted wins and is never overwritten (Review Focus 2):
+ * (a Redraft refreshes the box); when only the plan box was touched, the new draft's words come in and the plan stays. Anything the owner typed or pasted wins and is never overwritten (Review Focus 2):
  * the draft is only marked seen, and "Use draft" offers it.
  */
 function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[], saved: string | null): Box {
@@ -108,12 +108,18 @@ function meet(b: Box, d: BriefDraft | null, drafts: BriefDraft[], saved: string 
   const src = drafts.find((x) => x.id === b.from);
   // a plan already saved on the server counts as the owner's text: the draft's plan never replaces it
   const empty = b.text.trim() === '' && (b.plan === null || b.plan.trim() === '') && (saved ?? '').trim() === '';
-  const unedited = !!src && b.text === (src.brief ?? '') && (b.plan ?? '') === (src.buildPlan ?? '');
-  return empty || unedited ? fromDraft(d) : { ...b, seen: d.id };
+  const textKept = !!src && sameText(b.text, src.brief ?? '');
+  const planKept = !!src && (b.plan ?? '') === (src.buildPlan ?? '');
+  if (empty || (textKept && planKept)) return fromDraft(d);
+  // The brief's words are the earlier draft's own but the plan box was touched (2026-12-19: a Redraft stayed behind this
+  // way): the new draft's words come in and the owner's plan stays.
+  if (textKept) return { ...fromDraft(d), plan: b.plan };
+  return { ...b, seen: d.id };
 }
 
-/** 'mockup': the brief would go as the plain PDF. `plain` names why when pictures are ready (else the early send). */
-type Confirm = { kind: 'limit' | 'preview' | 'mockup'; extra: { force?: boolean; withoutPreview?: boolean; plainOk?: boolean }; plain?: string };
+/** 'older': the box holds something other than the newest draft (2026-12-19: an older draft went out by mistake).
+ * 'mockup': the brief would go as the plain PDF. `plain` names why when pictures are ready (else the early send). */
+type Confirm = { kind: 'limit' | 'preview' | 'mockup' | 'older'; extra: { force?: boolean; withoutPreview?: boolean; plainOk?: boolean }; plain?: string };
 
 /** Why a $39 brief goes as the plain PDF, in the owner's words ("Goes out as:"). */
 export const PLAIN_WHY = {
@@ -172,6 +178,10 @@ type Preview = { url: string; designed: boolean; why: string | null; key: string
  * the plan, the quote or the draft hides the preview (it would no longer be what goes out).
  * The mockup card shows for the box's draft too (the one the sent brief came from), so after a send the pictures and
  * "Open designed PDF" stay; Try the mockup again is left out once a brief is sent (owner-order refuses it, wrong_stage).
+ * Draft safety (2026-12-19, an older draft went out though the owner wanted the newer one): with more than one draft the
+ * card says whose pictures it shows ("Pictures for draft N"); Send asks first when the box holds anything but the newest
+ * ready draft ("Use draft N" or Send anyway); and "All drafts" lists every other ready draft with its pictures and
+ * "Use draft N", before and after a send, so a draft left behind can still go out (an update, designed when unedited).
  */
 export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   view: OwnerOrder; onSent: () => void; onStale: () => void; onChanged: () => void | Promise<void>;
@@ -267,6 +277,17 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
   // (a later send is plain too), so Send asks first. A draft with no mockup field comes from an older server: no question.
   const early = basic && order.briefVersion === 0 && tab === 'text' && offered !== null && box.from === offered.id
     && offered.mockup !== undefined && (mockup === null || mockup.status === 'running') && sameText(text, offered.brief ?? '');
+  // The box holds an older draft (or the owner's own text) while a newer draft is ready: Send asks first, so the newest
+  // draft never stays behind unnoticed (2026-12-19: draft 1 went out though draft 2 was the one the owner wanted).
+  const older = tab === 'text' && offered !== null && box.from !== offered.id;
+  // Every ready draft but the box's own, newest first: "All drafts" (look at each one's pictures, put any back in the box).
+  // It stays after a send, so a draft left behind can still go out as an update.
+  const others = [...drafts].filter((d) => d.status === 'ready' && d.brief && d.id !== box.from).sort((a, b) => b.n - a.n);
+  // which draft the pictures on the card belong to
+  const shownFrom = mockup ? offered : sentFrom;
+  const nextStep = (extra: Confirm['extra']) => (beyond ? setConfirm({ kind: 'limit', extra })
+    : early ? setConfirm({ kind: 'mockup', extra })
+    : askPlain ? setConfirm({ kind: 'mockup', extra, plain: askPlain }) : void send(extra));
 
   const pick = (f: File | undefined) => {
     setPdfError(null);
@@ -432,7 +453,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
         <p className="fl-trim"><span aria-hidden="true">✂</span><span><b>Trimmed:</b> {offered.fitNote}</span></p>
       )}
       {shownMockup && (
-        <MockupView mockup={shownMockup} retry={canRetry} busy={retryBusy} error={retryError} onRetry={() => void retryMockup()}
+        <MockupView mockup={shownMockup} label={drafts.length > 1 && shownFrom ? `Pictures for draft ${shownFrom.n}` : null} retry={canRetry} busy={retryBusy} error={retryError} onRetry={() => void retryMockup()}
           onStop={() => void stopMockup()} />
       )}
       {redrafting && <p className="nw-sm fl-drafting" role="status">{waiting !== null || (pending?.n ?? 1) > 1 ? 'Redrafting…' : 'Drafting the brief…'}</p>}
@@ -442,6 +463,22 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           <p className="nw-sm">Your own text is in the box, so draft {offered.n} didn't replace it.</p>
           <Key onPress={() => { setBox(fromDraft(offered)); setDone(null); }}>Use draft</Key>
         </div>
+      )}
+      {others.length > 0 && (
+        <details className="fl-alldrafts">
+          <summary>All drafts ({others.length} not in the box)</summary>
+          {others.map((d) => (
+            <div key={d.id} className="fl-alldrafts__one">
+              <p className="nw-sm fl-draft__meta">
+                Draft {d.n} · written {soonStamp(d.createdAt)}{d.ownerNote ? ` · from your note “${d.ownerNote}”` : ''}
+              </p>
+              {basic && d.mockup?.status === 'ready' && (
+                <MockupView mockup={d.mockup} label={null} retry={false} busy={false} error={null} onRetry={() => {}} onStop={() => {}} />
+              )}
+              <Key onPress={() => { setBox(fromDraft(d)); setConfirm(null); setDone(null); }}>{`Use draft ${d.n}`}</Key>
+            </div>
+          ))}
+        </details>
       )}
       <div className="fl-tabs" role="tablist" aria-label="Brief as">
         <Key role="tab" aria-selected={tab === 'text'} tone={tab === 'text' ? 'dark' : 'light'} onPress={() => setTab('text')}>Paste text</Key>
@@ -525,7 +562,12 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
       )}
       {confirm ? (
         <div className="fl-confirm" role="group" aria-label="Confirm">
-          {confirm.kind === 'mockup' && confirm.plain ? (
+          {confirm.kind === 'older' ? (
+            <>
+              <p>{sentFrom ? `The box holds draft ${sentFrom.n}` : 'The box holds your own text'}, not the newest draft ({offered?.n}). Send it anyway?</p>
+              <p className="nw-sm">To send draft {offered?.n}, tap Use draft {offered?.n}, then Send.</p>
+            </>
+          ) : confirm.kind === 'mockup' && confirm.plain ? (
             <>
               <p>This brief will go as the plain PDF, without the pictures. Send it plain?</p>
               <p className="nw-sm">It goes plain because {confirm.plain}.</p>
@@ -547,6 +589,7 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
           <div className="nw-row">
             <Pill tone="dark" className="nw-grow" disabled={busy || !ready}
               onPress={() => {
+                if (confirm.kind === 'older') return nextStep(confirm.extra);
                 if (confirm.kind === 'mockup') return void send({ ...confirm.extra, plainOk: true });
                 if (confirm.kind === 'preview') return void send({ ...confirm.extra, withoutPreview: true });
                 // past the 3 changes: still asked about the plain PDF before it goes
@@ -555,13 +598,14 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
               }}>
               {confirm.kind === 'mockup' ? 'Send plain now' : 'Send anyway'}
             </Pill>
+            {confirm.kind === 'older' && offered && (
+              <Key disabled={busy} onPress={() => { setBox(fromDraft(offered)); setConfirm(null); setDone(null); }}>{`Use draft ${offered.n}`}</Key>
+            )}
             <Key disabled={busy} onPress={() => { setConfirm(null); setError(null); }}>{confirm.kind === 'mockup' && !confirm.plain ? 'Wait for it' : 'Cancel'}</Key>
           </div>
         </div>
       ) : (
-        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (beyond ? setConfirm({ kind: 'limit', extra: {} })
-          : early ? setConfirm({ kind: 'mockup', extra: {} })
-          : askPlain ? setConfirm({ kind: 'mockup', extra: {}, plain: askPlain }) : void send({}))}>
+        <Pill tone="dark" wide disabled={busy || !ready} onPress={() => (older ? setConfirm({ kind: 'older', extra: {} }) : nextStep({}))}>
           {busy ? 'Sending…' : label}
         </Pill>
       )}
@@ -576,11 +620,12 @@ export function BriefComposer({ view, onSent, onStale, onChanged, onPlan }: {
  * (owner-order mockup, for the newest draft; not while a Redraft is under way, which brings its own mockup). A running
  * mockup has "Stop the mockup" (owner-build stop): the run is cancelled and the mockup reads failed.
  */
-function MockupView({ mockup, retry, busy, error, onRetry, onStop }: {
-  mockup: NonNullable<BriefDraft['mockup']>; retry: boolean; busy: boolean; error: string | null; onRetry: () => void; onStop: () => void;
+function MockupView({ mockup, label, retry, busy, error, onRetry, onStop }: {
+  mockup: NonNullable<BriefDraft['mockup']>; label: string | null; retry: boolean; busy: boolean; error: string | null; onRetry: () => void; onStop: () => void;
 }) {
   return (
     <div className="fl-mockup">
+      {label && <p className="nw-sm fl-mockup__for">{label}</p>}
       {mockup.status === 'running' && (
         <>
           <p className="nw-sm fl-drafting" role="status">Making the mockup…</p>

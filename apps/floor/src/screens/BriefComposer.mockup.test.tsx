@@ -276,17 +276,15 @@ describe('BriefComposer: after a send (the brief is paramount, 2026-12-18)', () 
     expect(JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body)).toMatchObject({ expectedVersion: 1, markdown: BRIEF, draftId: 7 });
   });
 
-  it('a newer draft after the send is offered with Use draft, as before', () => {
+  it('a newer draft after the send fills the box when the box still holds the sent draft\'s words (2026-12-19)', () => {
     localStorage.setItem('nw-floor-brief-o1', BRIEF);
     localStorage.setItem('nw-floor-brief-from-o1', JSON.stringify({ from: 7, seen: 7 }));
     const sent = { version: 1, markdown: BRIEF, pdfUrl: null, counted: false, createdAt: '2026-12-11T10:00:00Z' };
     const newer = draft(READY, { id: 8, n: 2, brief: '# Newer', createdAt: '2026-12-12T10:00:00Z' });
     render(orderView({ stage: 'brief', paymentState: 'held', briefVersion: 1, plan: 'basic' },
       { buildPlan: 'plan', drafts: [newer, draft(READY)], path2: null, briefs: [sent] }));
-    expect(box().value).toBe(BRIEF);
-    expect(host.textContent).toContain('Draft 2');
-    act(() => button('Use draft')!.click());
     expect(box().value).toBe('# Newer');
+    expect(host.textContent).toContain('Draft 2');
   });
 });
 
