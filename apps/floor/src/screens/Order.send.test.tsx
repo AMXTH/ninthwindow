@@ -174,6 +174,9 @@ describe('BriefComposer: drafts', () => {
     await setValue(briefBox(), '');
     await setValue(briefBox(), 'Mine');
     act(() => button('Send brief')!.click());
+    // the box holds the owner's own text, not the newest draft: Send asks first (2026-12-19)
+    expect(host.textContent).toContain('The box holds your own text, not the newest draft (1). Send it anyway?');
+    act(() => button('Send anyway')!.click());
     await flush();
     expect(briefCall().draftId).toBeUndefined();
   });

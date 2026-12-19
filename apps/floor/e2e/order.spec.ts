@@ -565,7 +565,8 @@ test('text already on the phone stays; Use draft swaps the draft in', async ({ p
 
 test('Redraft… sends the note, shows Redrafting… and refreshes the box when the new draft is ready', async ({ page }) => {
   await mockAuth(page);
-  let drafts: unknown[] = [READY_DRAFT];
+  const DRAFT_1 = { ...READY_DRAFT, n: 1 };
+  let drafts: unknown[] = [DRAFT_1];
   let loadsSinceAsk = -1;
   const fns = await mockFunctions(page, {
     'owner-order': (body) => {
@@ -573,8 +574,8 @@ test('Redraft… sends the note, shows Redrafting… and refreshes the box when 
         loadsSinceAsk = 0;
         return { json: { draftId: 8 } };
       }
-      if (loadsSinceAsk >= 0 && ++loadsSinceAsk >= 2) drafts = [{ ...DRAFT_2, id: 8, ownerNote: 'simpler' }, READY_DRAFT];
-      else if (loadsSinceAsk >= 0) drafts = [{ ...READY_DRAFT, id: 8, n: 2, status: 'queued', brief: null, buildPlan: null, ownerNote: 'simpler' }, READY_DRAFT];
+      if (loadsSinceAsk >= 0 && ++loadsSinceAsk >= 2) drafts = [{ ...DRAFT_2, id: 8, ownerNote: 'simpler' }, DRAFT_1];
+      else if (loadsSinceAsk >= 0) drafts = [{ ...READY_DRAFT, id: 8, n: 2, status: 'queued', brief: null, buildPlan: null, ownerNote: 'simpler' }, DRAFT_1];
       return { json: orderView({}, { drafts }) };
     },
   });
@@ -589,6 +590,8 @@ test('Redraft… sends the note, shows Redrafting… and refreshes the box when 
   await expect(page.getByRole('textbox', { name: /Brief text/ })).toHaveValue(DRAFT_2.brief, { timeout: 15_000 });
   await expect(page.getByText('Redrafting…')).toHaveCount(0);
   await expect(page.getByText(/^Draft 2 · written/)).toBeVisible();
+  // draft 1 is still there, under All drafts (2026-12-19)
+  await expect(page.getByText('All drafts (1 not in the box)')).toBeVisible();
 });
 
 test('a preview order with no sketch asks "Send without the preview?" before sending', async ({ page }) => {

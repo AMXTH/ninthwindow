@@ -138,6 +138,11 @@ textarea.fl-brief__text { min-height: 180px; font: 14px/1.45 ui-monospace, SFMon
 .fl-trim { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 0; padding: 12px 14px; border-radius: 16px; background: #fff4d6; color: #4a3500; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .fl-usedraft { display: grid; gap: 8px; padding: 12px 14px; border-radius: 16px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
 textarea.fl-brief__plan { min-height: 140px; }
+/* All drafts (2026-12-19): every ready draft not in the box, with its pictures and Use draft N. */
+.fl-alldrafts { display: grid; gap: 8px; padding: 12px 14px; border-radius: 16px; background: #f7f8f9; box-shadow: inset 0 0 0 1px var(--line); }
+.fl-alldrafts summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.fl-alldrafts__one { display: grid; gap: 8px; justify-items: start; padding-top: 10px; border-top: 1px solid var(--line); }
+.fl-alldrafts__one p { margin: 0; }
 /* The draft's mockup: phone-shaped thumbnails (the shots are 780 x 1688), each a 96 x 208 tap target. */
 .fl-mockup { display: grid; gap: 8px; justify-items: start; }
 .fl-mockup p { margin: 0; }
