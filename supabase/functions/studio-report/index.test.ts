@@ -501,3 +501,38 @@ Deno.test('studio-report: aiLimit true rings ai_limit (emergency, once a UTC day
   assertEquals((await t.h(req({ buildId: 1, event: 'finished', ok: false, aiLimit: false }))).status, 200);
   assertEquals(t.s.db.ownerAlerts.some((a) => a.kind === 'ai_limit'), false);
 });
+
+// ---- 0043: the robot's head start on the full version ----
+
+async function headSetup() {
+  const s = setupOwner({ env: { STUDIO_KEY: KEY } });
+  const o = await seedOrder(s.db, {
+    plan: 'basic', stage: 'full_build', payment_state: 'released', build_plan: 'p', app_slug: 'nw-abcdefghij',
+    phone: '+15551234567', sms_consent_at: '2026-12-01T00:00:00.000Z',
+  });
+  await s.db.offerPath2(o.id, 1, { totalCents: 26900, halfCents: 13500, kind: 'full', items: [] } as never, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = 'in_progress';
+  const buildId = (await s.db.startBuild(o.id, 'build', 'auto', null)).buildId!;
+  return { s, o, buildId, h: makeHandler(s.deps) };
+}
+
+Deno.test('studio-report: a head start ok rings "Full build head start ready" and sends nothing to the client; nothing moves', async () => {
+  const { s, o, buildId, h } = await headSetup();
+  const res = await h(req({ buildId, event: 'finished', ok: true, previewUrl: `https://b${buildId}.nw-abcdefghij.pages.dev`, summary: 'Built it' }));
+  assertEquals([res.status, await res.json()], [200, { ok: true }]);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.dedupe_key, a.title]), [
+    ['build_ready', `build_ready:${buildId}`, `Full build head start ready: #${o.number} — review it, then send the halfway check`],
+  ]);
+  assertEquals([o.stage, o.preview_url ?? null, s.db.path2Jobs.find((j) => j.order_id === o.id)!.state], ['full_build', null, 'in_progress']);
+  assertEquals(s.db.builds[0].preview_url, `https://b${buildId}.nw-abcdefghij.pages.dev`);
+  // nothing to the client: no email claimed, no text
+  assertEquals(s.db.orderEvents.filter((e) => e.kind.startsWith('email_') || e.kind.startsWith('sms_')).length, 0);
+  assertEquals(s.calls.length, 0, 'no email or text was tried');
+});
+
+Deno.test('studio-report: a failed head start rings "Full build head start failed" and the stage stays', async () => {
+  const { s, o, buildId, h } = await headSetup();
+  assertEquals((await h(req({ buildId, event: 'finished', ok: false, summary: 'tests failed' }))).status, 200);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title]), [['build_failed', `Full build head start failed: #${o.number}`]]);
+  assertEquals(o.stage, 'full_build');
+});

@@ -1,6 +1,6 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
 import { dbFromEnv, type AlertKind, type BuildRow, type Deps, type FinishOutcome, type MockupResult, type OrderRow } from '../_shared/db.ts';
-import { requireStudio, previewUrlOk, alertTitle, FAILED_TITLE } from '../_shared/studio.ts';
+import { requireStudio, previewUrlOk, alertTitle, failedTitle, headStartReadyTitle } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { raiseAlert } from '../_shared/alerts.ts';
 import { sendEmail } from '../_shared/email.ts';
@@ -17,14 +17,17 @@ const MODELS = /^[a-z0-9.,-]{0,80}$/;
 const MAX_COST_USD = 100;
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
-/** The owner's alert for a finish_build result: [kind, title head], or null (the client hears instead, or nothing). */
-function ownerAlert(result: FinishOutcome, build: BuildRow): [AlertKind, string] | null {
+/** The owner's alert for a finish_build result: [kind, title], or null (the client hears instead, or nothing). */
+function ownerAlert(result: FinishOutcome, build: BuildRow, o: OrderRow): [AlertKind, string] | null {
+  const titled = (head: string) => alertTitle(build.kind, head, o);
   switch (result) {
-    case 'testing': return ['build_ready', 'Preview ready'];
-    case 'sketch_ready': return ['build_ready', 'Preview ready']; // the Clickable preview: "Preview ready: #<n>" (alertTitle)
-    case 'round_testing': return ['build_ready', 'Round preview ready'];
-    case 'handover_ready': return ['handover_ready', 'Handover ready'];
-    case 'reverted': return ['build_failed', FAILED_TITLE[build.kind]];
+    case 'testing': return ['build_ready', titled('Preview ready')];
+    case 'sketch_ready': return ['build_ready', titled('Preview ready')]; // the Clickable preview: "Preview ready: #<n>"
+    case 'round_testing': return ['build_ready', titled('Round preview ready')];
+    case 'handover_ready': return ['handover_ready', titled('Handover ready')];
+    // the robot's head start on the full version (0043): the owner reviews it; nothing goes to the client by itself
+    case 'full_ready': return ['build_ready', headStartReadyTitle(o.number)];
+    case 'reverted': return ['build_failed', failedTitle(build, o)];
     default: return null;
   }
 }
@@ -118,6 +121,10 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  *       commit is 40 hex characters; summary is up to 200 characters. finish_build's result decides the effect:
  *         testing, round_testing  build_ready alert          delivered        app_delivered email and text
  *         sketch_ready            build_ready alert "Preview ready: #<n>" (orders.sketch_url set; the stage stays)
+ *         full_ready              the robot's head start on the full version (0043): build_ready alert "Full build head
+ *                                 start ready: #<n> — review it, then send the halfway check"; nothing to the client, no
+ *                                 auto-send (the owner reviews it and sends the halfway check); a failed one rings
+ *                                 build_failed "Full build head start failed: #<n>"
  *         handover_ready          handover_ready alert       round_delivered  round_delivered email and text
  *         reverted (any kind)     build_failed alert         complete         app_handover email and text (+ handover_extra)
  *       A failed sketch's alert is "Preview failed: #<n>" (the stage stays, the last good sketch is kept).
@@ -196,12 +203,11 @@ export function makeHandler(deps: Deps) {
       : { ok: b.ok, previewUrl, commit, summary: (b.summary as string | undefined) ?? null, ...(mockup ? { mockup } : {}) });
     if (result === 'already') return json({ already: true }, 200, origin);
 
-    const alert = ownerAlert(result, build);
+    const alert = ownerAlert(result, build, o);
     if (alert) {
-      const [kind, head] = alert;
+      const [kind, title] = alert;
       await raiseAlert(deps, {
-        orderId: o.id, kind, dedupeKey: `${kind}:${buildId}`, order: { number: o.number, plan: o.plan },
-        title: alertTitle(build.kind, head, o),
+        orderId: o.id, kind, dedupeKey: `${kind}:${buildId}`, order: { number: o.number, plan: o.plan }, title,
       }).catch(() => console.warn('alert_failed', kind));
     }
     await clientEffect(deps, result, o.id, build);

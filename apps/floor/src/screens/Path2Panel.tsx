@@ -1,7 +1,7 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
-import { ownerFetch, OwnerError, type OwnerOrder, type OwnerPath2 } from '../api.ts';
-import { failWords, shortDate, stamp } from './parts.tsx';
+import { ownerFetch, OwnerError, type OwnerOrder, type OwnerPath2, type Path2HeadStart } from '../api.ts';
+import { BUILD_ERROR, failWords, shortDate, stamp } from './parts.tsx';
 
 /** Each job state in a few words (the fold's summary and the panel's state line). */
 const STATE_WORDS: Record<OwnerPath2['state'], string> = {
@@ -44,8 +44,16 @@ const STOPPED_AT: Record<NonNullable<OwnerPath2['stoppedFrom']>, string> = {
 const stateWords = (p: OwnerPath2) => (p.state === 'stopped' && p.stoppedFrom
   ? `Client stopped the build ${STOPPED_AT[p.stoppedFrom]} — send them what's built so far` : STATE_WORDS[p.state]);
 
-/** The Full build fold's summary: the job's state, or '' when there is none. */
-export const path2Summary = (p: OwnerPath2 | null | undefined) => (p ? SHORT_WORDS[p.state] ?? STATE_WORDS[p.state] : '');
+/** The Full build fold's summary: the job's state (in progress: and the robot's head start), or '' when there is none. */
+export const path2Summary = (p: OwnerPath2 | null | undefined) => {
+  if (!p) return '';
+  const h = p.headStart;
+  if (p.state === 'in_progress' && h) {
+    if (h.status === 'starting' || h.status === 'running') return 'In progress: the robot is building';
+    if (h.status === 'ok') return 'In progress: head start ready';
+  }
+  return SHORT_WORDS[p.state] ?? STATE_WORDS[p.state];
+};
 
 type Action = 'path2_start' | 'path2_halfway' | 'path2_deliver' | 'path2_cancel';
 
@@ -63,6 +71,42 @@ const STOPPED_MEANWHILE = "The client stopped the build before the halfway email
 
 /** The states where the job no longer moves (no slots line, no finish date). */
 const ENDED: readonly OwnerPath2['state'][] = ['complete', 'stopped', 'cancelled'];
+
+/** Head starts in all an order may have (SQL start_build, 0043). */
+const HEAD_START_MAX = 3;
+const HEAD_START_ERROR: Record<string, string> = {
+  ...BUILD_ERROR,
+  wrong_stage: "The head start runs only while the full build is in progress (first half paid). Look again.",
+  limit: 'Three head starts already ran for this order: build the rest by hand.',
+  // the plan comes with the brief and can't be changed at this stage
+  no_plan: "This order has no build plan (it comes with the brief), so the robot can't start. Build it by hand.",
+};
+const headRunning = (h: Path2HeadStart | null | undefined) => !!h && (h.status === 'starting' || h.status === 'running');
+
+/** The head start's state in a few words: running, ready (with the robot's summary), failed or stopped. */
+function headWords(h: Path2HeadStart): string {
+  const by = h.startedBy === 'auto' ? 'started automatically' : 'started by you';
+  if (headRunning(h)) return `Robot head start: building${h.startedAt ? ` since ${stamp(h.startedAt)}` : ''} · ${by}`;
+  if (h.status === 'ok') return `Robot head start ready${h.finishedAt ? ` ${stamp(h.finishedAt)}` : ''}: review it, then send the halfway check`;
+  if (h.status === 'stopped') return 'Robot head start stopped';
+  return `Robot head start failed${h.summary ? `: ${h.summary}` : ''}`;
+}
+
+/**
+ * The halfway check's fields as the head start filled them (0043): only fields still empty are filled, so the owner's
+ * own words are never overwritten; one item a line.
+ */
+export function prefilled(
+  now: { preview: string; built: string; left: string }, h: Path2HeadStart | null | undefined,
+): { preview: string; built: string; left: string } {
+  const f = h?.status === 'ok' ? h.prefill : null;
+  if (!f) return now;
+  return {
+    preview: now.preview.trim() ? now.preview : f.previewUrl,
+    built: now.built.trim() ? now.built : f.done.join('\n'),
+    left: now.left.trim() ? now.left : f.left.join('\n'),
+  };
+}
 
 /** A dollar amount as the quote shows it ($135.00). */
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -87,6 +131,17 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const [left, setLeft] = useState('');
   const [appUrl, setAppUrl] = useState('');
   const ids = { preview: useId(), built: useId(), left: useId(), app: useId() };
+  const head = p?.headStart ?? null;
+  // a finished head start fills the halfway check once (fields the owner already typed are kept)
+  const fillKey = head?.status === 'ok' && head.prefill ? head.id : null;
+  useEffect(() => {
+    if (fillKey === null) return;
+    const next = prefilled({ preview, built, left }, head);
+    setPreview(next.preview);
+    setBuilt(next.built);
+    setLeft(next.left);
+    // only when a new head start becomes ready, not on every keystroke
+  }, [fillKey]);
   if (!p || !path2Shown(order)) return null;
 
   const slotsLine = s ? `${s.busy} of ${s.slots} jobs in progress` : null;
@@ -119,6 +174,25 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     }
   };
 
+  /** Robot head start (owner-build head_start, 0043): a robot build of the full version; the order reloads after. */
+  const startHead = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      await ownerFetch('owner-build', { body: JSON.stringify({ orderId: order.order.id, action: 'head_start' }) });
+      setDone("Head start started. You'll get an alert when it's ready to review.");
+      await onChanged();
+    } catch (e) {
+      setError(e instanceof OwnerError && HEAD_START_ERROR[e.code] ? HEAD_START_ERROR[e.code]! : failWords(e));
+      if (e instanceof OwnerError && e.status === 409) await onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const canHead = p.state === 'in_progress' && !headRunning(head) && (head?.count ?? 0) < HEAD_START_MAX;
+
   const canCancel = p.state === 'offered' || p.state === 'queued' || p.state === 'awaiting_first';
   const cancelLabel = p.state === 'offered' ? 'Withdraw the offer' : 'Cancel the full build';
   const cancelQuestion = p.state === 'offered'
@@ -146,6 +220,19 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
           <ul className="fl-path2__items">{p.halfway.left.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </div>
       )}
+      {head && (
+        <div className="fl-path2__head" aria-label="Robot head start">
+          <p className="nw-sm"><b>{headWords(head)}</b>
+            {head.status === 'ok' && head.previewUrl && <>{' · '}
+              <a href={head.previewUrl} target="_blank" rel="noopener noreferrer">Open the head start preview</a></>}
+          </p>
+          {head.status === 'ok' && head.summary && <p className="nw-sm">{head.summary}</p>}
+          {head.status === 'ok' && p.state === 'in_progress' && (
+            <p className="nw-sm">Nothing goes to the client by itself. Check it, then send the halfway check below (it's filled in from
+              the head start; change anything you like).</p>
+          )}
+        </div>
+      )}
       {p.appUrl && <p className="nw-sm">Finished app: <a href={p.appUrl} target="_blank" rel="noopener noreferrer">{p.appUrl}</a></p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
       {error && <p className="nw-error" role="alert">{error}</p>}
@@ -160,6 +247,9 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
       ) : (
         <div className="fl-keys">
           {p.state === 'queued' && <Key act="click" tone="dark" disabled={busy} onPress={() => void run('path2_start')}>Start the build</Key>}
+          {canHead && (
+            <Key act="click" disabled={busy} onPress={() => void startHead()}>{head ? 'Run the head start again' : 'Robot head start'}</Key>
+          )}
           {p.state === 'in_progress' && (
             <div className="fl-path2__form" role="group" aria-label="The halfway check">
               <p className="nw-sm">At the halfway point, send the client a working preview and the plan for the rest. They pay the

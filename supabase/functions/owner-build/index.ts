@@ -36,6 +36,12 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       the queued and testing rounds (409 unruled while any of them has a flagged note without a ruling). Before the
  *       dispatch the order's build_ready, build_failed and round_received alerts are dismissed (RESOLVED_BY.build_started).
  *       200 { stage, buildId }.
+ *   'head_start' (+ optional note, up to 2 000 characters) Robot head start (0043): a robot build of the full version on
+ *       a Path 2 order (stage full_build) whose job is in progress, for a job the webhook could not start (or one already
+ *       in progress before the head start existed, or to build it again with a note). 409 wrong_stage unless the order is
+ *       at full_build (and from start_build while the job is not in progress), no_plan, busy, limit (three head starts in
+ *       all). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
+ *       Dismisses as start. 200 { buildId }.
  *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId };
  *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts).
  *   'close'    close_job (Close job), then the handover build starts when no round is open. close_job's 'already' also
@@ -85,6 +91,16 @@ export function makeHandler(deps: Deps) {
       const kind: StudioKind = o.stage === 'delivered' ? 'round' : 'build';
       if (kind === 'round' && (await unruled(deps, orderId))) return json({ error: 'unruled' }, 409, origin);
       return run(kind, note, dismiss(deps, orderId, RESOLVED_BY.build_started, 'build_started'), withStage);
+    }
+
+    if (b.action === 'head_start') {
+      if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return bad();
+      const note = typeof b.note === 'string' && b.note.trim() !== '' ? b.note.trim() : null;
+      const o = await deps.db.getOrder(orderId);
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      if (o.stage !== 'full_build') return json({ error: 'wrong_stage' }, 409, origin);
+      return run('build', note, dismiss(deps, orderId, RESOLVED_BY.build_started, 'build_started'),
+        async (buildId) => json({ buildId }, 200, origin));
     }
 
     if (b.action === 'deliver') {

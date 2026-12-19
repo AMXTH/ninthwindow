@@ -1,4 +1,4 @@
-import type { BuildKind, Deps, StartOutcome } from './db.ts';
+import { type BuildKind, type BuildRow, type Deps, isHeadStart, type StartOutcome } from './db.ts';
 import { raiseAlert } from './alerts.ts';
 import { json } from './http.ts';
 import { secretMatches } from './cron.ts';
@@ -23,6 +23,15 @@ export function alertTitle(kind: BuildKind, head: string, o: { number: number; p
   return (kind === 'sketch' || kind === 'mockup' ? `${head}: #${o.number}` : `${head}: #${o.number} ${o.plan ?? ''}`).trimEnd();
 }
 export const SLUG = /^nw-[a-z]{10}$/;
+
+/** The owner's alerts for the robot's head start on the full version (0043): ready (build_ready) and failed (build_failed). */
+export const headStartReadyTitle = (n: number) => `Full build head start ready: #${n} — review it, then send the halfway check`;
+export const headStartFailedTitle = (n: number) => `Full build head start failed: #${n}`;
+
+/** The build_failed alert title for a build: a head start says so; every other build as alertTitle with FAILED_TITLE. */
+export function failedTitle(b: Pick<BuildRow, 'kind' | 'from_stage'>, o: { number: number; plan: string | null }): string {
+  return isHeadStart(b) ? headStartFailedTitle(o.number) : alertTitle(b.kind, FAILED_TITLE[b.kind], o);
+}
 
 /**
  * A preview address the robot may report: https, the order's own slug on pages.dev, optionally one subdomain (a deploy
@@ -102,9 +111,10 @@ export async function startAndDispatch(
   if (result === 'already') return { outcome: 'dispatch_failed', buildId, alertKey: null };
   const alertKey = `build_failed:${buildId}`;
   const o = await deps.db.getOrder(orderId);
+  const row = await deps.db.getBuild(buildId).catch(() => null);
   await raiseAlert(deps, {
     orderId, kind: 'build_failed', dedupeKey: alertKey, order: o ? { number: o.number, plan: o.plan } : null,
-    ...(o ? { title: alertTitle(kind, FAILED_TITLE[kind], o) } : {}),
+    ...(o ? { title: failedTitle(row ?? { kind, from_stage: '' }, o) } : {}),
   }).catch(() => console.warn('alert_failed', 'build_failed'));
   return { outcome: 'dispatch_failed', buildId, alertKey };
 }

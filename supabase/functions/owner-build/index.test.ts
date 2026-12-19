@@ -423,3 +423,44 @@ Deno.test('owner-build: a refused sketch dispatch is 502; the stage stays and "P
   assertEquals([res.status, await res.json(), o.stage, s.db.builds[0].status], [502, { error: 'dispatch_failed' }, 'submitted', 'failed']);
   assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title]), [['build_failed', 'Preview failed: #1006']]);
 });
+
+// ---- 0043: Robot head start on the Path 2 panel ----
+
+async function fullOrder(s: ReturnType<typeof setupOwner>, state = 'in_progress') {
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released', build_plan: 'Make it blue' });
+  await s.db.offerPath2(o.id, 1, { totalCents: 26900, halfCents: 13500, kind: 'full', items: [] } as never, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = state;
+  return o;
+}
+
+Deno.test('owner-build: head_start starts a robot build of the full version on a job in progress; the stage stays', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const o = await fullOrder(s);
+  const h = makeHandler(s.deps);
+  const res = await h(ownerReq({ orderId: o.id, action: 'head_start', note: ' Add sharing ' }));
+  assertEquals([res.status, await res.json()], [200, { buildId: 1 }]);
+  assertEquals([o.stage, s.db.builds[0].kind, s.db.builds[0].from_stage, s.db.builds[0].started_by, s.db.builds[0].note],
+    ['full_build', 'build', 'full_build', 'owner', 'Add sharing']);
+  assertEquals(ghCalls(s).length, 1);
+  assertEquals([(await h(ownerReq({ orderId: o.id, action: 'head_start' }))).status], [409]);
+});
+
+Deno.test('owner-build: head_start is wrong_stage off full_build or before the first half; a refused dispatch is 502 with the head start title', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const h = makeHandler(s.deps);
+  const path1 = await approved(s);
+  const early = await fullOrder(s, 'awaiting_first');
+  for (const o of [path1, early]) {
+    const res = await h(ownerReq({ orderId: o.id, action: 'head_start' }));
+    assertEquals([res.status, await res.json()], [409, { error: 'wrong_stage' }]);
+  }
+  assertEquals([path1.stage, s.db.builds.length], ['approved', 0]);
+  assertEquals((await h(ownerReq({ orderId: path1.id, action: 'head_start', note: 5 }))).status, 400);
+
+  const s2 = setupOwner({ env: ENV, other: gh(401) });
+  const o = await fullOrder(s2);
+  const res = await makeHandler(s2.deps)(ownerReq({ orderId: o.id, action: 'head_start' }));
+  assertEquals([res.status, await res.json()], [502, { error: 'dispatch_failed' }]);
+  assertEquals(o.stage, 'full_build');
+  assertEquals(s2.db.ownerAlerts.map((a) => a.title), [`Full build head start failed: #${o.number}`]);
+});

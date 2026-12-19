@@ -1,5 +1,6 @@
 import { endpoint, json, readJson, clientIp } from '../_shared/http.ts';
-import { dbFromEnv, handoverZipPath, type BriefDeck, type BriefDraftRow, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
+import { dbFromEnv, handoverZipPath, isHeadStart, type BriefDeck, type BriefDraftRow, type BuildRow, type Deps, type NoteRow, type OrderRow } from '../_shared/db.ts';
+import { fullBuildPlan, fullScope } from '../_shared/headStart.ts';
 import { requireStudio } from '../_shared/studio.ts';
 import { rateLimit } from '../_shared/guard.ts';
 import { photoPaths, refLinks } from '../_shared/orderRefs.ts';
@@ -44,6 +45,10 @@ function versions(builds: BuildRow[], beforeId: number) {
  *            houseStyle, fromSketch[, sketchNotes] }: houseStyle is docs/house-style.md (R1, for .studio/inputs/house-style.md);
  *            firstBuild is true until a build, round, deliver or handover was ok (a sketch is not a build); fromSketch is
  *            true on a first build after an ok sketch (the robot starts from the sketch's code, not the template).
+ *            The robot's head start on the full version (0043: a build started at stage full_build) answers as a build,
+ *            with headStart: true and a buildPlan of the brief's build plan plus a "## Full version: also build" section
+ *            listing what the full version adds (headStart.ts fullExtras: the job's quote items; on a full version
+ *            also the deck's full.adds and the brief's "Later, if you want it" items); no section when there are none.
  *   sketch   (the Clickable preview, plan 3a-3 §5) as build without fromSketch, kind 'sketch'; firstBuild is true until
  *            an earlier sketch was ok (Make again changes it); sendBackNote is the Make again note.
  *   round    as build without fromSketch, plus { roundNumbers, notes: [{ round, text, kind }], notePhotos: [{ name, url }] }: the rounds the
@@ -167,13 +172,22 @@ async function buildAnswer(deps: Deps, o: OrderRow, build: BuildRow, draft?: Bri
   return {
     buildId: build.id, kind: build.kind, slug: o.app_slug, plan: o.plan, firstBuild,
     brief: draft ? { markdown: draft.brief_md ?? null, pdfUrl: null } : { markdown: latest?.markdown ?? null, pdfUrl },
-    buildPlan: (draft ? draft.build_plan : o.build_plan) ?? '', sendBackNote: build.note,
+    buildPlan: await planFor(deps, o, build, (draft ? draft.build_plan : o.build_plan) ?? ''), sendBackNote: build.note,
     refs: refs.filter((r) => r !== null),
     links: refLinks(o.answers),
     houseStyle: HOUSE_STYLE,
     ...(build.kind === 'build' ? await sketchPart(deps, o, build, firstBuild) : {}),
+    ...(isHeadStart(build) ? { headStart: true } : {}),
     ...(draft ? { deck: await robotDeck(deps, o, draft), draftId: draft.id } : {}),
   };
+}
+
+/** The build plan the robot gets: as stored, and on a head start with the full version's extras after it. */
+async function planFor(deps: Deps, o: OrderRow, build: BuildRow, plan: string): Promise<string> {
+  if (!isHeadStart(build)) return plan;
+  const job = await deps.db.path2Job(o.id);
+  if (!job) return plan;
+  return fullBuildPlan(plan, (await fullScope(deps, o, job)).extras);
 }
 
 /**

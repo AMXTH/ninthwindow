@@ -1,5 +1,5 @@
 import { json } from '../_shared/http.ts';
-import { type AlertKind, dbFromEnv, type Deps, type OrderDue } from '../_shared/db.ts';
+import { type AlertKind, dbFromEnv, type Deps, isHeadStart, type OrderDue } from '../_shared/db.ts';
 import { secretMatches } from '../_shared/cron.ts';
 import { deliverAlert, raiseAlert, RESOLVED_BY } from '../_shared/alerts.ts';
 import { createStripe, StripeError } from '../_shared/stripe.ts';
@@ -8,7 +8,7 @@ import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { orderLink } from '../_shared/orders.ts';
 import { draftFailedAlert, kickInBackground, laterItems, oneLine } from '../_shared/briefDraft.ts';
 import { MAX_QUOTE_ITEMS, type QuoteBody, sendBrief } from '../_shared/sendBrief.ts';
-import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
+import { alertTitle, dispatchCleanup, FAILED_TITLE, headStartFailedTitle, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 /**
  * POST, called every hour at minute 41 by pg_cron + pg_net (migration 0013, invoke_hourly) with the header
@@ -35,7 +35,8 @@ import { alertTitle, dispatchCleanup, FAILED_TITLE, startAndDispatch, type Studi
  *               A Stripe or database failure leaves the order for the next hour (failed).
  *   staleBuilds failStaleBuilds(3): a build with no report from the robot after 3 h is failed (no_report; the stage goes
  *               back) and rings build_failed, "Build failed: #<n> <plan> (no report)", build_failed:<buildId>; a sketch's
- *               says "Preview failed: #<n> (no report)" (its stage never moved).
+ *               says "Preview failed: #<n> (no report)" (its stage never moved), a head start (0043) "Full build head
+ *               start failed: #<n> (no report)" (its stage never moved either).
  *   autoBuild   each approved order past settings.auto_build_hours with no build yet (autoBuildCandidates): with a build
  *               plan it is started (by 'auto') and dispatched, build_auto:<buildId> "Auto-build started: #<n> <plan>"; a
  *               refused dispatch finishes the build as failed (stage back to approved) and rings build_failed. Without a
@@ -277,12 +278,14 @@ const STALE_HOURS = 3;
 async function staleBuilds(deps: Deps, run: Run) {
   const rows = await deps.db.failStaleBuilds(STALE_HOURS);
   // A sketch's or a mockup's row says so ("Preview failed: #<n>", "Mockup failed: #<n>"); a failed lookup falls back to the build wording.
-  const kinds = await Promise.all(rows.map((b) => deps.db.getBuild(b.buildId).then((x) => x?.kind ?? 'build', () => 'build' as const)));
+  // A head start (0043) says "Full build head start failed: #<n> (no report)".
+  const found = await Promise.all(rows.map((b) => deps.db.getBuild(b.buildId).catch(() => null)));
   return raiseAll(deps, run, rows.map((b, i) => {
-    const k = kinds[i];
+    const k = found[i]?.kind ?? 'build';
     return {
       orderId: b.orderId, kind: 'build_failed' as AlertKind, dedupeKey: `build_failed:${b.buildId}`, order: { number: b.number, plan: b.plan },
       title: k === 'sketch' || k === 'mockup' ? `${alertTitle(k, FAILED_TITLE[k], b)} (no report)`
+        : found[i] && isHeadStart(found[i]) ? `${headStartFailedTitle(b.number)} (no report)`
         : `${`Build failed: #${b.number} ${b.plan ?? ''}`.trimEnd()} (no report)`,
     };
   }));

@@ -1079,3 +1079,68 @@ Deno.test('path2 half: a malformed session (not paid, no order id) is rejected f
   assertEquals(s.db.orderEvents.filter((e) => e.kind === 'checkout_rejected').map((e) => e.detail.reason), ['path2_not_paid', 'path2_order']);
   assertEquals(s.db.orders.length, 1);
 });
+
+// ---------- 0043: the robot's head start once the first half is paid ----------
+
+/** setup's deps with the studio configured; GitHub answers `gh` (204: dispatched). */
+function withStudio(s: ReturnType<typeof setup>, gh = 204) {
+  const dispatches: string[] = [];
+  const f = ((url: string, init?: RequestInit) => {
+    if (url.startsWith('https://api.github.com/')) {
+      dispatches.push(url);
+      return Promise.resolve(new Response(null, { status: gh }));
+    }
+    return s.deps.fetch(url, init);
+  }) as typeof fetch;
+  const env = (k: string) => ({ STUDIO_REPO: 'acme/studio', STUDIO_GITHUB_TOKEN: 'ghp_x' } as Record<string, string>)[k] ?? s.deps.env(k);
+  return { deps: { ...s.deps, fetch: f, env }, dispatches };
+}
+
+Deno.test('path2 first half paid starts the robot\'s head start (by auto, stage stays full_build); a replay starts no second', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  o.build_plan = '## Screens';
+  const w = withStudio(s);
+  assertEquals((await deliver(w.deps, event('evt_h1', 'checkout.session.completed', half(o.id, 'first', 13500)))).status, 200);
+  const builds = s.db.builds.filter((b) => b.order_id === o.id);
+  assertEquals(builds.map((b) => [b.kind, b.from_stage, b.started_by, b.status]), [['build', 'full_build', 'auto', 'starting']]);
+  assertEquals(w.dispatches, ['https://api.github.com/repos/acme/studio/actions/workflows/build.yml/dispatches']);
+  assertEquals(o.stage, 'full_build');
+  // the same event again, and a new event for the same half: no second head start
+  await deliver(w.deps, event('evt_h1b', 'checkout.session.completed', half(o.id, 'first', 13500)));
+  assertEquals(s.db.builds.filter((b) => b.order_id === o.id).length, 1);
+  assertEquals(w.dispatches.length, 1);
+});
+
+Deno.test('path2 head start refused (no build plan) or not dispatched: the payment still lands, 200; a refused dispatch rings build_failed', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_first');
+  o.build_plan = null;
+  const w = withStudio(s);
+  const logs = await captureLogs(async () => {
+    assertEquals((await deliver(w.deps, event('evt_h2', 'checkout.session.completed', half(o.id, 'first', 13500)))).status, 200);
+  });
+  assert(logs.includes('head_start_skipped no_plan'), logs);
+  assertEquals(s.db.path2Jobs.find((j) => j.order_id === o.id)!.state, 'in_progress');
+  assertEquals(s.db.builds.length, 0);
+
+  const s2 = setup();
+  const o2 = await path2Order(s2, 'awaiting_first');
+  o2.build_plan = '## Screens';
+  const w2 = withStudio(s2, 500);
+  assertEquals((await deliver(w2.deps, event('evt_h3', 'checkout.session.completed', half(o2.id, 'first', 13500)))).status, 200);
+  assertEquals(s2.db.path2Jobs.find((j) => j.order_id === o2.id)!.state, 'in_progress');
+  assertEquals(s2.db.builds.map((b) => [b.status, b.summary]), [['failed', 'dispatch_failed']]);
+  assertEquals(o2.stage, 'full_build');
+  assertEquals(s2.db.ownerAlerts.filter((a) => a.kind === 'build_failed').map((a) => a.title), [`Full build head start failed: #${o2.number}`]);
+});
+
+Deno.test('path2 second half paid starts no head start', async () => {
+  const s = setup();
+  const o = await path2Order(s, 'awaiting_second');
+  o.build_plan = '## Screens';
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.first_paid_at = '2026-12-01T10:00:00.000Z';
+  const w = withStudio(s);
+  await deliver(w.deps, event('evt_h4', 'checkout.session.completed', half(o.id, 'second', 13400)));
+  assertEquals([s.db.builds.length, w.dispatches.length], [0, 0]);
+});

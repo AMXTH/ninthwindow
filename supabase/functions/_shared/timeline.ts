@@ -41,12 +41,15 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'stuck_hold_orphaned': return 'Stuck: a hold could not be cancelled';
     case 'build_plan_saved': return 'Build plan saved';
     case 'build_started': {
-      const what = detail.kind === 'sketch' ? 'Preview' : detail.kind === 'mockup' ? 'Mockup' : 'Build';
+      // 0043: the robot's head start on the full version (a build started at stage full_build)
+      const what = detail.head_start === true ? 'Robot head start on the full version'
+        : detail.kind === 'sketch' ? 'Preview' : detail.kind === 'mockup' ? 'Mockup' : 'Build';
       const by = detail.by === 'auto' ? 'automatically' : detail.by === 'owner' ? 'by you' : null;
       return by ? `${what} started ${by}` : `${what} started`;
     }
-    case 'build_ok': return 'Build finished: the preview is ready';
-    case 'build_failed': return 'Build failed';
+    case 'build_ok': return detail.head_start === true ? 'Robot head start ready: review it, then send the halfway check'
+      : 'Build finished: the preview is ready';
+    case 'build_failed': return detail.head_start === true ? 'Robot head start failed' : 'Build failed';
     case 'build_stopped': return detail.kind === 'sketch' ? 'Preview stopped' : detail.kind === 'mockup' ? 'Mockup stopped' : 'Build stopped';
     case 'build_dropped': return 'Build dropped: the order moved on';
     // plan 3a-3: Claude's drafts, example briefs, the Clickable preview (a sketch) and its $20

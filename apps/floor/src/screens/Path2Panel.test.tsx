@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { OwnerError, type OwnerPath2 } from '../api.ts';
+import { OwnerError, type OwnerPath2, type Path2HeadStart } from '../api.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fetchMock = vi.fn();
 vi.mock('../api.ts', async (orig) => ({ ...(await orig<typeof import('../api.ts')>()), ownerFetch: (...a: unknown[]) => fetchMock(...a) }));
-const { Path2Panel, path2Shown, path2Summary } = await import('./Path2Panel.tsx');
+const { Path2Panel, path2Shown, path2Summary, prefilled } = await import('./Path2Panel.tsx');
 const { orderView } = await import('./fixtures.ts');
 
 const LINES = ['Claude build work: $15.00', 'Review and setup, 6 hours: $240.00', 'Margin (15%): $38.25',
@@ -59,7 +59,7 @@ describe('Path2Panel', () => {
       ['offered', ['Withdraw the offer']],
       ['queued', ['Start the build', 'Cancel the full build']],
       ['awaiting_first', ['Cancel the full build']],
-      ['in_progress', ['Send the halfway check']],
+      ['in_progress', ['Robot head start', 'Send the halfway check']],
       ['awaiting_second', []],
       ['finishing', ['Deliver the finished app']],
       ['complete', []],
@@ -169,6 +169,75 @@ describe('Path2Panel', () => {
     expect(host.textContent).toContain("Client stopped the build — send them what's built so far");
   });
 
+
+  // ---- 0043: the robot's head start ----
+  const head = (over: Partial<Path2HeadStart> = {}): Path2HeadStart => ({
+    id: 7, status: 'ok', startedBy: 'auto', previewUrl: 'https://b7.nw-abcdefghij.pages.dev', summary: 'Built the plant app',
+    startedAt: '2026-12-18T15:00:00Z', finishedAt: '2026-12-18T15:40:00Z', count: 1,
+    prefill: { previewUrl: 'https://b7.nw-abcdefghij.pages.dev', done: ['Built the plant app', 'Today screen'], left: ['Sign-in'] },
+    ...over,
+  });
+  const field = (label: string) => {
+    const l = [...host.querySelectorAll('label')].find((x) => x.textContent?.startsWith(label))!;
+    return host.querySelector(`#${CSS.escape(l.htmlFor)}`) as HTMLInputElement | HTMLTextAreaElement;
+  };
+
+  it('Robot head start: owner-build head_start, then the order reloads', async () => {
+    render(job('in_progress'));
+    await press('Robot head start');
+    expect(fetchMock).toHaveBeenCalledWith('owner-build', { body: JSON.stringify({ orderId: 'o1', action: 'head_start' }) });
+    expect(changed).toHaveBeenCalled();
+    expect(host.querySelector('[role=status]')?.textContent).toBe("Head start started. You'll get an alert when it's ready to review.");
+  });
+
+  it('Robot head start refused (409 limit) says so in plain words and reloads', async () => {
+    fetchMock.mockRejectedValue(new OwnerError(409, 'limit'));
+    render(job('in_progress'));
+    await press('Robot head start');
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('Three head starts already ran for this order: build the rest by hand.');
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('a running head start says so and offers no second; three in all is the most', () => {
+    render(job('in_progress', { headStart: head({ status: 'running', previewUrl: null, prefill: null }) }));
+    expect(host.textContent).toContain('Robot head start: building since');
+    expect(host.textContent).toContain('started automatically');
+    expect(keys()).toEqual(['Send the halfway check']);
+    render(job('in_progress', { headStart: head({ status: 'failed', summary: 'tests_failed', count: 3, prefill: null }) }));
+    expect(host.textContent).toContain('Robot head start failed: tests_failed');
+    expect(keys()).toEqual(['Send the halfway check']);
+    render(job('in_progress', { headStart: head({ status: 'failed', summary: null, prefill: null }) }));
+    expect(keys()).toEqual(['Run the head start again', 'Send the halfway check']);
+  });
+
+  it('a ready head start shows its preview and fills the halfway check, which still sends as the owner edits it', async () => {
+    fetchMock.mockResolvedValue({ state: 'awaiting_second', emailed: true });
+    render(job('in_progress', { headStart: head() }));
+    expect(host.querySelector('a[href="https://b7.nw-abcdefghij.pages.dev"]')?.textContent).toBe('Open the head start preview');
+    expect(host.textContent).toContain('Nothing goes to the client by itself.');
+    expect(field('Preview link').value).toBe('https://b7.nw-abcdefghij.pages.dev');
+    expect(field('Built so far').value).toBe('Built the plant app\nToday screen');
+    expect(field('Still to build').value).toBe('Sign-in');
+    await press('Send the halfway check');
+    expect(fetchMock).toHaveBeenCalledWith('owner-order', { body: JSON.stringify({
+      orderId: 'o1', action: 'path2_halfway', previewUrl: 'https://b7.nw-abcdefghij.pages.dev', done: 'Built the plant app\nToday screen',
+      left: 'Sign-in',
+    }) });
+  });
+
+  it('the fold summary says when the head start is building or ready', () => {
+    expect(path2Summary(job('in_progress', { headStart: head({ status: 'running' }) }))).toBe('In progress: the robot is building');
+    expect(path2Summary(job('in_progress', { headStart: head() }))).toBe('In progress: head start ready');
+    expect(path2Summary(job('in_progress', { headStart: head({ status: 'failed' }) }))).toBe('In progress');
+    expect(path2Summary(job('awaiting_second', { headStart: head() }))).toBe('Halfway check sent');
+  });
+
+  it('prefilled keeps what the owner typed and fills only empty fields from an ok head start', () => {
+    const now = { preview: '', built: 'My own words', left: ' ' };
+    expect(prefilled(now, head())).toEqual({ preview: 'https://b7.nw-abcdefghij.pages.dev', built: 'My own words', left: 'Sign-in' });
+    expect(prefilled(now, head({ status: 'failed', prefill: null }))).toBe(now);
+    expect(prefilled(now, null)).toBe(now);
+  });
 
   it('Cancel asks first, then sends path2_cancel; Keep it closes the question', async () => {
     fetchMock.mockResolvedValue({ state: 'cancelled' });

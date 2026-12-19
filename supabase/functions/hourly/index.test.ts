@@ -1345,3 +1345,23 @@ Deno.test('aiSpend: crossing 90% at once rings only the 90% warning; a new month
   await run(s);
   assertEquals(spendAlerts(s).map((a) => a.dedupe_key), ['ai_spend:90:2026-12', 'ai_spend:75:2027-01']);
 });
+
+// ---- 0043: the robot's head start on the full version ----
+Deno.test('hourly: a head start with no report after 3 h rings "Full build head start failed: #<n> (no report)"; nothing else starts or sends', async () => {
+  const s = setup();
+  const o = await seedOrder(s.db, { plan: 'basic', stage: 'full_build', payment_state: 'released', build_plan: 'p', number: 1009 });
+  await s.db.offerPath2(o.id, 1, { totalCents: 26900, halfCents: 13500, kind: 'full', items: [] } as never, '2026-12-19');
+  s.db.path2Jobs.find((j) => j.order_id === o.id)!.state = 'in_progress';
+  assertEquals((await s.db.startBuild(o.id, 'build', 'auto', null)).outcome, 'started');
+  s.db.builds[0].started_at = ago(4);
+  const r = await run(s);
+  assertEquals(r.body.steps.staleBuilds.raised, 1);
+  assertEquals([o.stage, s.db.builds[0].status], ['full_build', 'failed']);
+  assertEquals(s.db.ownerAlerts.map((a) => [a.kind, a.title]), [['build_failed', 'Full build head start failed: #1009 (no report)']]);
+  // a finished head start is never auto-built again, delivered or handed over
+  const again = await s.db.startBuild(o.id, 'build', 'owner', null);
+  await s.db.finishBuild(again.buildId!, { ok: true, previewUrl: 'https://b2.x.pages.dev', commit: null, summary: null });
+  await run(s);
+  assertEquals(s.db.builds.length, 2);
+  assertEquals(o.stage, 'full_build');
+});

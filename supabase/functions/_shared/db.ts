@@ -109,7 +109,9 @@ export interface BuildRow {
 export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
   | 'no_preview' | 'limit' | 'no_draft' | 'wrong_plan';
 export type FinishOutcome = 'testing' | 'round_testing' | 'delivered' | 'round_delivered' | 'handover_ready' | 'complete' | 'reverted' | 'already'
-  | 'sketch_ready' | 'mockup_ready';
+  | 'sketch_ready' | 'mockup_ready' | 'full_ready';
+/** The robot's head start on the full version (0043): a build of kind 'build' started at stage full_build. */
+export const isHeadStart = (b: Pick<BuildRow, 'kind' | 'from_stage'>) => b.kind === 'build' && b.from_stage === 'full_build';
 /** What a mockup run reports when it finished ok (0040): paths in the private `brief-mockups` bucket, and the checked theme. */
 export interface MockupResult { pdf: string; shots: string[]; theme: MockupTheme }
 export type RoundStatus = 'queued' | 'building' | 'testing' | 'delivered' | 'returned';
@@ -475,12 +477,14 @@ export interface Db {
   /** SQL start_build (0021, per kind in 0023): build -> stage building; round, deliver and handover leave the stage
    * (R3). busy while the order has an open build. A mockup (0040) needs `draftId`: the order's newest draft, ready, with
    * a deck (else no_draft), at stage submitted, on a $39 order (plan basic, else wrong_plan), at most 8 per order (limit);
-   * it sets the draft running. */
+   * it sets the draft running. A build at stage full_build (0043) is the robot's head start on the full version: the job
+   * in_progress (else wrong_stage), a build plan (no_plan), one by 'auto' or three in all (limit); the stage stays. */
   startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null, draftId?: number): Promise<{ outcome: StartOutcome; buildId: number | null }>;
   /** SQL build_run_started: starting -> running with the GitHub run id. False for any other status. */
   buildRunStarted(buildId: number, runId: number): Promise<boolean>;
   /** SQL finish_build (0023): the effect per kind (see FinishOutcome), 'reverted' on failure, or 'already' when the build
-   * was not open or the order left the build's stage (the build is then failed with 'stage_changed'). */
+   * was not open or the order left the build's stage (the build is then failed with 'stage_changed'). A head start (0043)
+   * is kept at full_build or complete: ok -> 'full_ready' (only the build row changes), failed -> 'reverted' (the stage stays). */
   finishBuild(buildId: number, r: { ok: boolean; previewUrl: string | null; commit: string | null; summary: string | null; mockup?: MockupResult }): Promise<FinishOutcome>;
   /** SQL mockup_due (0040): submitted, paid $39 orders (plan basic) whose newest draft is ready with a deck and has no mockup
    * yet, with no build open and fewer than 8 mockups; the 10-minute job starts one for each. dueAt (ISO) is the draft's
@@ -1698,8 +1702,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     const o = orders.find((x) => x.id === b.order_id)!;
     b.finished_at = now().toISOString();
     b.commit_sha = r.commit;
-    const draft = b.kind === 'mockup' ? { draft: b.draft_id } : {};
-    const need = b.kind === 'sketch' || b.kind === 'mockup' ? ['submitted', 'brief']
+    const head = isHeadStart(b);
+    const draft = b.kind === 'mockup' ? { draft: b.draft_id } : head ? { head_start: true } : {};
+    const need = b.kind === 'sketch' || b.kind === 'mockup' ? ['submitted', 'brief'] : head ? ['full_build', 'complete']
       : [b.kind === 'build' ? 'building' : b.kind === 'deliver' && b.purpose === 'first' ? 'testing' : 'delivered'];
     if (!need.includes(o.stage)) {
       b.status = 'failed';
@@ -1712,7 +1717,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     b.summary = r.summary;
     if (!r.ok) {
       b.status = 'failed';
-      if (b.kind === 'build') o.stage = b.from_stage;
+      if (b.kind === 'build' && !head) o.stage = b.from_stage;
       if (b.kind === 'round') {
         setRounds(b.round_ids, 'building', 'queued');
         planClock(o);
@@ -1727,8 +1732,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     b.preview_url = r.previewUrl;
     ev(o.id, b.kind === 'sketch' ? 'sketch_ok' : b.kind === 'mockup' ? 'mockup_ok' : 'build_ok', {
       build: buildId, kind: b.kind, purpose: b.purpose, preview_url: r.previewUrl, commit: r.commit,
-      ...(b.kind === 'mockup' ? { ...draft, shots: r.mockup?.shots.length ?? 0 } : {}),
+      ...(b.kind === 'mockup' ? { ...draft, shots: r.mockup?.shots.length ?? 0 } : draft),
     });
+    if (head) return 'full_ready'; // only the build row changes (0043)
     const t = now();
     if (b.kind === 'sketch') {
       o.sketch_url = r.previewUrl;
@@ -2392,7 +2398,13 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       if (o.payment_state === 'refunding') return no('busy'); // Cancel and refund in flight (0023)
       let roundIds: number[] = [];
       let purpose: DeliverPurpose | null = null;
-      if (kind === 'build') {
+      const head = kind === 'build' && o.stage === 'full_build';
+      if (head) {
+        // the robot's head start (0043): the job in progress, a plan, one by auto or three in all
+        if (path2Jobs.find((j) => j.order_id === orderId)?.state !== 'in_progress') return no('wrong_stage');
+        if ((o.build_plan ?? '').trim() === '') return no('no_plan');
+        if (builds.filter((b) => b.order_id === orderId && isHeadStart(b)).length >= (by === 'auto' ? 1 : 3)) return no('limit');
+      } else if (kind === 'build') {
         if (!['approved', 'testing'].includes(o.stage)) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');
       } else if (kind === 'sketch') {
@@ -2428,7 +2440,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
         draft_id: kind === 'mockup' ? draftId! : null,
       };
       builds.push(row);
-      if (kind === 'build') {
+      if (head) {
+        o.app_slug ??= newSlug();
+      } else if (kind === 'build') {
         o.stage = 'building';
         o.app_slug ??= newSlug();
       } else if (kind === 'sketch') {
@@ -2445,7 +2459,9 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       } else if (kind === 'handover') {
         o.closing_at ??= now().toISOString();
       }
-      ev(orderId, 'build_started', { build: row.id, kind, by, purpose, rounds: roundIds, ...(kind === 'mockup' ? { draft: draftId } : {}) });
+      ev(orderId, 'build_started', {
+        build: row.id, kind, by, purpose, rounds: roundIds, ...(kind === 'mockup' ? { draft: draftId } : {}), ...(head ? { head_start: true } : {}),
+      });
       return Promise.resolve({ outcome: 'started', buildId: row.id });
     },
     buildRunStarted(buildId, runId) {
