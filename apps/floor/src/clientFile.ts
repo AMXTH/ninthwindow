@@ -1,6 +1,7 @@
 import { PLAN_NAME, QUESTIONS, type PlanId } from '@ninthwindow/shared';
 import type { ClientExport, ClientExportDraft, ClientExportOrder } from './api.ts';
-import { dollars, stamp, STAGE_WORDS } from './screens/parts.tsx';
+import { dollars, stamp } from './screens/parts.tsx';
+import { STAGE_WORDS } from './screens/stages.ts';
 
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const when = (iso: string | null | undefined) => (iso ? esc(stamp(iso)) : '');
