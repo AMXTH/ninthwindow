@@ -73,7 +73,7 @@ async function saveOnce({ email, summary }: SaveOpts): Promise<SaveOutcome> {
         return { ok: false, error: err };
       }
       if ((err.status === 404 || err.status === 410) && f.resumeToken && attempt === 0) {
-        // The server no longer has this draft (deleted after 7 days): start a new one with the same answers.
+        // The server no longer has this draft (it stops opening after 7 days): start a new one with the same answers.
         // Its photos went with it.
         useFlow.getState().setResumeToken(null);
         useFlow.getState().setUploads([]);

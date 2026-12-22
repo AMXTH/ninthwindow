@@ -78,7 +78,7 @@ export function SaveSheet({ onClose }: { onClose: () => void }) {
           maxLength={254}
         />
         {error && <p id={errId} className="nw-error" role="alert">{error}</p>}
-        <p className="nw-sm">We'll keep this for 7 days.</p>
+        <p className="nw-sm">The link works for 7 days. If you don't order, we delete your answers within 14 days.</p>
         <div className="nw-row nw-sheet__keys">
           <Key className="nw-pill" act="click" onPress={onClose}>Not now</Key>
           <Pill tone="dark" className="nw-grow" disabled={busy} onPress={() => void submit()}>

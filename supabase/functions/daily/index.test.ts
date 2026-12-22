@@ -98,7 +98,7 @@ Deno.test('a 5.5-day-old draft with an email gets one reminder with its resume l
   assertEquals(s.mail.length, 1);
   assertEquals(s.mail[0].to, 'ann@example.com');
   assert(s.mail[0].body.includes(`https://ninthwindow.app/#resume-${await draftToken(TOKEN_SECRET, d.id)}`), s.mail[0].body);
-  assert(s.mail[0].body.includes('deleted in 2 days'));
+  assert(s.mail[0].body.includes('stops working in 2 days'));
   assertEquals(d.reminded_at, T0.toISOString());
   assertEquals(r.body.steps.reminders, { due: 1, sent: 1, skipped: 0, failed: 0, deferred: 0 });
   const again = await run(s);
