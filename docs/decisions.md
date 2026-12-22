@@ -587,6 +587,16 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Files first, then rows,** as for drafts and handover zips: a storage failure leaves the order for tomorrow. At most 50 orders a run, inside the 45 s budget, ahead of the orphan sweeps.
 - **Not covered:** the app's own code in the private studio repo, the client's emails in Resend and the owner's mailbox, and Supabase's backups until they roll over.
 
+## 2026-12-21: the Client data screen (Floor)
+
+- **Owner:** the privacy policy lets clients see, correct or delete what we hold, so there must be "a search and a couple of clicks". Orders → **Client data** (`#clients`), edge function `owner-client`, migration 0046.
+- **Search** by part of an email or name, or an order number. One person is everything under the same email: their orders, and answers they saved but never paid for. The words searched for are never logged.
+- **Get a copy** makes one web page with their photos and brief PDFs inside it, which the owner sends by hand. It leaves out Stripe ids, tokens and the owner's own notes (Redraft, Send back, rulings), and says that a log of steps exists. A file that cannot be added is counted on the screen and in the page.
+- **Correct details** changes the name, email and phone on all of their orders. A new phone number drops the consent to texts, which was given for the old one.
+- **Delete** (typed order number) works on a finished or closed order with no build running and no money moving; an open one must be closed or refunded first. It does what the 90-day clean-up does and also removes the name, email, phone and text consent. The payment record stays. If the app is still hosted it stays up until its end date, without the reminder email (there is no address left).
+- **By hand,** listed on the screen: Stripe's customer record, the inbox and Resend, the app's code in the studio repo, Supabase's backups.
+- `delete_client_data` (0045) does the same as before; both now share `wipe_client_content`.
+
 ## 2026-12-19: the newest draft is never left behind (Floor)
 
 The owner Redrafted a brief, liked draft 2, pressed Send, and draft 1 went out; afterwards draft 2 vanished from the Floor (drafts older than the last send are hidden). Cause: a new draft replaced the brief box only when both the brief and the Build plan box still held the earlier draft unedited, so a touched plan box kept draft 1's words in the box while the card's heading said "Draft 2"; Send then sent draft 1 (designed, with draft 1's pictures) without a word.

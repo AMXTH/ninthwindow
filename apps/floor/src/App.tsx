@@ -12,6 +12,7 @@ import { SignIn } from './screens/SignIn.tsx';
 import { Floor } from './screens/Floor.tsx';
 import { Orders } from './screens/Orders.tsx';
 import { Order } from './screens/Order.tsx';
+import { ClientData } from './screens/ClientData.tsx';
 import { Settings } from './screens/Settings.tsx';
 import { BottomBar } from './screens/parts.tsx';
 import { StillThere } from './screens/StillThere.tsx';
@@ -129,6 +130,7 @@ function Screen({ route }: { route: Route }) {
     case 'floor': return <Floor />;
     case 'orders': return <Orders />;
     case 'order': return <Order key={route.id} id={route.id} />;
+    case 'clients': return <ClientData />;
     case 'settings': return <Settings />;
   }
 }

@@ -8,6 +8,7 @@ describe('floor routes', () => {
     expect(parseRoute('#floor')).toEqual({ name: 'floor' });
     expect(parseRoute('#orders')).toEqual({ name: 'orders' });
     expect(parseRoute('#settings')).toEqual({ name: 'settings' });
+    expect(parseRoute('#clients')).toEqual({ name: 'clients' });
     expect(parseRoute(`#order-${ID}`)).toEqual({ name: 'order', id: ID });
   });
 
@@ -28,7 +29,7 @@ describe('floor routes', () => {
   });
 
   it('writes each route back the same way', () => {
-    for (const h of ['#floor', '#orders', '#orders-brief', '#settings', `#order-${ID}`]) expect(hrefOf(parseRoute(h))).toBe(h);
+    for (const h of ['#floor', '#orders', '#orders-brief', '#clients', '#settings', `#order-${ID}`]) expect(hrefOf(parseRoute(h))).toBe(h);
   });
 
   it('says when the address should be tidied, but never while it still holds a sign-in link', () => {
