@@ -106,6 +106,32 @@ export type OrderRow = {
   closing?: boolean;
 };
 
+/** owner-client { search }: a person, their orders and any answers they saved but never paid for. */
+export type ClientFound = {
+  firstName: string; email: string | null; phone: string | null;
+  orders: { id: string; number: number; stage: Stage; createdAt: string; erased: boolean; canErase: boolean }[];
+  drafts: { id: string; createdAt: string }[];
+};
+type ClientAsked = {
+  email: string | null; phone: string | null; createdAt: string | null; source: string | null; answers: unknown;
+  summary: { title: string; text: string; note: string }[]; links: { url: string; note: string }[];
+  /** Signed links, good for minutes. `missing`: files the server could not link. */
+  photos: string[]; missing: number;
+};
+export type ClientExportDraft = ClientAsked;
+export type ClientExportOrder = ClientAsked & {
+  number: number; firstName: string | null; textsAgreedAt: string | null; plan: string | null; stage: Stage; paymentState: string | null;
+  feeCents: number | null; holdCents: number | null; totalCents: number | null;
+  approvedAt: string | null; deliveredAt: string | null; hostedUntil: string | null; appUrl: string | null;
+  briefs: { version: number; createdAt: string; markdown: string | null; pdfUrl: string | null }[];
+  drafts: { n: number; createdAt: string; brief: string }[]; buildPlan: string | null;
+  quote: { items: string[]; totalCents: number; state: string } | null;
+  rounds: { number: number; sentAt: string; rawWords: string | null; notes: { text: string; photoUrl: string | null }[] }[];
+  builds: { at: string; summary: string }[];
+};
+/** owner-client { export } */
+export type ClientExport = { orders: ClientExportOrder[]; drafts: ClientExportDraft[] };
+
 export type DraftStatus = 'queued' | 'running' | 'ready' | 'failed';
 /** One of Claude's drafts of an order's brief (owner-order, plan 3a-3). */
 export type BriefDraft = {

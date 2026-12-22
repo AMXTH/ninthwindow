@@ -160,9 +160,9 @@ export const Chevron = () => (
   </svg>
 );
 
-/** The bottom bar: Floor and Orders only (Settings is the gear on the Floor). An order counts as Orders. */
+/** The bottom bar: Floor and Orders only (Settings is the gear on the Floor). An order, and Client data, count as Orders. */
 export function BottomBar({ route }: { route: Route }) {
-  const at = route.name === 'order' ? 'orders' : route.name;
+  const at = route.name === 'order' || route.name === 'clients' ? 'orders' : route.name;
   return (
     <nav className="fl-bar" aria-label="Screens">
       <a href="#floor" className="fl-bar__tab" aria-current={at === 'floor' ? 'page' : undefined}><HomeIcon /><span>Floor</span></a>

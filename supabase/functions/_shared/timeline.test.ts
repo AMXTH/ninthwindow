@@ -92,3 +92,10 @@ Deno.test('timeline: the robot\'s head start on the full version (0043) says so'
 Deno.test('timelineText: the 90-day clean-up in words', () => {
   assertEquals(timelineText('client_data_deleted', { briefs: 1, drafts: 2, notes: 3 }), 'Answers, brief, photos and notes deleted (90 days after the end)');
 });
+
+Deno.test('timelineText: the Client data screen in words', () => {
+  assertEquals(timelineText('client_data_deleted', { by: 'request' }), 'Answers, brief, photos and notes deleted (the client asked)');
+  assertEquals(timelineText('client_erased', {}), "Client's name and contact details deleted (they asked)");
+  assertEquals(timelineText('client_corrected', { fields: ['email'] }), 'Client details corrected');
+  assertEquals(timelineText('client_exported', {}), "Copy of the client's data downloaded");
+});

@@ -9,9 +9,11 @@ export type Route =
   | { name: 'orders'; stage?: Stage }
   /** One order, by its id (a uuid, as owner-order and owner-floor send it). */
   | { name: 'order'; id: string }
+  /** Find, correct or delete a client's data (owner-client). */
+  | { name: 'clients' }
   | { name: 'settings' };
 
-const SIMPLE = new Set(['floor', 'orders', 'settings']);
+const SIMPLE = new Set(['floor', 'orders', 'clients', 'settings']);
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FLOOR: Route = { name: 'floor' };
 

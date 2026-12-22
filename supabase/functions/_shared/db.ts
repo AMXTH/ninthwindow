@@ -151,6 +151,12 @@ export interface NotesKeyRow {
   id: number; order_id: string; key_hash: string; created_at: string; last_used_at: string | null; revoked_at: string | null; last_check: unknown;
 }
 export interface PairCodeRow { code_hash: string; order_id: string; expires_at: string; used_at: string | null }
+/** One row of SQL search_clients (0046): an order, or an unpaid draft (number, name, stage and payment state null). */
+export interface ClientHit {
+  kind: 'order' | 'draft'; id: string; number: number | null; first_name: string | null; email: string | null; phone: string | null;
+  stage: string | null; payment_state: string | null; created_at: string; erased: boolean;
+}
+export type EraseOutcome = 'erased' | 'not_found' | 'open' | 'busy';
 /** SQL claim_cancel_refund (0025). */
 export type CancelOutcome = 'claimed' | 'wrong_stage' | 'busy' | 'not_paid';
 export type CleanupReason = 'deleted' | 'refunded' | 'expired' | 'declined';
@@ -608,6 +614,16 @@ export interface Db {
   /** SQL delete_client_data (0045), after removeOrderObjects: deletes the answers, briefs, drafts and notes and writes
    * client_data_deleted; the order record stays. False when it is not due, has an open build, or was done already. */
   deleteClientData(orderId: string): Promise<boolean>;
+  /** SQL search_clients (0046): part of an email or name, or a whole order number; the same person's other records come too. */
+  searchClients(q: string): Promise<ClientHit[]>;
+  /** SQL correct_client (0046): false for an unknown or erased order. phone null: none. A new phone drops the text consent. */
+  correctClient(orderId: string, c: { firstName: string; email: string; phone: string | null }): Promise<boolean>;
+  /** SQL erase_client (0046), after removeOrderObjects: the content and the contact details; the payment record stays. */
+  eraseClient(orderId: string): Promise<EraseOutcome>;
+  /** An unpaid draft by its id. */
+  draftById(draftId: string): Promise<DraftRow | null>;
+  /** SQL delete_draft (0046), after removeDraftObjects: false when it is gone, or an order was made from it. */
+  deleteDraft(draftId: string): Promise<boolean>;
   /** Deletes every handover zip under '<slug>/' in the private `handovers` bucket; returns how many (0 when none). */
   removeHandoverZips(slug: string): Promise<number>;
   /** SQL queue_brief_draft (0029): note null for the automatic first draft (a repeat answers busy with draft 1), a
@@ -1314,6 +1330,23 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async deleteClientData(orderId) {
       return must(await sb.rpc('delete_client_data', { p_order: orderId })) === true;
     },
+    async searchClients(q) {
+      return (must(await sb.rpc('search_clients', { p_q: q })) as ClientHit[] | null) ?? [];
+    },
+    async correctClient(orderId, c) {
+      return must(await sb.rpc('correct_client', { p_order: orderId, p_first_name: c.firstName, p_email: c.email, p_phone: c.phone })) === true;
+    },
+    async eraseClient(orderId) {
+      const r = must(await sb.rpc('erase_client', { p_order: orderId }));
+      if (typeof r !== 'string') throw new Error('db_error');
+      return r as EraseOutcome;
+    },
+    async draftById(draftId) {
+      return must(await sb.from('drafts').select('*').eq('id', draftId).maybeSingle()) as DraftRow | null;
+    },
+    async deleteDraft(draftId) {
+      return must(await sb.rpc('delete_draft', { p_draft: draftId })) === true;
+    },
     async removeHandoverZips(slug) {
       const bucket = sb.storage.from('handovers');
       const list = await bucket.list(slug, { limit: 100 });
@@ -1697,6 +1730,29 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     }
     return from === null ? null : from + 90 * DAY;
   };
+  /** SQL wipe_client_content (0046). */
+  const wipeClient = (o: OrderRow) => {
+    const orderId = o.id;
+    const drop = (rows: { order_id: string }[]) => {
+      let n = 0;
+      for (let i = rows.length - 1; i >= 0; i--) if (rows[i].order_id === orderId) n += rows.splice(i, 1).length;
+      return n;
+    };
+    for (const j of path2Jobs) {
+      if (j.order_id !== orderId) continue;
+      const { items: _items, ...quote } = j.quote;
+      Object.assign(j, { brief_id: null, quote, halfway_preview: null, halfway_done: null, halfway_left: null });
+    }
+    const counts = { briefs: drop(briefs), drafts: drop(briefDrafts), notes: drop(notes) };
+    for (const r of rounds) if (r.order_id === orderId) r.raw_words = null;
+    for (const k of notesKeys) {
+      if (k.order_id === orderId) Object.assign(k, { last_check: null, revoked_at: k.revoked_at ?? now().toISOString() });
+    }
+    for (const b of builds) if (b.order_id === orderId) Object.assign(b, { note: null, summary: null });
+    Object.assign(o, { summary: null, answers: null, uploads: null, brief_path: null, build_plan: null });
+    return counts;
+  };
+  const erased = (orderId: string) => orderEvents.some((e) => e.order_id === orderId && e.kind === 'client_erased');
   const clientDataDone = (orderId: string) => orderEvents.some((e) => e.order_id === orderId && e.kind === 'client_data_deleted');
   const isOpen = (orderId: string) => builds.some((b) => b.order_id === orderId && (b.status === 'starting' || b.status === 'running'));
   // SQL cleanups_due / claim_cleanup (0029): a slug whose order has a build open waits
@@ -2656,24 +2712,58 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const o = orders.find((x) => x.id === orderId);
       const due = o ? clientDataDeleteAt(o) : null;
       if (!o || due === null || due > now().getTime() || clientDataDone(orderId) || isOpen(orderId)) return Promise.resolve(false);
-      const drop = (rows: { order_id: string }[]) => {
-        let n = 0;
-        for (let i = rows.length - 1; i >= 0; i--) if (rows[i].order_id === orderId) n += rows.splice(i, 1).length;
-        return n;
-      };
-      for (const j of path2Jobs) {
-        if (j.order_id !== orderId) continue;
-        const { items: _items, ...quote } = j.quote;
-        Object.assign(j, { brief_id: null, quote, halfway_preview: null, halfway_done: null, halfway_left: null });
-      }
-      const counts = { briefs: drop(briefs), drafts: drop(briefDrafts), notes: drop(notes) };
-      for (const r of rounds) if (r.order_id === orderId) r.raw_words = null;
-      for (const k of notesKeys) {
-        if (k.order_id === orderId) Object.assign(k, { last_check: null, revoked_at: k.revoked_at ?? now().toISOString() });
-      }
-      for (const b of builds) if (b.order_id === orderId) Object.assign(b, { note: null, summary: null });
-      Object.assign(o, { summary: null, answers: null, uploads: null, brief_path: null, build_plan: null });
-      ev(orderId, 'client_data_deleted', counts);
+      ev(orderId, 'client_data_deleted', wipeClient(o));
+      return Promise.resolve(true);
+    },
+    // Mirror the 0046 functions (pgTAP tests the real ones).
+    searchClients(q) {
+      const t = q.trim().toLowerCase();
+      if (t.length < 2) return Promise.resolve([]);
+      const n = /^#?\d{1,9}$/.test(t) ? Number(t.replace('#', '')) : null;
+      const has = (v: string | null | undefined) => !!v && v.toLowerCase().includes(t);
+      const hits = orders.filter((o) => o.number === n || has(o.client_email) || has(o.first_name));
+      const mails = new Set([...hits.map((o) => o.client_email), ...drafts.filter((d) => has(d.email)).map((d) => d.email)]
+        .filter((m) => !!m).map((m) => m!.toLowerCase()));
+      const mine = (m: string | null) => !!m && mails.has(m.toLowerCase());
+      const rows: ClientHit[] = [
+        ...orders.filter((o) => hits.includes(o) || mine(o.client_email)).map((o) => ({
+          kind: 'order' as const, id: o.id, number: o.number, first_name: o.first_name, email: o.client_email, phone: o.phone ?? null,
+          stage: o.stage, payment_state: o.payment_state, created_at: o.created_at ?? '', erased: erased(o.id),
+        })),
+        ...drafts.filter((d) => mine(d.email)).map((d) => ({
+          kind: 'draft' as const, id: d.id, number: null, first_name: null, email: d.email, phone: d.phone ?? null, stage: null,
+          payment_state: null, created_at: d.created_at ?? '', erased: false,
+        })),
+      ];
+      return Promise.resolve(rows.sort((a, b) => b.created_at.localeCompare(a.created_at)));
+    },
+    correctClient(orderId, c) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o || erased(orderId) || !c.firstName.trim() || !c.email.trim()) return Promise.resolve(false);
+      const fields = [o.first_name !== c.firstName && 'name', o.client_email !== c.email && 'email', (o.phone ?? null) !== c.phone && 'phone']
+        .filter((f) => !!f);
+      if (fields.length === 0) return Promise.resolve(true);
+      if (fields.includes('phone')) Object.assign(o, { sms_consent_at: null, sms_consent_version: null });
+      Object.assign(o, { first_name: c.firstName, client_email: c.email, phone: c.phone });
+      ev(orderId, 'client_corrected', { fields });
+      return Promise.resolve(true);
+    },
+    eraseClient(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      if (!o) return Promise.resolve('not_found');
+      if (!['complete', 'declined'].includes(o.stage) || ['capturing', 'releasing', 'refunding'].includes(o.payment_state ?? '')) return Promise.resolve('open');
+      if (isOpen(orderId)) return Promise.resolve('busy');
+      const counts = wipeClient(o);
+      Object.assign(o, { first_name: null, client_email: null, phone: null, sms_consent_at: null, sms_consent_version: null });
+      if (!clientDataDone(orderId)) ev(orderId, 'client_data_deleted', { ...counts, by: 'request' });
+      ev(orderId, 'client_erased', {});
+      return Promise.resolve('erased');
+    },
+    draftById: (id) => Promise.resolve(drafts.find((d) => d.id === id) ?? null),
+    deleteDraft(id) {
+      const i = drafts.findIndex((d) => d.id === id);
+      if (i < 0 || orders.some((o) => o.draft_id === id)) return Promise.resolve(false);
+      drafts.splice(i, 1);
       return Promise.resolve(true);
     },
     removeHandoverZips(slug) {

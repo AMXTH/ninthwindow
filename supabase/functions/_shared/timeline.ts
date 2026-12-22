@@ -82,7 +82,12 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
     case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
     // the 90-day clean-up (0045)
-    case 'client_data_deleted': return 'Answers, brief, photos and notes deleted (90 days after the end)';
+    case 'client_data_deleted': return detail.by === 'request' ? 'Answers, brief, photos and notes deleted (the client asked)'
+      : 'Answers, brief, photos and notes deleted (90 days after the end)';
+    // the Client data screen (0046)
+    case 'client_erased': return "Client's name and contact details deleted (they asked)";
+    case 'client_corrected': return 'Client details corrected';
+    case 'client_exported': return "Copy of the client's data downloaded";
     default:
       if (kind.startsWith('sms_')) return 'Text update';
       if (kind.startsWith('stuck_')) return 'Stuck: needs a look';
