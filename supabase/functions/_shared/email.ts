@@ -197,7 +197,10 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     lines: [`Your full build for order #${v.number ?? ''} is halfway. Here is a working preview of what's built so far, and the plan for the rest.`],
     leadLinks: [{ label: 'Try the halfway build', urlVar: 'preview' }],
     lists: [{ heading: 'Built so far', items: lines(v.done) }, { heading: 'Still to build', items: lines(v.left) }],
-    ask: [`To finish, pay the second half (${v.amount ?? ''}). Or stop here and keep the halfway build.`],
+    ask: [
+      'Something to change? Tap Notes in the app, say or type it, then tap Send to Ninth Window. It opens an email to us, ready to send. No code needed.',
+      `To finish, pay the second half (${v.amount ?? ''}). Or stop here and keep the halfway build.`,
+    ],
     cta: { label: 'Pay the second half', urlVar: v.pay ? 'pay' : 'link' },
     after: [
       ...(v.pay ? ['The payment link works for 24 hours. After that, pay from your order page.'] : []),

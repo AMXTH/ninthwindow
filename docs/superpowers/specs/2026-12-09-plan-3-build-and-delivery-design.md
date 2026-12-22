@@ -1,6 +1,6 @@
 # Plan 3: from approval to a finished app (the build line and the studio): design
 
-Brainstormed with the owner on 2026-12-09. Source of truth before this: `docs/spec/business-plan.html` (plans,
+Brainstormed with the owner on 2026-12-09. Source of truth before this: the business plan (now `docs/business-plan.html` in the private studio repo) (plans,
 rounds, what the client gets), `docs/spec/design-brief.html`, the Plan 2 design
 (`2026-12-08-plan-2-business-app-design.md`), `docs/handoff.md` and `docs/decisions.md`.
 

@@ -370,6 +370,7 @@ Deno.test('path2_halfway: "Your halfway check is ready": the preview, what is bu
     assertStringIncludes(part, 'Still to build');
     assertStringIncludes(part, 'Share with family');
     assertStringIncludes(part, 'To finish, pay the second half ($134.00). Or stop here and keep the halfway build.');
+    assertStringIncludes(part, 'tap Send to Ninth Window');
     assertStringIncludes(part, 'The payment link works for 24 hours');
   }
   assertStringIncludes(r.text, 'Pay the second half: https://checkout.stripe.com/c/pay/cs_2');
