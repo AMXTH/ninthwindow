@@ -63,7 +63,7 @@ export function Plan() {
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
-  const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId(), texts: useId(), phone: useId(),
+  const ids = { name: useId(), email: useId(), nameErr: useId(), emailErr: useId(), readout: useId(), saved: useId(), texts: useId(), phone: useId(),
     phoneErr: useId(), consent: useId() };
 
   const fetchPrices = useCallback(() => {
@@ -173,6 +173,11 @@ export function Plan() {
             {' · '}<span>Brief in up to {BRIEF_HOURS} hours</span>
           </p>
         )}
+        {prices && q && (
+          <p className="nw-sm nw-plan__saved" id={ids.saved}>
+            Your card is saved with Stripe so we can place the {dollars(q.holdCents)} hold. We won't use it for anything you haven't agreed to.
+          </p>
+        )}
       </div>
 
       <Card className="nw-plan__form">
@@ -234,7 +239,7 @@ export function Plan() {
       )}
 
       <div className="nw-foot">
-        <Pill tone="dark" wide disabled={!prices || busy || !!paidSession} onPress={() => void submit()} aria-describedby={ids.readout}>
+        <Pill tone="dark" wide disabled={!prices || busy || !!paidSession} onPress={() => void submit()} aria-describedby={`${ids.readout} ${ids.saved}`}>
           {busy ? 'Opening secure payment…' : <>Continue to secure payment <span aria-hidden="true">→</span></>}
         </Pill>
       </div>

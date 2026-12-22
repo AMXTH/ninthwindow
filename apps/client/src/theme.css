@@ -456,6 +456,7 @@ textarea.nw-answer__text { resize: vertical; }
 .nw-chip--glow { background: rgba(60, 207, 154, .14); color: #8ff0c9; }
 .nw-plan__breakdown { text-align: center; color: var(--ink-2); padding: 0 6px; }
 .nw-plan__breakdown > span { white-space: nowrap; }
+.nw-plan__saved { text-align: center; color: var(--ink-2); padding: 0 6px; }
 /* the Clickable preview tick: a white card with a mint key-style box (a 44 px target); the explanation folds behind "What's that?" */
 .nw-preview { display: flex; align-items: flex-start; gap: 14px; min-height: 44px; padding: 14px 16px; text-align: left;
   background: var(--card); border-radius: 22px; box-shadow: var(--lift-card); }

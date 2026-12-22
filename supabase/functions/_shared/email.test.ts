@@ -45,6 +45,14 @@ Deno.test('order_received lists the 3 steps, the request and the reply line', ()
   assert(!/<[a-z]/i.test(text), 'the text part has no HTML');
 });
 
+Deno.test('order_received says the card is saved and what for; the draft emails (nothing paid yet) do not', () => {
+  const line = "Your card is saved with Stripe so we can place the hold. We won't use it for anything you haven't agreed to.";
+  for (const plan of ['basic', 'starter']) {
+    assertStringIncludes(renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan }, []).text, line);
+  }
+  assert(!renderEmail('draft_saved', { link: 'https://ninthwindow.app/#r' }, []).text.includes('card is saved'));
+});
+
 Deno.test('draft_saved with cards shows what they told us so far', () => {
   const { html, text } = renderEmail('draft_saved', { link: 'https://ninthwindow.app/#resume-x' }, [{ title: 'Q', text: 'A' }]);
   assertStringIncludes(html, "Here's what you've told us so far");
