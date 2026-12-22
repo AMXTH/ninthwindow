@@ -23,7 +23,8 @@ the data and the server, and can keep improving it with the notes tool and their
 
 ## Non-goals (this plan)
 
-- Record together (live sessions between phones), notifications and payments. They come in a later kit step once
+- Sharing with another person (owner 2026-12-22: the first kit is one person on several phones), Record together (live
+  sessions between phones), notifications and payments. They come in a later kit step once
   sign-in and sync are proven (Realtime, Web Push with the client's own keys).
 - One-tap connect (Supabase sign-in that creates the client's project for them). Later, once the kit has proven itself.
 - Hosting the client's server ourselves. We never run or pay for client servers after handover.
@@ -51,8 +52,7 @@ the data and the server, and can keep improving it with the notes tool and their
 ### What the robot builds (full version, when the plan asks for sign-in or sync)
 
 - `apps/<slug>/server/`: the Supabase part, as files the client's Supabase can load.
-  - `migrations/*.sql`: the tables for the app's records, each with row security so a person only sees their own rows
-    (and rows shared with them, when sharing is in the plan).
+  - `migrations/*.sql`: the tables for the app's records, each with row security so a person only sees their own rows.
   - `tests/*.sql`: checks that the security rules hold (another person can't read or change your rows).
   - `README.md`: what the server part does, in plain words.
 - In the app, `src/sync/`: one sync layer between `src/storage.ts` (the phone) and the server.
@@ -128,5 +128,3 @@ public key is safe to paste (the security rules protect the data), and that the 
 
 1. Halfway check auto-send: should it go to the client by itself 3 hours after the robot's last pass if you haven't
    answered (like the $39 handover), or always wait for you?
-2. Should the first kit include sharing with one other person (a partner or bandmate), or only one person on several
-   phones? Sharing adds a few days of work and more testing.
