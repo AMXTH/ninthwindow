@@ -74,10 +74,12 @@ const ENDED: readonly OwnerPath2['state'][] = ['complete', 'stopped', 'cancelled
 
 /** Head starts in all an order may have (SQL start_build, 0043). */
 const HEAD_START_MAX = 3;
+/** From the halfway check on the robot can keep fixing and finishing (0048): this many builds in all. */
+const BUILD_MAX = 6;
 const HEAD_START_ERROR: Record<string, string> = {
   ...BUILD_ERROR,
-  wrong_stage: "The head start runs only while the full build is in progress (first half paid). Look again.",
-  limit: 'Three head starts already ran for this order: build the rest by hand.',
+  wrong_stage: "The robot builds only once the first half is paid and until the app is delivered. Look again.",
+  limit: 'The robot has run as often as it can for this order: build the rest by hand.',
   // the plan comes with the brief and can't be changed at this stage
   no_plan: "This order has no build plan (it comes with the brief), so the robot can't start. Build it by hand.",
 };
@@ -130,7 +132,8 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const [built, setBuilt] = useState('');
   const [left, setLeft] = useState('');
   const [appUrl, setAppUrl] = useState('');
-  const ids = { preview: useId(), built: useId(), left: useId(), app: useId() };
+  const [note, setNote] = useState('');
+  const ids = { preview: useId(), built: useId(), left: useId(), app: useId(), note: useId() };
   const head = p?.headStart ?? null;
   // a finished head start fills the halfway check once (fields the owner already typed are kept)
   const fillKey = head?.status === 'ok' && head.prefill ? head.id : null;
@@ -181,8 +184,9 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     setError(null);
     setDone(null);
     try {
-      await ownerFetch('owner-build', { body: JSON.stringify({ orderId: order.order.id, action: 'head_start' }) });
-      setDone("Head start started. You'll get an alert when it's ready to review.");
+      await ownerFetch('owner-build', { body: JSON.stringify({ orderId: order.order.id, action: 'head_start', ...(note.trim() ? { note: note.trim() } : {}) }) });
+      setNote('');
+      setDone(later ? "The robot is building. You'll get an alert when it's ready to review." : "Head start started. You'll get an alert when it's ready to review.");
       await onChanged();
     } catch (e) {
       setError(e instanceof OwnerError && HEAD_START_ERROR[e.code] ? HEAD_START_ERROR[e.code]! : failWords(e));
@@ -191,7 +195,8 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
       setBusy(false);
     }
   };
-  const canHead = p.state === 'in_progress' && !headRunning(head) && (head?.count ?? 0) < HEAD_START_MAX;
+  const later = p.state === 'awaiting_second' || p.state === 'finishing';
+  const canHead = (p.state === 'in_progress' || later) && !headRunning(head) && (head?.count ?? 0) < (later ? BUILD_MAX : HEAD_START_MAX);
 
   const canCancel = p.state === 'offered' || p.state === 'queued' || p.state === 'awaiting_first';
   const cancelLabel = p.state === 'offered' ? 'Withdraw the offer' : 'Cancel the full build';
@@ -257,8 +262,15 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
       ) : (
         <div className="fl-keys">
           {p.state === 'queued' && <Key act="click" tone="dark" disabled={busy} onPress={() => void run('path2_start')}>Start the build</Key>}
+          {canHead && head && (
+            <div className="fl-path2__form" role="group" aria-label="Build again">
+              <label className="nw-label" htmlFor={ids.note}>What to fix or finish (optional)</label>
+              <textarea id={ids.note} className="nw-field" rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
+              {later && <p className="nw-sm">It makes a new preview for you. The client keeps the one you sent.</p>}
+            </div>
+          )}
           {canHead && (
-            <Key act="click" disabled={busy} onPress={() => void startHead()}>{head ? 'Run the head start again' : 'Robot head start'}</Key>
+            <Key act="click" disabled={busy} onPress={() => void startHead()}>{!head ? 'Robot head start' : later ? 'Build again' : 'Run the head start again'}</Key>
           )}
           {p.state === 'in_progress' && (
             <div className="fl-path2__form" role="group" aria-label="The halfway check">

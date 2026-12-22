@@ -38,9 +38,10 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       200 { stage, buildId }.
  *   'head_start' (+ optional note, up to 2 000 characters) Robot head start (0043): a robot build of the full version on
  *       a Path 2 order (stage full_build) whose job is in progress, for a job the webhook could not start (or one already
- *       in progress before the head start existed, or to build it again with a note). 409 wrong_stage unless the order is
- *       at full_build (and from start_build while the job is not in progress), no_plan, busy, limit (three head starts in
- *       all). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
+ *       in progress before the head start existed, or to build it again with a note), and from the halfway check on, to fix
+ *       or finish the app (0048). 409 wrong_stage unless the order is
+ *       at full_build (and from start_build while the job is not in progress), no_plan, busy, limit (three in all up to
+ *       the halfway check, six from then on). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
  *       Dismisses as start. 200 { buildId }.
  *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId };
  *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts).
