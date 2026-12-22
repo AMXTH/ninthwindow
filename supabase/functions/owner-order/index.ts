@@ -656,9 +656,11 @@ export function makeHandler(deps: Deps) {
         headStart: head && {
           id: head.id, status: head.status, startedBy: head.started_by, previewUrl: head.preview_url, summary: head.summary,
           startedAt: head.started_at, finishedAt: head.finished_at, count: builds.filter(isHeadStart).length,
+          // the robot's full-version report (0044): built, left with why, its halfway note; null from an older robot
+          report: head.full_report ?? null,
           // the halfway check filled from an ok head start (the owner edits it before sending)
           prefill: head.status === 'ok' && head.preview_url
-            ? { previewUrl: head.preview_url, ...halfwayPrefill(head.summary, scope?.screens ?? [], scope?.extras ?? []) }
+            ? { previewUrl: head.preview_url, ...halfwayPrefill(head.summary, scope?.screens ?? [], scope?.extras ?? [], head.full_report ?? null) }
             : null,
         },
       },

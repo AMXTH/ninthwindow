@@ -417,3 +417,9 @@ Deno.test('basic: order_received steps name the three choices and the one check,
   const older = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', plan: 'starter' }, []).text;
   assertStringIncludes(older, "plan's rounds of changes");
 });
+
+Deno.test('path2_halfway: "Try the halfway build" is a button, not a text link (2026-12-19)', () => {
+  const r = renderEmail('path2_halfway', HALFWAY);
+  assertStringIncludes(r.html, 'display:inline-block;background:#141518;color:#ffffff');
+  assert(r.html.indexOf('Try the halfway build') < r.html.indexOf('Pay the second half'));
+});

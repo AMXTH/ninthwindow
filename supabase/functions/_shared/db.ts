@@ -96,6 +96,8 @@ export type BuildStatus = 'starting' | 'running' | 'ok' | 'failed' | 'stopped';
 export type BuildKind = 'sketch' | 'build' | 'round' | 'handover' | 'deliver' | 'mockup';
 /** What a deliver build is for (0023): the first delivery, rounds in testing, or the final (handover) version. */
 export type DeliverPurpose = 'first' | 'rounds' | 'handover' | 'final';
+/** The robot's full-version report (0044): what it built, what it left and why, and its halfway note. */
+export type FullReport = { built: string[]; left: string[]; note: string | null };
 export interface BuildRow {
   id: number; order_id: string; kind: BuildKind; from_stage: string; started_by: 'owner' | 'auto';
   status: BuildStatus; run_id: number | null; note: string | null; preview_url: string | null; commit_sha: string | null;
@@ -105,6 +107,8 @@ export interface BuildRow {
   purpose: DeliverPurpose | null;
   /** The draft a mockup is for (0040); null for every other kind. */
   draft_id: number | null;
+  /** The robot's full-version report on a head start (0044), else null (absent on rows made before). */
+  full_report?: FullReport | null;
 }
 export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
   | 'no_preview' | 'limit' | 'no_draft' | 'wrong_plan';
@@ -501,6 +505,8 @@ export interface Db {
   /** SQL stop_build: the owner's Stop. The run id (if any) is for cancelling the GitHub run. */
   stopBuild(orderId: string): Promise<{ outcome: 'stopped' | 'none'; runId: number | null }>;
   getBuild(buildId: number): Promise<BuildRow | null>;
+  /** Stores the robot's full-version report on a build (0044). */
+  setFullReport(buildId: number, report: FullReport): Promise<void>;
   latestBuild(orderId: string): Promise<BuildRow | null>;
   /** Every build of the order, oldest first. */
   listBuilds(orderId: string): Promise<BuildRow[]>;
@@ -782,7 +788,7 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'add_preview,sketch_url,preview_refund';
 const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions,deck,mockup_status,mockup_build_id,mockup_pdf_path,mockup_shots,mockup_theme';
 
-const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose,draft_id';
+const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose,draft_id,full_report';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
 const NOTE_COLS = 'id,round_id,order_id,position,text,kind,tag,flagged,flag_reason,ruling,ruling_reason,photo_path';
 type RoundsLeftSql = { left: number; per_day: boolean; open: boolean; reason: RoundsLeft['reason'] };
@@ -1205,6 +1211,9 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async buildRunStarted(buildId, runId) {
       return must(await sb.rpc('build_run_started', { p_build: buildId, p_run: runId })) === true;
+    },
+    async setFullReport(buildId, report) {
+      must(await sb.from('builds').update({ full_report: report }).eq('id', buildId));
     },
     async finishBuild(buildId, r) {
       return must(await sb.rpc('finish_build', {
@@ -2472,6 +2481,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       return Promise.resolve(true);
     },
     finishBuild: (buildId, r) => Promise.resolve(finish(buildId, r)),
+    setFullReport(buildId, report) {
+      const b = builds.find((x) => x.id === buildId);
+      if (b) b.full_report = report;
+      return Promise.resolve();
+    },
     mockupDue() {
       const out: { orderId: string; number: number; draftId: number; dueAt: string; finished: string }[] = [];
       for (const o of orders) {
