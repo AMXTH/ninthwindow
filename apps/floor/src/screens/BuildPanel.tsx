@@ -1,7 +1,8 @@
 import { useId, useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder } from '../api.ts';
-import { BUILD_ERROR, buildEndWords, failWords, stamp } from './parts.tsx';
+import { phoneCheckOpen, PhoneCheck } from './PhoneCheck.tsx';
+import { BUILD_ERROR, PHONE_CHECK_FIRST, buildEndWords, failWords, stamp } from './parts.tsx';
 
 const MAX_PLAN = 20_000;
 const MAX_NOTE = 2_000;
@@ -97,10 +98,12 @@ export function BuildPanel({ order, onChanged }: { order: OwnerOrder; onChanged:
         <div className="fl-build__state">
           <div className="fl-keys">
             {order.previewUrl && <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>}
-            {!delivering && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>}
+            {!delivering && <Key act="click" tone="mint" disabled={busy || phoneCheckOpen(order)} onPress={() => void call({ action: 'deliver' })}>Deliver</Key>}
             {!delivering && <Key disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
           </div>
           {delivering && <p className="nw-body" role="status">Delivering…</p>}
+          {!delivering && phoneCheckOpen(order) && <p className="nw-sm">{PHONE_CHECK_FIRST}</p>}
+          {!delivering && <PhoneCheck order={order} onChanged={onChanged} onFaults={(n) => { setNote(n); setSendingBack(true); }} />}
           {sendingBack && !delivering && (
             <div className="fl-build__plan">
               <label className="nw-label" htmlFor={ids.note}>What should change?</label>

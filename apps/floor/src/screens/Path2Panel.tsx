@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { Key } from '@nw/ui/Key.tsx';
 import { ownerFetch, OwnerError, type OwnerOrder, type OwnerPath2, type Path2HeadStart } from '../api.ts';
-import { BUILD_ERROR, failWords, shortDate, stamp } from './parts.tsx';
+import { phoneCheckOpen, PhoneCheck } from './PhoneCheck.tsx';
+import { BUILD_ERROR, PHONE_CHECK_FIRST, failWords, shortDate, stamp } from './parts.tsx';
 
 /** Each job state in a few words (the fold's summary and the panel's state line). */
 const STATE_WORDS: Record<OwnerPath2['state'], string> = {
@@ -155,6 +156,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     preview_url: 'The preview link must start with https:// (500 characters at most).',
     done: 'Built so far: 1 to 10 lines, each 160 characters at most.',
     left: 'Still to build: 1 to 10 lines, each 160 characters at most.',
+    phone_check: PHONE_CHECK_FIRST,
     app_url: 'The app link must start with https:// (500 characters at most).',
   };
 
@@ -198,6 +200,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
   const later = p.state === 'awaiting_second' || p.state === 'finishing';
   const canHead = (p.state === 'in_progress' || (later && !!head)) && !headRunning(head) && (head?.count ?? 0) < (later ? BUILD_MAX : HEAD_START_MAX);
 
+  const locked = phoneCheckOpen(order);
   const canCancel = p.state === 'offered' || p.state === 'queued' || p.state === 'awaiting_first';
   const cancelLabel = p.state === 'offered' ? 'Withdraw the offer' : 'Cancel the full build';
   const cancelQuestion = p.state === 'offered'
@@ -248,6 +251,9 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
           )}
         </div>
       )}
+      {(p.state === 'in_progress' || p.state === 'awaiting_second' || p.state === 'finishing') && !headRunning(head) && (
+        <PhoneCheck order={order} onChanged={onChanged} onFaults={canHead && head ? setNote : undefined} />
+      )}
       {p.appUrl && <p className="nw-sm">Finished app: <a href={p.appUrl} target="_blank" rel="noopener noreferrer">{p.appUrl}</a></p>}
       {done && <p className="fl-ok" role="status">{done}</p>}
       {error && <p className="nw-error" role="alert">{error}</p>}
@@ -265,7 +271,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
           {canHead && head && (
             <div className="fl-path2__form" role="group" aria-label="Build again">
               <label className="nw-label" htmlFor={ids.note}>What to fix or finish (optional)</label>
-              <textarea id={ids.note} className="nw-field" rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
+              <textarea id={ids.note} className="nw-field fl-build__note" maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
               {later && <p className="nw-sm">It makes a new preview for you. The client keeps the one you sent.</p>}
             </div>
           )}
@@ -286,7 +292,8 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
               {/^https:\/\//.test(preview.trim()) && (
                 <a className="nw-key" href={preview.trim()} target="_blank" rel="noopener noreferrer">Preview what the client gets</a>
               )}
-              <Key act="click" tone="dark" disabled={busy}
+              {locked && <p className="nw-sm">{PHONE_CHECK_FIRST}</p>}
+              <Key act="click" tone="dark" disabled={busy || locked}
                 onPress={() => void run('path2_halfway', { previewUrl: preview.trim(), done: built, left })}>Send the halfway check</Key>
             </div>
           )}
@@ -295,7 +302,8 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
               <label className="nw-label" htmlFor={ids.app}>App link (https)</label>
               <input id={ids.app} className="nw-field" type="url" inputMode="url" maxLength={500} value={appUrl}
                 onChange={(e) => setAppUrl(e.target.value)} />
-              <Key act="click" tone="dark" disabled={busy}
+              {locked && <p className="nw-sm">{PHONE_CHECK_FIRST}</p>}
+              <Key act="click" tone="dark" disabled={busy || locked}
                 onPress={() => void run('path2_deliver', { appUrl: appUrl.trim() })}>Deliver the finished app</Key>
             </div>
           )}

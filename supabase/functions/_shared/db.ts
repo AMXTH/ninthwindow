@@ -98,6 +98,12 @@ export type BuildKind = 'sketch' | 'build' | 'round' | 'handover' | 'deliver' | 
 export type DeliverPurpose = 'first' | 'rounds' | 'handover' | 'final';
 /** The robot's full-version report (0044): what it built, what it left and why, and its halfway note. */
 export type FullReport = { built: string[]; left: string[]; note: string | null };
+/** The studio's quality report (0049): whether a separate tester used the app, in how many rounds, what it tried, the faults
+ * still there, and what only a real phone can answer. */
+export type Quality = {
+  tested: boolean; rounds: number; tried: string[]; phone: string[];
+  faults: { severity: 'serious' | 'minor'; where: string; what: string }[];
+};
 export interface BuildRow {
   id: number; order_id: string; kind: BuildKind; from_stage: string; started_by: 'owner' | 'auto';
   status: BuildStatus; run_id: number | null; note: string | null; preview_url: string | null; commit_sha: string | null;
@@ -109,6 +115,10 @@ export interface BuildRow {
   draft_id: number | null;
   /** The robot's full-version report on a head start (0044), else null (absent on rows made before). */
   full_report?: FullReport | null;
+  /** What the studio's quality checks found (0049), else null. */
+  quality?: Quality | null;
+  /** The ids of the phone-check items the owner ticked (0049, _shared/phoneCheck.ts). */
+  phone_check?: string[];
 }
 export type StartOutcome = 'started' | 'not_found' | 'wrong_stage' | 'no_plan' | 'busy' | 'no_rounds' | 'rounds_open' | 'nothing_to_deliver'
   | 'no_preview' | 'limit' | 'no_draft' | 'wrong_plan';
@@ -525,6 +535,8 @@ export interface Db {
   getBuild(buildId: number): Promise<BuildRow | null>;
   /** Stores the robot's full-version report on a build (0044). */
   setFullReport(buildId: number, report: FullReport): Promise<void>;
+  setQuality(buildId: number, quality: Quality): Promise<void>;
+  setPhoneCheck(buildId: number, ticks: string[]): Promise<void>;
   latestBuild(orderId: string): Promise<BuildRow | null>;
   /** Every build of the order, oldest first. */
   listBuilds(orderId: string): Promise<BuildRow[]>;
@@ -834,7 +846,7 @@ const ORDER_COLS = 'id,number,token_hash,client_email,first_name,plan,tier,fee_c
   + 'add_preview,sketch_url,preview_refund';
 const DRAFT_COLS = 'id,order_id,n,status,brief_md,build_plan,fit,fit_note,title,owner_note,model,error_code,attempts,created_at,started_at,finished_at,estimate_hours,suggestions,deck,mockup_status,mockup_build_id,mockup_pdf_path,mockup_shots,mockup_theme';
 
-const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose,draft_id,full_report';
+const BUILD_COLS = 'id,order_id,kind,from_stage,started_by,status,run_id,note,preview_url,commit_sha,summary,started_at,finished_at,round_ids,purpose,draft_id,full_report,quality,phone_check';
 const ROUND_COLS = 'id,order_id,number,status,sent_at,due_at,delivered_at,counted,raw_words';
 const NOTE_COLS = 'id,round_id,order_id,position,text,kind,tag,flagged,flag_reason,ruling,ruling_reason,photo_path';
 type RoundsLeftSql = { left: number; per_day: boolean; open: boolean; reason: RoundsLeft['reason'] };
@@ -1260,6 +1272,12 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     },
     async setFullReport(buildId, report) {
       must(await sb.from('builds').update({ full_report: report }).eq('id', buildId));
+    },
+    async setQuality(buildId, quality) {
+      must(await sb.from('builds').update({ quality }).eq('id', buildId));
+    },
+    async setPhoneCheck(buildId, ticks) {
+      must(await sb.from('builds').update({ phone_check: ticks }).eq('id', buildId));
     },
     async finishBuild(buildId, r) {
       return must(await sb.rpc('finish_build', {
@@ -2631,6 +2649,16 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     setFullReport(buildId, report) {
       const b = builds.find((x) => x.id === buildId);
       if (b) b.full_report = report;
+      return Promise.resolve();
+    },
+    setQuality(buildId, quality) {
+      const b = builds.find((x) => x.id === buildId);
+      if (b) b.quality = quality;
+      return Promise.resolve();
+    },
+    setPhoneCheck(buildId, ticks) {
+      const b = builds.find((x) => x.id === buildId);
+      if (b) b.phone_check = ticks;
       return Promise.resolve();
     },
     mockupDue() {

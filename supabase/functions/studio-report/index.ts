@@ -8,6 +8,7 @@ import { sendText, textBody } from '../_shared/sms.ts';
 import { hasTokenSecret, orderToken } from '../_shared/orderToken.ts';
 import { dayLine, deadline, orderHowLink, orderLink } from '../_shared/orders.ts';
 import { checkTheme, mockupPaths } from '../_shared/mockup.ts';
+import { readQuality } from '../_shared/phoneCheck.ts';
 import { raiseAiLimit, recordAiSpend } from '../_shared/aiSpend.ts';
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -139,6 +140,8 @@ async function clientEffect(deps: Deps, result: FinishOutcome, orderId: string, 
  *       longer open (a stopped build still spent it); models is a comma list of at most 80 characters [a-z0-9.,-] ('' is
  *       none); aiLimit: true (Anthropic refused the run for credit or the usage limit) rings ai_limit (once a UTC day).
  *       A bad value is 400 bad_request like the other fields.
+ *       quality (0049), optional: what the studio's tester and glitch checks found (_shared/phoneCheck.ts readQuality); kept
+ *       on an ok build or round, for the owner's phone check. A bad one is dropped (logged), never fails the build.
  *   { cleanupId, event: 'cleanup', ok }   finishes a running clean-up (done or failed). 200 { ok: true }, or 200
  *       { already: true } when it is not running (so a late report never fails the studio job).
  * Exactly one of buildId and cleanupId. 401 unauthorized, 429 rate_limited, 400 bad_request, 404 not_found. Logs reason
@@ -197,6 +200,9 @@ export function makeHandler(deps: Deps) {
     // the robot's full-version report (0044): optional; a bad one is dropped (logged), never fails the build
     const fullReport = b.fullReport === undefined ? null : readFullReport(b.fullReport);
     if (b.fullReport !== undefined && !fullReport) console.warn('bad_full_report');
+    // what the quality checks found (0049): the same, never fails the build
+    const quality = b.quality === undefined ? null : readQuality(b.quality);
+    if (b.quality !== undefined && !quality) console.warn('bad_quality');
     if (b.aiLimit === true) await raiseAiLimit(deps); // never throws
 
     const build = await deps.db.getBuild(buildId);
@@ -224,6 +230,9 @@ export function makeHandler(deps: Deps) {
     if (result === 'already') return json({ already: true }, 200, origin);
     if (fullReport && b.ok && build.kind === 'build') {
       await deps.db.setFullReport(buildId, fullReport).catch(() => console.warn('full_report_failed'));
+    }
+    if (quality && b.ok && (build.kind === 'build' || build.kind === 'round')) {
+      await deps.db.setQuality(buildId, quality).catch(() => console.warn('quality_failed'));
     }
 
     const alert = ownerAlert(result, build, o);

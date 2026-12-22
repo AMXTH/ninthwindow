@@ -1054,6 +1054,30 @@ Deno.test('owner-order path2_halfway: in_progress -> awaiting_second, the check 
   assertEquals(await p2Call(s, { orderId: none.id, action: 'path2_halfway', ...HALF }), [409, { error: 'no_job' }]);
 });
 
+Deno.test('owner-order phone check: nothing goes to the client until every item of the build is ticked (0049)', async () => {
+  const s = setupPath2();
+  const o = await p2Order(s, 'in_progress');
+  o.build_plan = '## Screens';
+  const url = 'https://b1.nw-abcdefghij.pages.dev';
+  const started = await s.db.startBuild(o.id, 'build', 'owner', null);
+  assertEquals(started.outcome, 'started');
+  await s.db.finishBuild(started.buildId!, { ok: true, previewUrl: url, commit: null, summary: 'x' });
+  await s.db.setQuality(started.buildId!, { tested: true, rounds: 1, tried: ['a'], phone: ['Hear it'], faults: [{ severity: 'serious', where: 'Edit', what: 'Wipes it' }] });
+  assertEquals(await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, previewUrl: url }), [409, { error: 'phone_check' }]);
+  assertEquals(jobOf(s, o.id).state, 'in_progress');
+  const [, shown] = await p2Call(s, { orderId: o.id });
+  const check = (shown as unknown as { phoneCheck: { buildId: number; items: { id: string }[]; ticks: string[] } }).phoneCheck;
+  const ids = check.items.map((x) => x.id);
+  assertEquals([check.buildId, ids, check.ticks], [started.buildId, ['open', 'main', 'again', 'p0', 'f0'], []]);
+  const tick = (ticks: unknown, buildId: unknown = started.buildId) => p2Call(s, { orderId: o.id, action: 'phone_check', buildId, ticks });
+  assertEquals(await tick(['nope']), [400, { error: 'bad_request' }]);
+  assertEquals(await tick(['open'], 999), [404, { error: 'not_found' }]);
+  assertEquals(await tick(ids.slice(1)), [200, { ticks: ids.slice(1), done: false }]);
+  assertEquals((await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, previewUrl: url }))[0], 409);
+  assertEquals(await tick(ids), [200, { ticks: ids, done: true }]);
+  assertEquals((await p2Call(s, { orderId: o.id, action: 'path2_halfway', ...HALF, previewUrl: url }))[0], 200);
+});
+
 Deno.test('owner-order path2_halfway: the client stops while the pay link is being made: no "halfway check is ready" email', async () => {
   let o: Awaited<ReturnType<typeof p2Order>> | undefined;
   const s = setupPath2({

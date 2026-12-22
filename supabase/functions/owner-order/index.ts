@@ -15,6 +15,7 @@ import { kickInBackground } from '../_shared/briefDraft.ts';
 import { dispatchCleanup, startAndDispatch } from '../_shared/studio.ts';
 import { clientLink, halfDue, payUrlOrNull, readLines, readLink } from '../_shared/path2Pay.ts';
 import { quoteLines } from '../_shared/quote.ts';
+import { buildToCheck, phoneChecked, phoneCheckView, phoneItems } from '../_shared/phoneCheck.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGES = ['submitted', 'brief', 'approved', 'full_build', 'building', 'testing', 'delivered', 'complete', 'declined'];
@@ -350,6 +351,34 @@ async function path2Action(deps: Deps, o: OrderRow, action: string, origin: stri
 }
 
 /**
+ * Whether the owner still has to go through the phone check (0049) of the robot build they are about to send: the one
+ * behind `url`, else the newest that finished ok. False when the robot never built this order's full version, and once the
+ * job has moved past the send (a repeat keeps its own answer).
+ */
+async function phoneCheckOpen(deps: Deps, o: OrderRow, url: string): Promise<boolean> {
+  const state = (await deps.db.path2Job(o.id))?.state;
+  if (state !== 'in_progress' && state !== 'finishing') return false;
+  const b = buildToCheck(await deps.db.listBuilds(o.id), isHeadStart, url);
+  return b !== null && !phoneChecked(b);
+}
+
+/**
+ * The owner's phone check (0049): { buildId, ticks } keeps which items are ticked on one of this order's builds. Every tick
+ * must be an item of that build's checklist. 200 { ticks, done }; 400 bad_request, 404 not_found.
+ */
+async function phoneCheck(deps: Deps, o: OrderRow, b: Record<string, unknown>, origin: string | null): Promise<Response> {
+  const bad = () => json({ error: 'bad_request' }, 400, origin);
+  if (!Number.isSafeInteger(b.buildId) || !Array.isArray(b.ticks) || b.ticks.length > 60) return bad();
+  const build = (await deps.db.listBuilds(o.id)).find((x) => x.id === b.buildId && (x.kind === 'build' || x.kind === 'round') && x.status === 'ok');
+  if (!build) return json({ error: 'not_found' }, 404, origin);
+  const ids = new Set(phoneItems(build).map((i) => i.id));
+  if (!b.ticks.every((t) => typeof t === 'string' && ids.has(t))) return bad();
+  const ticks = [...new Set(b.ticks as string[])];
+  await deps.db.setPhoneCheck(build.id, ticks);
+  return json({ ticks, done: ticks.length === ids.size }, 200, origin);
+}
+
+/**
  * The halfway check (0038): previewUrl (a working preview of the partial build: https, at most 500 characters), done and
  * left (what is built and what is left: plain text, one item a line, 1 to 10 lines of at most 160 characters; blank
  * lines are dropped). 400 preview_url, done or left when one is not that. path2_halfway stores it and moves the job to
@@ -366,6 +395,7 @@ async function halfway(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
   if (!done) return json({ error: 'done' }, 400, origin);
   const left = readLines(b.left);
   if (!left) return json({ error: 'left' }, 400, origin);
+  if (await phoneCheckOpen(deps, o, previewUrl)) return json({ error: 'phone_check' }, 409, origin);
   const out = await deps.db.path2Halfway(o.id, { previewUrl, done, left });
   if (out === 'bad_input') return json({ error: 'bad_request' }, 400, origin);
   if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
@@ -391,6 +421,7 @@ async function halfway(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
 async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, origin: string | null): Promise<Response> {
   const appUrl = readLink(b.appUrl);
   if (!appUrl) return json({ error: 'app_url' }, 400, origin);
+  if (await phoneCheckOpen(deps, o, appUrl)) return json({ error: 'phone_check' }, 409, origin);
   const out = await deps.db.path2Deliver(o.id, appUrl);
   if (out === 'bad_input') return json({ error: 'app_url' }, 400, origin);
   if (out === 'wrong_state' || out === 'no_job') return json({ error: out }, 409, origin);
@@ -444,6 +475,8 @@ async function deliver(deps: Deps, o: OrderRow, b: Record<string, unknown>, orig
  *   { orderId, action: 'path2_halfway', previewUrl, done, left }   The halfway check (0038; see halfway): 400 preview_url,
  *                              done, left.
  *   { orderId, action: 'path2_deliver', appUrl }   The finished app (0038; see deliver): 400 app_url.
+ *                              Both answer 409 phone_check until the phone check of the build is done (0049).
+ *   { orderId, action: 'phone_check', buildId, ticks }   Keeps the owner's ticks (0049; see phoneCheck).
  * With an order, Plan 4a also answers path2 (the order's job: state, kind, items, hours, claudeCents, hostingCents,
  * totalCents, halfCents, lines, eta, firstPaidAt, secondPaidAt, halfway { previewUrl, done, left, at } or null, appUrl,
  * deliveredAt, stoppedAt, stoppedFrom (where the client stopped: in_progress, awaiting_second or finishing); 0043: alsoBuild
@@ -513,6 +546,11 @@ export function makeHandler(deps: Deps) {
       const v = b.briefVersion;
       if (b.reveal !== undefined || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || typeof b.on !== 'boolean') return bad();
       return example(deps, b.orderId, v, b.on, origin);
+    }
+    if (b.action === 'phone_check') {
+      const o = typeof b.orderId === 'string' && UUID.test(b.orderId) ? await deps.db.getOrder(b.orderId) : null;
+      if (!o) return json({ error: 'not_found' }, 404, origin);
+      return phoneCheck(deps, o, b, origin);
     }
     if (b.action === 'path2_start' || b.action === 'path2_cancel' || b.action === 'path2_halfway' || b.action === 'path2_deliver') {
       if (b.reveal !== undefined) return bad();
@@ -618,6 +656,9 @@ export function makeHandler(deps: Deps) {
         startedAt: build.started_at, finishedAt: build.finished_at, summary: build.summary,
       },
       buildPlan: o.build_plan ?? null,
+      // 0049: the owner's phone check of the build that would go to the client next (null when the robot built none)
+      phoneCheck: phoneCheckView(o.stage === 'full_build' || o.stage === 'complete' ? buildToCheck(builds, isHeadStart)
+        : buildToCheck(builds, (x) => (x.kind === 'build' || x.kind === 'round') && !isHeadStart(x))),
       previewUrl: o.preview_url ?? null, // the last good preview (kept when a later build fails or is stopped)
       appSlug: o.app_slug ?? null,
       buildDueAt: o.build_due_at ?? null,
