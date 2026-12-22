@@ -51,7 +51,8 @@ test('Plan: sync brings the plan in, a step is ticked, a note is kept, tidied an
   await page.getByRole('button', { name: 'Sign in with your fingerprint' }).click();
   await page.getByRole('button', { name: 'Sync' }).click();
   await expect(page.getByRole('heading', { name: 'Window 1', exact: true })).toBeVisible();
-  expect(JSON.parse(files.get('plan/progress.json')!)).toMatchObject({ planAsOf: PLAN.asOf, ticks: {} });
+  // the plan shows first; the progress file is written just after
+  await expect.poll(() => JSON.parse(files.get('plan/progress.json') ?? 'null') as unknown).toMatchObject({ planAsOf: PLAN.asOf, ticks: {} });
   await fits(page);
 
   // the deck and the cube move together
