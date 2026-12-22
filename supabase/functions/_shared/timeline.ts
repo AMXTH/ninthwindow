@@ -81,6 +81,8 @@ export function timelineText(kind: string, detail: Record<string, unknown>): str
     case 'path2_delivered': return 'Finished app delivered';
     case 'path2_amount_mismatch': return 'A full-build payment had the wrong amount: needs a look';
     case 'path2_paid_unexpected': return 'A full-build payment was not expected: refund needed';
+    // the 90-day clean-up (0045)
+    case 'client_data_deleted': return 'Answers, brief, photos and notes deleted (90 days after the end)';
     default:
       if (kind.startsWith('sms_')) return 'Text update';
       if (kind.startsWith('stuck_')) return 'Stuck: needs a look';
