@@ -38,7 +38,7 @@ begin
     -- one by 'auto' (a retried webhook never starts a second); with the owner's, three in all up to the halfway check and
     -- six in all from then on
     if (select count(*) from builds b where b.order_id = p_order and b.kind = 'build' and b.from_stage = 'full_build')
-       >= case when p_by = 'auto' then 1 when v_job = 'in_progress' then 3 else 6 end then
+       >= (case when p_by = 'auto' then 1 when v_job = 'in_progress' then 3 else 6 end) then
       return query select 'limit'::text, null::bigint; return;
     end if;
     v_head := true;

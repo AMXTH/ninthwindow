@@ -196,7 +196,7 @@ export function Path2Panel({ order, onChanged }: { order: OwnerOrder; onChanged:
     }
   };
   const later = p.state === 'awaiting_second' || p.state === 'finishing';
-  const canHead = (p.state === 'in_progress' || later) && !headRunning(head) && (head?.count ?? 0) < (later ? BUILD_MAX : HEAD_START_MAX);
+  const canHead = (p.state === 'in_progress' || (later && !!head)) && !headRunning(head) && (head?.count ?? 0) < (later ? BUILD_MAX : HEAD_START_MAX);
 
   const canCancel = p.state === 'offered' || p.state === 'queued' || p.state === 'awaiting_first';
   const cancelLabel = p.state === 'offered' ? 'Withdraw the offer' : 'Cancel the full build';
