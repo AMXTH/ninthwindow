@@ -35,11 +35,15 @@ import { alertForOrder, RESOLVED_BY } from '../_shared/alerts.ts';
  *   hostingExpired  each order whose hosted_until has passed (hostingExpiredDue): its handover zips under '<slug>/' in
  *              the `handovers` bucket are deleted, then expire_hosting queues the `expired` clean-up (the hourly job
  *              dispatches it) and clears handover_zip_path. A storage failure leaves the order for tomorrow.
+ *   clientData  the 90-day clean-up the privacy policy promises (clientDataDue, 0045): 90 days after an order's hosting
+ *              ended, or after it closed without a build, its files (photos, briefs, note photos, mockups) are removed,
+ *              then delete_client_data deletes the answers, briefs, drafts and notes. The order record stays. A storage
+ *              failure leaves the order for tomorrow. Counts only, at most 50 a run.
  *   orphanUploads  drafts/<id>/ folders in the uploads bucket that have no draft row (and no order made from the draft)
  *              and whose newest object is over a day old: the objects are removed. Counts only, at most 200 folders a run.
  *   orphanBriefs   objects in the briefs bucket over a day old that no briefs row (nor orders.brief_path) points at (a
  *              send that threw after the upload): removed. Counts only, at most 200 a run.
- *   The two sweeps are housekeeping, so they run last and stop 45 s after the run started (inside pg_net's 60 s): what
+ *   These three are housekeeping, so they run last and stop 45 s after the run started (inside pg_net's 60 s): what
  *   they did not reach, or what is past the 200 a run, is counted as `deferred` and waits for tomorrow.
  */
 const MAX_REMINDERS = 50;
@@ -107,10 +111,10 @@ async function expire(deps: Deps) {
 
 const ORPHAN_AGE_MS = 24 * 3_600_000;
 const MAX_ORPHANS = 200;
-/** The sweeps stop this long after the run started (deps.now), inside pg_net's 60 s. */
+/** The housekeeping steps stop this long after the run started (deps.now), inside pg_net's 60 s. */
 const BUDGET_MS = 45_000;
 
-/** When the run started, for the sweeps' time budget. */
+/** When the run started, for the housekeeping steps' time budget. */
 interface Run { started: number }
 const overBudget = (deps: Deps, run: Run) => deps.now().getTime() - run.started >= BUDGET_MS;
 
@@ -149,6 +153,30 @@ async function orphanBriefs(deps: Deps, _sleep: Sleep, run: Run) {
     } catch (e) {
       c.failed++;
       console.warn('orphan_briefs_failed', reason(e));
+    }
+  }
+  return c;
+}
+
+const MAX_CLIENT_DATA = 50;
+
+async function clientData(deps: Deps, _sleep: Sleep, run: Run) {
+  const ids = await deps.db.clientDataDue();
+  const c = { due: ids.length, deleted: 0, objects: 0, skipped: 0, failed: 0, deferred: 0 };
+  let tried = 0;
+  for (const id of ids) {
+    if (tried >= MAX_CLIENT_DATA || overBudget(deps, run)) {
+      c.deferred++;
+      continue;
+    }
+    tried++;
+    try {
+      c.objects += await deps.db.removeOrderObjects(id); // files first: the rows are never marked done with files left behind
+      if (await deps.db.deleteClientData(id)) c.deleted++;
+      else c.skipped++;
+    } catch (e) {
+      c.failed++;
+      console.warn('client_data_failed', reason(e));
     }
   }
   return c;
@@ -260,6 +288,7 @@ const STEPS: [string, (deps: Deps, sleep: Sleep, run: Run) => Promise<Record<str
   ['hostingEnding', hostingEnding],
   ['hostingExpired', hostingExpired],
   // housekeeping last, under the time budget: the steps above must never wait on a large storage sweep
+  ['clientData', clientData],
   ['orphanUploads', orphanUploads],
   ['orphanBriefs', orphanBriefs],
 ];

@@ -421,10 +421,10 @@ Deno.test('orphanUploads and orphanBriefs: a storage failure on one folder is co
   assert(r.logs.includes('orphan_uploads_failed'));
 });
 
-Deno.test('the orphan sweeps run last, after holds, capturing and stuck', async () => {
+Deno.test('the clean-up and the orphan sweeps run last, after holds, capturing and stuck', async () => {
   const r = await run(setup());
   assertEquals(Object.keys(r.body.steps), ['reminders', 'expire', 'holds', 'keepalive', 'rateHits', 'capturing', 'stuck', 'hostingEnding', 'hostingExpired',
-    'orphanUploads', 'orphanBriefs']);
+    'clientData', 'orphanUploads', 'orphanBriefs']);
 });
 
 Deno.test('the orphan sweeps stop at the 45 s budget: the rest are deferred (counts only) and left for tomorrow', async () => {
@@ -544,4 +544,86 @@ Deno.test('hostingExpired: a storage failure leaves the order for tomorrow (noth
   assertEquals(r.body.ok, false);
   assert(r.logs.includes('hosting_expire_failed storage_error'), r.logs);
   assertEquals([o.handover_zip_path, s.db.cleanups.length], ['nw-abcdefghij/handover-b7.zip', 0]);
+});
+
+// ---------- the 90-day clean-up of client data (0045) ----------
+
+/** A finished order with a file in every bucket, a brief, a note and its words; hosting ended `ago` days before the clock. */
+async function seedFinished(s: ReturnType<typeof setup>, ago: number, over = {}) {
+  const o = await seedOrder(s.db, {
+    id: crypto.randomUUID(), stage: 'complete', payment_state: 'captured', first_name: 'Ann', client_email: 'ann@example.com',
+    hosted_until: agoD(ago * DAY), summary: { cards: [{ key: 'idea', text: 'a plant app' }] }, answers: { idea: 'a plant app' },
+    build_plan: 'Build a plant app', ...over,
+  });
+  o.uploads = [{ path: `orders/${o.id}/0.jpg` }];
+  o.brief_path = `${o.id}/v1.pdf`;
+  s.db.orderEvents.push({ order_id: o.id, kind: 'hosting_expired', detail: {}, at: agoD(ago * DAY) });
+  s.db.objects.add(`orders/${o.id}/0.jpg`);
+  s.db.briefObjects.set(o.brief_path, new Uint8Array([1]));
+  s.db.notePhotos.add(`${o.id}/p.jpg`);
+  s.db.mockupObjects.set(`${o.id}/d1-b1/shot-1.png`, new Uint8Array([1]));
+  s.db.briefs.push({ id: s.db.briefs.length + 1, order_id: o.id, version: 1, markdown: 'A plant app', pdf_path: o.brief_path, counted: false,
+    created_at: agoD(100 * DAY) });
+  const round = s.db.rounds.length + 1;
+  s.db.rounds.push({ id: round, order_id: o.id, number: 1, status: 'delivered', sent_at: agoD(130 * DAY), due_at: null, delivered_at: agoD(129 * DAY),
+    counted: true, raw_words: 'make it green' });
+  s.db.notes.push({ id: round, round_id: round, order_id: o.id, position: 1, text: 'Make it green', kind: 'change', tag: null, flagged: false,
+    flag_reason: null, ruling: null, ruling_reason: null, photo_path: `${o.id}/p.jpg` });
+  return o;
+}
+const files = (s: ReturnType<typeof setup>) => [s.db.objects.size, s.db.briefObjects.size, s.db.notePhotos.size, s.db.mockupObjects.size];
+
+Deno.test('clientData: 90 days after hosting ended the files and words are deleted, once; the order record stays', async () => {
+  const s = setup();
+  const o = await seedFinished(s, 90.5);
+  const newer = await seedFinished(s, 89.5, { number: 1002 });
+  const r = await run(s);
+  assertEquals(r.body.steps.clientData, { due: 1, deleted: 1, objects: 4, skipped: 0, failed: 0, deferred: 0 });
+  assertEquals(files(s), [1, 1, 1, 1], "the newer order's files stay");
+  assertEquals([o.summary, o.answers, o.uploads, o.brief_path, o.build_plan], [null, null, null, null, null]);
+  assertEquals([o.first_name, o.client_email, o.stage, o.payment_state], ['Ann', 'ann@example.com', 'complete', 'captured']);
+  assertEquals([s.db.briefs, s.db.notes].map((rows) => rows.map((x) => x.order_id)), [[newer.id], [newer.id]]);
+  assertEquals(s.db.rounds.map((x) => x.raw_words), [null, 'make it green']);
+  assertEquals(newer.answers, { idea: 'a plant app' });
+  assertEquals(s.db.orderEvents.filter((e) => e.kind === 'client_data_deleted').map((e) => [e.order_id, e.detail]),
+    [[o.id, { briefs: 1, drafts: 0, notes: 1 }]]);
+  assert(!r.text.includes(o.id) && !r.logs.includes(o.id), 'counts only');
+  const again = await run(s);
+  assertEquals(again.body.steps.clientData, { due: 0, deleted: 0, objects: 0, skipped: 0, failed: 0, deferred: 0 });
+});
+
+Deno.test('clientData: an order that closed without a build goes 90 days after it closed; an open one never', async () => {
+  const s = setup();
+  const closed = await seedFinished(s, 0, { stage: 'declined', payment_state: 'released', hosted_until: null });
+  const recent = await seedFinished(s, 0, { number: 1002, stage: 'declined', payment_state: 'released', hosted_until: null });
+  const open = await seedFinished(s, 0, { number: 1003, stage: 'brief', payment_state: 'held', hosted_until: null });
+  for (const [o, days] of [[closed, 91], [recent, 60], [open, 200]] as const) {
+    s.db.orderEvents.push({ order_id: o.id, kind: 'order_declined', detail: {}, at: agoD(days * DAY) });
+  }
+  const r = await run(s);
+  assertEquals([r.body.steps.clientData.due, r.body.steps.clientData.deleted], [1, 1]);
+  assertEquals([closed.answers, recent.answers, open.answers], [null, { idea: 'a plant app' }, { idea: 'a plant app' }]);
+});
+
+Deno.test('clientData: a storage failure leaves the order for tomorrow, words and all', async () => {
+  const s = setup();
+  const o = await seedFinished(s, 91);
+  const real = s.db.removeOrderObjects.bind(s.db);
+  s.db.removeOrderObjects = () => Promise.reject(new Error('storage_error'));
+  const r = await run(s);
+  assertEquals(r.body.steps.clientData, { due: 1, deleted: 0, objects: 0, skipped: 0, failed: 1, deferred: 0 });
+  assertEquals(r.body.ok, false);
+  assert(r.logs.includes('client_data_failed storage_error'), r.logs);
+  assertEquals(o.answers, { idea: 'a plant app' });
+  s.db.removeOrderObjects = real;
+  assertEquals((await run(s)).body.steps.clientData.deleted, 1);
+});
+
+Deno.test('clientData: past the 45 s budget nothing is touched; tomorrow does it', async () => {
+  const s = setup();
+  const o = await seedFinished(s, 91);
+  s.db.purgeRateHits = () => (s.setClock(new Date(T0.getTime() + 46_000)), Promise.resolve(0));
+  const r = await run(s);
+  assertEquals(r.body.steps.clientData, { due: 1, deleted: 0, objects: 0, skipped: 0, failed: 0, deferred: 1 });
+  assertEquals([o.answers, files(s)], [{ idea: 'a plant app' }, [1, 1, 1, 1]]);
 });

@@ -88,3 +88,7 @@ Deno.test('timeline: the robot\'s head start on the full version (0043) says so'
   assertEquals(timelineText('build_failed', { head_start: true }), 'Robot head start failed');
   assertEquals(timelineText('build_failed', {}), 'Build failed');
 });
+
+Deno.test('timelineText: the 90-day clean-up in words', () => {
+  assertEquals(timelineText('client_data_deleted', { briefs: 1, drafts: 2, notes: 3 }), 'Answers, brief, photos and notes deleted (90 days after the end)');
+});

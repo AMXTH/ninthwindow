@@ -570,7 +570,7 @@ export interface Db {
   getCleanup(id: number): Promise<CleanupRow | null>;
   /** The clean-up row of a slug (one per slug), or null. */
   getCleanupBySlug(slug: string): Promise<CleanupRow | null>;
-  /** Delete test order: removes every object of the order in the private buckets (uploads under 'orders/<id>/', briefs
+  /** Delete test order, and the 90-day clean-up (0045): removes every object of the order in the private buckets (uploads under 'orders/<id>/', briefs
    * and note photos under '<id>/', brief mockups under '<id>/<run>/'); returns how many. The handover zips go by slug (removeHandoverZips). */
   removeOrderObjects(orderId: string): Promise<number>;
   /** A 10-minute signed download URL for the handover zip (the private `handovers` bucket). */
@@ -596,6 +596,12 @@ export interface Db {
   /** SQL expire_hosting (0027): queues the `expired` clean-up, clears handover_zip_path, writes hosting_expired. False
    * when the hosting has not ended, or was expired already. */
   expireHosting(orderId: string): Promise<boolean>;
+  /** SQL client_data_due (0045): finished or closed orders whose client data is due for deletion (90 days after hosting
+   * ended, or after the order closed) and not deleted yet, longest due first. */
+  clientDataDue(): Promise<string[]>;
+  /** SQL delete_client_data (0045), after removeOrderObjects: deletes the answers, briefs, drafts and notes and writes
+   * client_data_deleted; the order record stays. False when it is not due, has an open build, or was done already. */
+  deleteClientData(orderId: string): Promise<boolean>;
   /** Deletes every handover zip under '<slug>/' in the private `handovers` bucket; returns how many (0 when none). */
   removeHandoverZips(slug: string): Promise<number>;
   /** SQL queue_brief_draft (0029): note null for the automatic first draft (a repeat answers busy with draft 1), a
@@ -1292,6 +1298,13 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async expireHosting(orderId) {
       return must(await sb.rpc('expire_hosting', { p_order: orderId })) === true;
     },
+    async clientDataDue() {
+      const rows = (must(await sb.rpc('client_data_due')) as { order_id: string }[] | null) ?? [];
+      return rows.map((r) => r.order_id);
+    },
+    async deleteClientData(orderId) {
+      return must(await sb.rpc('delete_client_data', { p_order: orderId })) === true;
+    },
     async removeHandoverZips(slug) {
       const bucket = sb.storage.from('handovers');
       const list = await bucket.list(slug, { limit: 100 });
@@ -1660,6 +1673,22 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
   const briefObjectTimes = new Map<string, string>();
   const ev = (order_id: string | null, kind: string, detail: Record<string, unknown>) =>
     orderEvents.push({ order_id, kind, detail, at: now().toISOString() });
+  /** SQL client_data_delete_at (0045): when an order's client data is due for deletion (ms); null when never by itself. */
+  const clientDataDeleteAt = (o: OrderRow): number | null => {
+    const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : null);
+    let from: number | null = null;
+    if (o.stage === 'complete') {
+      const j = path2Jobs.find((x) => x.order_id === o.id);
+      const delivered = ms(j?.delivered_at);
+      from = ms(o.hosted_until) ?? (delivered !== null ? delivered + 30 * DAY : ms(j?.stopped_at));
+    } else if (o.stage === 'declined') {
+      const closed = orderEvents.filter((e) => e.order_id === o.id && !!e.at
+        && ['order_declined', 'order_closed_by_owner', 'brief_only', 'cancel_refund', 'path2_cancelled'].includes(e.kind));
+      if (closed.length) from = Math.max(...closed.map((e) => ms(e.at)!));
+    }
+    return from === null ? null : from + 90 * DAY;
+  };
+  const clientDataDone = (orderId: string) => orderEvents.some((e) => e.order_id === orderId && e.kind === 'client_data_deleted');
   const isOpen = (orderId: string) => builds.some((b) => b.order_id === orderId && (b.status === 'starting' || b.status === 'running'));
   // SQL cleanups_due / claim_cleanup (0029): a slug whose order has a build open waits
   const slugBuildOpen = (slug: string) => orders.some((o) => o.app_slug === slug && isOpen(o.id));
@@ -2601,6 +2630,36 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const zip = !!o.handover_zip_path;
       o.handover_zip_path = null;
       ev(orderId, 'hosting_expired', { slug: o.app_slug ?? null, zip });
+      return Promise.resolve(true);
+    },
+    // Mirror the 0045 functions (pgTAP tests the real ones).
+    clientDataDue: () => Promise.resolve(orders
+      .map((o) => ({ id: o.id, due: clientDataDeleteAt(o) }))
+      .filter((x) => x.due !== null && x.due <= now().getTime() && !clientDataDone(x.id) && !isOpen(x.id))
+      .sort((a, b) => a.due! - b.due! || a.id.localeCompare(b.id))
+      .map((x) => x.id)),
+    deleteClientData(orderId) {
+      const o = orders.find((x) => x.id === orderId);
+      const due = o ? clientDataDeleteAt(o) : null;
+      if (!o || due === null || due > now().getTime() || clientDataDone(orderId) || isOpen(orderId)) return Promise.resolve(false);
+      const drop = (rows: { order_id: string }[]) => {
+        let n = 0;
+        for (let i = rows.length - 1; i >= 0; i--) if (rows[i].order_id === orderId) n += rows.splice(i, 1).length;
+        return n;
+      };
+      for (const j of path2Jobs) {
+        if (j.order_id !== orderId) continue;
+        const { items: _items, ...quote } = j.quote;
+        Object.assign(j, { brief_id: null, quote, halfway_preview: null, halfway_done: null, halfway_left: null });
+      }
+      const counts = { briefs: drop(briefs), drafts: drop(briefDrafts), notes: drop(notes) };
+      for (const r of rounds) if (r.order_id === orderId) r.raw_words = null;
+      for (const k of notesKeys) {
+        if (k.order_id === orderId) Object.assign(k, { last_check: null, revoked_at: k.revoked_at ?? now().toISOString() });
+      }
+      for (const b of builds) if (b.order_id === orderId) Object.assign(b, { note: null, summary: null });
+      Object.assign(o, { summary: null, answers: null, uploads: null, brief_path: null, build_plan: null });
+      ev(orderId, 'client_data_deleted', counts);
       return Promise.resolve(true);
     },
     removeHandoverZips(slug) {
