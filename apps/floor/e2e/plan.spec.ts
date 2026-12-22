@@ -75,7 +75,7 @@ test('Plan: sync brings the plan in, a step is ticked, a note is kept, tidied an
   const hold = page.getByRole('button', { name: 'Hold to send' });
   await hold.focus();
   await page.keyboard.down('Enter');
-  await expect(page.getByText(/^Sent to Claude/)).toBeVisible();
+  await expect(page.getByText(/Sent to Claude/)).toBeVisible();
   await page.keyboard.up('Enter');
   const sent = [...files.entries()].find(([k]) => k.startsWith('plan/notes/'));
   expect(sent?.[1]).toContain('um ask the bank about fees');

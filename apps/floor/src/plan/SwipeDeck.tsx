@@ -2,9 +2,9 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 
 /*
  * The owner's swipe deck (app-dev-harness): cards that swipe sideways one at a time. Native scrolling and scroll-snap do
- * the swiping; a scroll handler only leans, sinks and fades the cards off centre. Reduced motion turns that off.
+ * the swiping; a scroll handler only leans, sinks and fades the cards off centre, and draws them in so the next one peeks. Reduced motion turns that off.
  */
-const TILT = 14, SHRINK = 0.06, DEPTH = 60, FADE = 0.35;
+const TILT = 14, SHRINK = 0.06, DEPTH = 60, FADE = 0.35, PULL = 7;
 const still = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 export type DeckHandle = { jump(i: number): void };
 
@@ -24,7 +24,7 @@ export const SwipeDeck = forwardRef<DeckHandle, {
     let best = 0, bestD = Infinity;
     [...el.children].forEach((x, i) => {
       const c = x as HTMLElement, d = (c.offsetLeft + c.offsetWidth / 2 - mid) / (c.offsetWidth || 1), a = Math.min(1.2, Math.abs(d)), lean = Math.max(-1, Math.min(1, d));
-      c.style.transform = still() ? '' : `perspective(900px) translateZ(${-DEPTH * a}px) rotateY(${-TILT * lean}deg) scale(${1 - SHRINK * a})`;
+      c.style.transform = still() ? '' : `translateX(${-PULL * lean}%) perspective(900px) translateZ(${-DEPTH * a}px) rotateY(${-TILT * lean}deg) scale(${1 - SHRINK * a})`;
       c.style.opacity = still() ? '' : String(1 - FADE * Math.min(1, a));
       if (Math.abs(d) < bestD) { bestD = Math.abs(d); best = i; }
     });
