@@ -587,6 +587,15 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
 - **Files first, then rows,** as for drafts and handover zips: a storage failure leaves the order for tomorrow. At most 50 orders a run, inside the 45 s budget, ahead of the orphan sweeps.
 - **Not covered:** the app's own code in the private studio repo, the client's emails in Resend and the owner's mailbox, and Supabase's backups until they roll over.
 
+## 2026-12-21: the Plan tab (Floor)
+
+- **Owner:** the business plan tracker as an app on his phone, like the Floor and the questionnaire, with notes tidied and sent to Claude as Idea Deck does; "build the plan feature in the floor app". It is a tab in the Floor, not a new app: same sign-in, same database, same Claude key, no new repo.
+- **This repo is public, so the plan's words are never in it.** They live in `plan/plan.json` in the private `ninthwindow-notes` repo (format: `docs/plan-format.md`), and in the database once synced. The code holds only how to draw a plan.
+- **Sync** (Plan → Dates) runs on the phone with the GitHub token the Dev tools already keep: it reads `plan/plan.json`, saves it through `owner-plan`, then writes the owner's ticks and dates to `plan/progress.json` for Claude to read. The server never holds a GitHub token for it.
+- **A tick is never undone by an older plan** (SQL `save_plan`, 0047): on a new plan a tick goes only when the plan agrees with it, when the plan itself changed that step, or when the step is gone.
+- **Notes** save the words first, then tidy (`owner-plan` `{ tidy }`: a title, points, open questions; only what was said). **Hold to send** writes `plan/notes/<date>-<id>.md`. An edited note asks to be sent again. Claude answers in `plan.json` under `replies`.
+- **Not carried over from the artifact version:** the quote and profit calculators, Ask about this window, and the table finishes.
+
 ## 2026-12-21: the Client data screen (Floor)
 
 - **Owner:** the privacy policy lets clients see, correct or delete what we hold, so there must be "a search and a couple of clicks". Orders → **Client data** (`#clients`), edge function `owner-client`, migration 0046.

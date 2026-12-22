@@ -148,6 +148,11 @@ const ListIcon = () => (
     <rect x="4" y="4" width="16" height="16" rx="4" /><path d="M8.5 10h7M8.5 14h5" />
   </svg>
 );
+const PlanIcon = () => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+    <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9ZM4 7.500l8 4.500 8-4.500M12 12v9" />
+  </svg>
+);
 export const GearIcon = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <circle cx="12" cy="12" r="3" />
@@ -160,13 +165,14 @@ export const Chevron = () => (
   </svg>
 );
 
-/** The bottom bar: Floor and Orders only (Settings is the gear on the Floor). An order, and Client data, count as Orders. */
+/** The bottom bar: Floor, Orders and Plan (Settings is the gear on the Floor). An order, and Client data, count as Orders. */
 export function BottomBar({ route }: { route: Route }) {
   const at = route.name === 'order' || route.name === 'clients' ? 'orders' : route.name;
   return (
     <nav className="fl-bar" aria-label="Screens">
       <a href="#floor" className="fl-bar__tab" aria-current={at === 'floor' ? 'page' : undefined}><HomeIcon /><span>Floor</span></a>
       <a href="#orders" className="fl-bar__tab" aria-current={at === 'orders' ? 'page' : undefined}><ListIcon /><span>Orders</span></a>
+      <a href="#plan" className="fl-bar__tab" aria-current={at === 'plan' ? 'page' : undefined}><PlanIcon /><span>Plan</span></a>
     </nav>
   );
 }

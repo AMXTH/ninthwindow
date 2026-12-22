@@ -16,6 +16,7 @@ vi.mock('./screens/SignIn.tsx', async () => { const { createElement } = await im
 vi.mock('./screens/parts.tsx', () => ({ BottomBar: () => null }));
 vi.mock('./screens/Orders.tsx', () => ({ Orders: () => null }));
 vi.mock('./screens/Order.tsx', () => ({ Order: () => null }));
+vi.mock('./plan/Plan.tsx', () => ({ Plan: () => null }));
 vi.mock('./screens/ClientData.tsx', () => ({ ClientData: () => null }));
 vi.mock('./screens/Settings.tsx', () => ({ Settings: () => null }));
 const { App } = await import('./App.tsx');

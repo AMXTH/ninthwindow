@@ -18,6 +18,7 @@ const floorApp: DevApp = {
     { id: 'floor', name: 'Floor' },
     { id: 'orders', name: 'Orders' },
     { id: 'order', name: 'Order page' },
+    { id: 'plan', name: 'Plan' },
     { id: 'settings', name: 'Settings' },
     { id: 'belt', name: 'Belt' },
     { id: 'hold', name: 'Hold to close' },

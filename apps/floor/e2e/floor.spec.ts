@@ -74,7 +74,7 @@ test('the Floor shows briefs owed, the line and what needs the owner; Done dismi
   await expect(needs.getByRole('listitem')).toHaveCount(2);
 });
 
-test('the gear opens Settings, and the bottom bar has Floor and Orders only', async ({ page }) => {
+test('the gear opens Settings, and the bottom bar has Floor, Orders and Plan', async ({ page }) => {
   await mockAuth(page);
   await mockFunctions(page, {
     'owner-floor': () => ({ json: floorView() }),
@@ -82,7 +82,7 @@ test('the gear opens Settings, and the bottom bar has Floor and Orders only', as
   });
   await signIn(page);
   const bar = page.getByRole('navigation', { name: 'Screens' });
-  await expect(bar.getByRole('link')).toHaveText(['Floor', 'Orders']);
+  await expect(bar.getByRole('link')).toHaveText(['Floor', 'Orders', 'Plan']);
   await page.getByRole('link', { name: 'Settings' }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await bar.getByRole('link', { name: 'Orders' }).click();
