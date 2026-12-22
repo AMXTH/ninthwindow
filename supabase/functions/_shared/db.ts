@@ -157,6 +157,18 @@ export interface ClientHit {
   stage: string | null; payment_state: string | null; created_at: string; erased: boolean;
 }
 export type EraseOutcome = 'erased' | 'not_found' | 'open' | 'busy';
+/** The Floor's Plan tab (0047). `doc` is the owner's plan as owner-plan checked it. */
+export interface PlanNoteRow {
+  id: string; win: string | null; pri: number; raw: string; title: string | null; points: string[]; asks: string[];
+  sent_at: string | null; created_at: string; updated_at: string;
+}
+export type PlanState = 'd' | 'p' | 'o' | 'l';
+export interface PlanAll {
+  doc: Record<string, unknown> | null; updatedAt: string | null;
+  ticks: { item: string; state: PlanState; at: string }[];
+  notes: PlanNoteRow[];
+  dates: { id: string; title: string; on_date: string }[];
+}
 /** SQL claim_cancel_refund (0025). */
 export type CancelOutcome = 'claimed' | 'wrong_stage' | 'busy' | 'not_paid';
 export type CleanupReason = 'deleted' | 'refunded' | 'expired' | 'declined';
@@ -614,6 +626,18 @@ export interface Db {
   /** SQL delete_client_data (0045), after removeOrderObjects: deletes the answers, briefs, drafts and notes and writes
    * client_data_deleted; the order record stays. False when it is not due, has an open build, or was done already. */
   deleteClientData(orderId: string): Promise<boolean>;
+  /** The Plan tab (0047): everything the owner has; doc null until the first sync. Notes newest first. */
+  getPlan(): Promise<PlanAll>;
+  /** SQL save_plan (0047): the new plan, settling the ticks against it. */
+  savePlan(doc: Record<string, unknown>): Promise<void>;
+  setPlanTick(item: string, state: PlanState): Promise<void>;
+  /** Adds the note or replaces its words; created_at stays and sent_at clears (it needs sending again). */
+  savePlanNote(n: Pick<PlanNoteRow, 'id' | 'win' | 'pri' | 'raw' | 'title' | 'points' | 'asks'>): Promise<void>;
+  /** Marks a note sent. False when it is gone. */
+  markPlanNoteSent(id: string): Promise<boolean>;
+  deletePlanNote(id: string): Promise<void>;
+  savePlanDate(d: { id: string; title: string; on_date: string }): Promise<void>;
+  deletePlanDate(id: string): Promise<void>;
   /** SQL search_clients (0046): part of an email or name, or a whole order number; the same person's other records come too. */
   searchClients(q: string): Promise<ClientHit[]>;
   /** SQL correct_client (0046): false for an unknown or erased order. phone null: none. A new phone drops the text consent. */
@@ -1330,6 +1354,41 @@ export function createDb(url: string, serviceRoleKey: string, fetchFn?: typeof f
     async deleteClientData(orderId) {
       return must(await sb.rpc('delete_client_data', { p_order: orderId })) === true;
     },
+    async getPlan() {
+      const [plan, ticks, notes, dates] = await Promise.all([
+        sb.from('plan').select('doc,updated_at').eq('id', 1).maybeSingle(),
+        sb.from('plan_ticks').select('item,state,at'),
+        sb.from('plan_notes').select('*').order('created_at', { ascending: false }).limit(500),
+        sb.from('plan_dates').select('id,title,on_date').order('on_date'),
+      ]);
+      const p = must(plan) as { doc: Record<string, unknown>; updated_at: string } | null;
+      return {
+        doc: p?.doc ?? null, updatedAt: p?.updated_at ?? null, ticks: (must(ticks) as PlanAll['ticks'] | null) ?? [],
+        notes: (must(notes) as PlanNoteRow[] | null) ?? [], dates: (must(dates) as PlanAll['dates'] | null) ?? [],
+      };
+    },
+    async savePlan(doc) {
+      must(await sb.rpc('save_plan', { p_doc: doc }));
+    },
+    async setPlanTick(item, state) {
+      must(await sb.from('plan_ticks').upsert({ item, state, at: new Date().toISOString() }));
+    },
+    async savePlanNote(n) {
+      must(await sb.from('plan_notes').upsert({ ...n, sent_at: null, updated_at: new Date().toISOString() }));
+    },
+    async markPlanNoteSent(id) {
+      const rows = must(await sb.from('plan_notes').update({ sent_at: new Date().toISOString() }).eq('id', id).select('id')) as { id: string }[] | null;
+      return (rows?.length ?? 0) > 0;
+    },
+    async deletePlanNote(id) {
+      must(await sb.from('plan_notes').delete().eq('id', id));
+    },
+    async savePlanDate(d) {
+      must(await sb.from('plan_dates').upsert(d));
+    },
+    async deletePlanDate(id) {
+      must(await sb.from('plan_dates').delete().eq('id', id));
+    },
     async searchClients(q) {
       return (must(await sb.rpc('search_clients', { p_q: q })) as ClientHit[] | null) ?? [];
     },
@@ -1730,6 +1789,7 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
     }
     return from === null ? null : from + 90 * DAY;
   };
+  const planAll: PlanAll = { doc: null, updatedAt: null, ticks: [], notes: [], dates: [] };
   /** SQL wipe_client_content (0046). */
   const wipeClient = (o: OrderRow) => {
     const orderId = o.id;
@@ -2715,6 +2775,33 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       ev(orderId, 'client_data_deleted', wipeClient(o));
       return Promise.resolve(true);
     },
+    // The Plan tab (0047); save_plan's tick rules mirror the SQL (pgTAP tests the real one).
+    getPlan: () => Promise.resolve(structuredClone({ ...planAll, notes: [...planAll.notes].sort((a, b) => b.created_at.localeCompare(a.created_at)) })),
+    savePlan(doc) {
+      const states = (d: Record<string, unknown> | null) => new Map(((d?.windows ?? []) as { items: { id: string; state: string }[] }[])
+        .flatMap((w) => w.items.map((i) => [i.id, i.state] as const)));
+      const was = states(planAll.doc), is = states(doc);
+      planAll.ticks = planAll.ticks.filter((t) => is.has(t.item) && is.get(t.item) !== t.state && (was.get(t.item) ?? is.get(t.item)) === is.get(t.item));
+      Object.assign(planAll, { doc: structuredClone(doc), updatedAt: now().toISOString() });
+      return Promise.resolve();
+    },
+    setPlanTick(item, state) {
+      planAll.ticks = [...planAll.ticks.filter((t) => t.item !== item), { item, state, at: now().toISOString() }];
+      return Promise.resolve();
+    },
+    savePlanNote(n) {
+      const old = planAll.notes.find((x) => x.id === n.id), at = now().toISOString();
+      planAll.notes = [...planAll.notes.filter((x) => x.id !== n.id), { ...n, sent_at: null, created_at: old?.created_at ?? at, updated_at: at }];
+      return Promise.resolve();
+    },
+    markPlanNoteSent(id) {
+      const n = planAll.notes.find((x) => x.id === id);
+      if (n) n.sent_at = now().toISOString();
+      return Promise.resolve(!!n);
+    },
+    deletePlanNote(id) { planAll.notes = planAll.notes.filter((x) => x.id !== id); return Promise.resolve(); },
+    savePlanDate(d) { planAll.dates = [...planAll.dates.filter((x) => x.id !== d.id), d]; return Promise.resolve(); },
+    deletePlanDate(id) { planAll.dates = planAll.dates.filter((x) => x.id !== id); return Promise.resolve(); },
     // Mirror the 0046 functions (pgTAP tests the real ones).
     searchClients(q) {
       const t = q.trim().toLowerCase();

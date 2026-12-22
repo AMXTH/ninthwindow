@@ -22,6 +22,14 @@ describe('floor routes', () => {
     expect(canonicalHash('#orders-nope')).toBe('#orders');
   });
 
+  it('reads the Plan tab and its views; an unknown view is the plan itself', () => {
+    expect(parseRoute('#plan')).toEqual({ name: 'plan', view: '' });
+    expect(parseRoute('#plan-notes')).toEqual({ name: 'plan', view: 'notes' });
+    expect(parseRoute('#plan-w-company')).toEqual({ name: 'plan', view: 'w-company' });
+    expect(canonicalHash('#plan-nope')).toBe('#plan');
+    for (const h of ['#plan', '#plan-next', '#plan-w-company']) expect(hrefOf(parseRoute(h))).toBe(h);
+  });
+
   it('anything else is the Floor', () => {
     for (const h of ['', '#', '#home', '#order-', '#order-not-an-id', '#order-../x', '#access_token=abc&type=magiclink']) {
       expect(parseRoute(h), h).toEqual({ name: 'floor' });
