@@ -563,6 +563,11 @@ Spec: `docs/superpowers/specs/2026-12-16-brief-mockups-design.md`. Plan: `docs/s
   settle them).
 - **The Floor's "This month so far" is labelled an estimate:** other use of the same API key is not counted.
 
+## 2026-12-21: clients are told their card is saved
+
+- **Owner:** "yeah go ahead". Checkout saves the card (`setup_future_usage: off_session`) so the hold can be placed after the brief fee is paid, and nothing on the site said so. The plan screen now says it under the price, before payment, and the order email repeats it: "Your card is saved with Stripe so we can place the hold. We won't use it for anything you haven't agreed to."
+- A new use of the saved card (such as the paid notes add-on idea) needs the client's yes first.
+
 ## Full version: the robot's head start (2026-12-18)
 
 - **Owner:** when the client picks the full version (Path 2) and pays the first half, work should begin at once. Was: the job went `in_progress` and the owner built it by hand; the robot auto-built only the $39 version.

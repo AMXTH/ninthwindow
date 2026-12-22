@@ -53,6 +53,14 @@ describe('Plan: the $39 start', () => {
     expect(today()).toBe(TODAY);
   });
 
+  it('says before payment that the card is saved, why, and that it is used for nothing else', async () => {
+    await show(PRICES);
+    const saved = host.querySelector('.nw-plan__saved')!;
+    expect(saved.textContent).toBe("Your card is saved with Stripe so we can place the $24 hold. We won't use it for anything you haven't agreed to.");
+    const button = [...host.querySelectorAll('button')].find((x) => /Continue to secure payment/.test(x.textContent ?? ''))!;
+    expect(button.getAttribute('aria-describedby')).toContain(saved.id);
+  });
+
   it('the heading names the start price only once the prices are in; never a guess', async () => {
     vi.spyOn(api, 'prices').mockRejectedValue(new ApiError(500, 'server_error'));
     await act(async () => { root.render(<Plan />); });

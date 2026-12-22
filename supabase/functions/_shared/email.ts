@@ -64,6 +64,8 @@ const lines = (v: string | undefined) => (v ?? '').split('\n').map((l) => l.trim
 export const ROUNDS_LINE = "Send a round whenever you're ready. Each joins our queue and comes back within 24 hours. You can send another while one is in the queue.";
 /** Plan 4a: what a $39 (basic) client is asked to do once the app is delivered. */
 export const CHECK_LINE = "Check it works. If something's broken, tell us once and we'll fix it.";
+/** The order email's notice that Checkout saved the card (the plan screen says the same before payment). */
+export const CARD_SAVED_LINE = "Your card is saved with Stripe so we can place the hold. We won't use it for anything you haven't agreed to.";
 /** Plan 3a-2 spec §2: the talk-through surprise, in the delivery email and on the order page. */
 export const TALK_LINE = 'New: you can just talk your changes through. Tap the mic in your app.';
 
@@ -226,6 +228,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
     lines: [
       `Thank you${v.name ? `, ${v.name}` : ''}.`,
       'Your brief will be ready in up to 24 hours, often sooner.',
+      CARD_SAVED_LINE,
       ...(v.preview ? ["You added the Clickable preview ($20): a simple tap-through sketch of your main screens, sent with your brief. Sample content, not the finished look. If we don't send it, the $20 is refunded."] : []),
     ],
     steps: v.plan === 'basic' ? [
