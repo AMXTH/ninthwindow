@@ -5,7 +5,7 @@ import { Key } from './Key.tsx';
 export const PLAN_ORDER: readonly PlanId[] = ['starter', 'two_weeks', 'thirty_days'];
 /** The plan names live in @ninthwindow/shared (the Floor uses them too). */
 export { PLAN_NAME };
-/** What each plan gives, in one line (the owner's revision model, docs/spec/business-plan.html). */
+/** What each plan gives, in one line (the owner's revision model). */
 export const PLAN_LINE: Record<PlanId, string> = {
   basic: 'One round of fixes if something is broken.',
   starter: '3 rounds of changes within 72 hours.',

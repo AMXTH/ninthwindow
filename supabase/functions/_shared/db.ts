@@ -2554,10 +2554,12 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       let purpose: DeliverPurpose | null = null;
       const head = kind === 'build' && o.stage === 'full_build';
       if (head) {
-        // the robot's head start (0043): the job in progress, a plan, one by auto or three in all
-        if (path2Jobs.find((j) => j.order_id === orderId)?.state !== 'in_progress') return no('wrong_stage');
+        // the robot on the full version (0043, 0048): the job in progress, or for the owner also from the halfway check on;
+        // a plan; one by auto, three in all up to the halfway check, six in all from then on
+        const job = path2Jobs.find((j) => j.order_id === orderId)?.state ?? '';
+        if (job !== 'in_progress' && (by === 'auto' || !['awaiting_second', 'finishing'].includes(job))) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');
-        if (builds.filter((b) => b.order_id === orderId && isHeadStart(b)).length >= (by === 'auto' ? 1 : 3)) return no('limit');
+        if (builds.filter((b) => b.order_id === orderId && isHeadStart(b)).length >= (by === 'auto' ? 1 : job === 'in_progress' ? 3 : 6)) return no('limit');
       } else if (kind === 'build') {
         if (!['approved', 'testing'].includes(o.stage)) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');

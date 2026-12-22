@@ -50,7 +50,7 @@ Read this first in a new session. It is the bridge between sessions. Everything 
 ## Source of truth for what to build
 
 - `docs/spec/design-brief.html`: the approved design brief. Its mockups are in `docs/spec/mockups/`, and screenshots in `docs/spec/shots/`.
-- `docs/spec/business-plan.html`: the business plan.
+- The business plan is `docs/business-plan.html` in the private studio repo (moved there 2026-12-22: it holds prices, pay and plans that are not for the public).
 - `docs/backlog/studio-skill-scout.md`: the Skill Scout feature for the /studio mod (Plan 3), plus the "burger joint" positioning note. Market to everyone, not only people who can't build apps. That note still needs folding into the business plan.
 
 ## Owner decisions since the brief

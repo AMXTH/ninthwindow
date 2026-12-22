@@ -194,7 +194,7 @@ describe('Path2Panel', () => {
     fetchMock.mockRejectedValue(new OwnerError(409, 'limit'));
     render(job('in_progress'));
     await press('Robot head start');
-    expect(host.querySelector('[role=alert]')?.textContent).toBe('Three head starts already ran for this order: build the rest by hand.');
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('The robot has run as often as it can for this order: build the rest by hand.');
     expect(changed).toHaveBeenCalled();
   });
 
@@ -208,6 +208,21 @@ describe('Path2Panel', () => {
     expect(keys()).toEqual(['Send the halfway check']);
     render(job('in_progress', { headStart: head({ status: 'failed', summary: null, prefill: null }) }));
     expect(keys()).toEqual(['Run the head start again', 'Send the halfway check']);
+  });
+
+  it('after the halfway check the owner can build again, with a note, up to six in all', async () => {
+    fetchMock.mockResolvedValue({ buildId: 9 });
+    render(job('awaiting_second', { headStart: head({ count: 3, prefill: null }) }));
+    expect(host.textContent).toContain('The client keeps the one you sent.');
+    const box = field('What to fix or finish') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Fix the dial');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await press('Build again');
+    expect(fetchMock).toHaveBeenCalledWith('owner-build', { body: JSON.stringify({ orderId: 'o1', action: 'head_start', note: 'Fix the dial' }) });
+    render(job('finishing', { headStart: head({ count: 6, prefill: null }) }));
+    expect(keys()).not.toContain('Build again');
   });
 
   it('a ready head start shows its preview and fills the halfway check, which still sends as the owner edits it', async () => {

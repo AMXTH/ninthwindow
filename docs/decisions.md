@@ -623,3 +623,13 @@ The first head start (#1027) was told only "first build": Sonnet built the first
 - **Its report** (`apps/<slug>/full-version.md`: built, not built and why, and a "Halfway:" line) goes with the finished report as `fullReport` (read as data, capped). studio-report stores it on the build (migration 0044 `builds.full_report`); a bad one is dropped and never fails the build.
 - **Floor:** the head start shows the robot's halfway note and its Built / Not built lists. The halfway check is pre-filled from them: Built so far = the first version's screens plus what it built; Still to build = what it left, with why. **Preview the head start** is a key, and the halfway form has **Preview what the client gets**.
 - **Email:** "Try the halfway build" is a dark button above "Pay the second half", not a text link.
+
+## 2026-12-22: notes on a full version, and what #1027 showed
+
+The owner tried the halfway build of #1027 (Pocket Desk) and found the dial glitchy and the notes locked behind a code that never came.
+
+- **Why there was no code:** the notes panel's codes exist only for a delivered order (`mint_pair_code`), and a full version never has that stage. The panel also hid the app's own Notes, the redesigned one that wears the app's look.
+- **Now (studio PR):** a full version's preview never gets the panel. It shows the app's own Notes with **Send to Ninth Window**, an email the client sends to team@ninthwindow.app. The halfway email says so. $39 orders keep the panel and its rounds. The notes arrive as an email, not on the Floor.
+- **Who built it:** Sonnet 5.5 alone (78 turns, $1.37). Its own checks passed, because they only opened screens and tapped. The robot's rules now ask for tests that drag, record and play, and list the faults found. The model is unchanged until the owner has compared another full build.
+- **The business plan** moved out of this public repo to the private studio repo. Old copies stay in this repo's git history.
+- **The robot can keep building after the halfway check** (migration 0048). Before, it could run only while the job was in progress, so once the halfway check was sent nothing could fix or finish the app. The Floor now shows **Build again** with a note box at the halfway check and while finishing, up to six builds in all. Each build has its own preview: the client keeps the link they were sent.
