@@ -52,6 +52,6 @@ test('Client data: from Orders, search, save a copy with the files inside, then 
   await sheet.getByLabel(/Type the order number/).fill('1001');
   await sheet.getByRole('button', { name: 'Delete for good' }).click();
   await expect(page.getByRole('status')).toContainText('The payment record stays');
-  expect(calls.filter((c) => c.path === 'owner-client').at(-2)?.body).toEqual({ erase: { orderId: ID, confirm: 1001 } });
+  expect(calls.filter((c) => c.path === 'owner-client' && (c.body as { erase?: unknown }).erase).map((c) => c.body)).toEqual([{ erase: { orderId: ID, confirm: 1001 } }]);
   expect(errors).toEqual([]);
 });

@@ -633,3 +633,13 @@ The owner tried the halfway build of #1027 (Pocket Desk) and found the dial glit
 - **Who built it:** Sonnet 5.5 alone (78 turns, $1.37). Its own checks passed, because they only opened screens and tapped. The robot's rules now ask for tests that drag, record and play, and list the faults found. The model is unchanged until the owner has compared another full build.
 - **The business plan** moved out of this public repo to the private studio repo. Old copies stay in this repo's git history.
 - **The robot can keep building after the halfway check** (migration 0048). Before, it could run only while the job was in progress, so once the halfway check was sent nothing could fix or finish the app. The Floor now shows **Build again** with a note box at the halfway check and while finishing, up to six builds in all. Each build has its own preview: the client keeps the link they were sent.
+
+## 2026-12-22: quality checks before a client sees an app
+
+The owner: a build with glitches from the first screen can cost the second half, or a refund. Three controls, for every order (studio "quality rounds" and migration 0049).
+
+- **Automatic glitch check** in Chrome's and Safari's engines: dead buttons, stuck dials, errors, sideways scroll, plain browser controls, the back button, lost work, slow phones, no signal.
+- **A separate tester.** Opus, which did not build the app, uses it against the brief. Faults go back to Sonnet: two fix rounds at most on a full version, one on the $39 app. Sonnet stays the builder. The owner's worry was that it might improve with practice: it does not learn between runs, only the rules, parts and checks around it improve.
+- **The phone check.** `builds.quality` holds what was found; `builds.phone_check` the owner's ticks. The halfway check, the finished app, a first delivery and a round's delivery all answer 409 `phone_check` until every item is ticked. A serious fault that was not fixed is its own item. Only sends by the owner are held; the hourly job's handover is not.
+- A quality check never fails a build. A build the tester could not finish says so in the list.
+- Not built yet: a shelf of ready-made tested parts, and flags on hard features in the brief.

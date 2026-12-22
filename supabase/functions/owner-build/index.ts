@@ -1,7 +1,8 @@
 import { endpoint, json, readJson } from '../_shared/http.ts';
-import { type AlertKind, dbFromEnv, type Deps, type NoteRuling } from '../_shared/db.ts';
+import { type AlertKind, dbFromEnv, type Deps, isHeadStart, type NoteRuling } from '../_shared/db.ts';
 import { requireOwner } from '../_shared/owner.ts';
 import { RESOLVED_BY } from '../_shared/alerts.ts';
+import { buildToCheck, phoneChecked } from '../_shared/phoneCheck.ts';
 import { cancelRun, startAndDispatch, type StudioKind } from '../_shared/studio.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,7 +45,8 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       the halfway check, six from then on). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
  *       Dismisses as start. 200 { buildId }.
  *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId };
- *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts).
+ *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts); 409 phone_check
+ *       until the owner's phone check of the build is done (0049).
  *   'close'    close_job (Close job), then the handover build starts when no round is open. close_job's 'already' also
  *       tries the handover again (a failed or stopped handover is restarted from here). 409 wrong_stage unless delivered.
  *       200 { closing: true, handover: 'started' | 'rounds_open' | 'busy' | 'wrong_stage', buildId? } ('rounds_open':
@@ -108,6 +110,10 @@ export function makeHandler(deps: Deps) {
       // a ready, unsent handover goes out through send_handover, which also settles the handover alerts
       const o = await deps.db.getOrder(orderId);
       if (o && o.stage === 'delivered' && o.handover_ready_at && !o.handover_sent_at) return json({ error: 'use_send_handover' }, 409, origin);
+      // the owner has the app on their phone first (0049)
+      const check = o && (o.stage === 'testing' || o.stage === 'delivered')
+        ? buildToCheck(await deps.db.listBuilds(orderId), (x) => (x.kind === 'build' || x.kind === 'round') && !isHeadStart(x)) : null;
+      if (check && !phoneChecked(check)) return json({ error: 'phone_check' }, 409, origin);
       return run('deliver', null, dismiss(deps, orderId, RESOLVED_BY.build_started, 'build_started'), withStage);
     }
 

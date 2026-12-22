@@ -188,6 +188,15 @@ export type Path2Settings = {
   paused: boolean; slots: number; busy: number;
 };
 
+/**
+ * The owner's phone check of a robot build (0049): what to go through on a real phone, what is ticked, and what the studio's
+ * tester and glitch checks found (null on a build from before them).
+ */
+export type OwnerPhoneCheck = {
+  buildId: number; ticks: string[]; items: { id: string; text: string; serious: boolean }[];
+  quality: { tested: boolean; rounds: number; tried: string[]; faults: { severity: 'serious' | 'minor'; where: string; what: string }[] } | null;
+};
+
 /** owner-order { orderId } */
 export type OwnerOrder = {
   order: {
@@ -216,6 +225,8 @@ export type OwnerOrder = {
   /** Sketch builds, newest first. */
   sketches?: { id: number; status: string; createdAt: string | null }[];
   buildPlan: string | null;
+  /** 0049: the phone check of the build that goes to the client next; null when the robot built none, absent from an older server. */
+  phoneCheck?: OwnerPhoneCheck | null;
   /** The last good preview of the app, kept when a later build fails or is stopped. */
   previewUrl: string | null;
   appSlug: string | null;

@@ -187,7 +187,10 @@ export const PAYMENT_WORDS: Record<string, string> = {
 };
 
 /** What each owner-build error code says to the owner. */
+/** Shown where a send waits for the phone check (0049). */
+export const PHONE_CHECK_FIRST = 'Finish the phone check first: tick every item with the app on your phone.';
 export const BUILD_ERROR: Record<string, string> = {
+  phone_check: PHONE_CHECK_FIRST,
   busy: 'A build is already running.',
   no_plan: 'Add a build plan first.',
   wrong_stage: "This order can't be built now.",

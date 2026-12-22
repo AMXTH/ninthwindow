@@ -543,6 +543,15 @@ Deno.test('studio-report: a head start stores the robot\'s full-version report; 
   assertEquals([bad.status, t.s.db.builds[0].status, t.s.db.builds[0].full_report ?? null], [200, 'ok', null]);
 });
 
+Deno.test('studio-report: the quality report is kept on the build; a bad one is dropped and the build still finishes (0049)', async () => {
+  const quality = { tested: true, rounds: 2, tried: ['a'], phone: ['b'], faults: [{ severity: 'serious', where: 'Edit', what: 'Wipes it' }] };
+  for (const [sent, kept] of [[quality, quality], [{ tested: true }, null]]) {
+    const { s, buildId, h } = await headSetup();
+    const res = await h(req({ buildId, event: 'finished', ok: true, previewUrl: `https://b${buildId}.nw-abcdefghij.pages.dev`, summary: 'x', quality: sent }));
+    assertEquals([res.status, s.db.builds[0].status, s.db.builds[0].quality ?? null], [200, 'ok', kept]);
+  }
+});
+
 Deno.test('readFullReport: the shape, trimmed; anything else is null', () => {
   assertEquals(readFullReport({ built: [' a '], left: [], note: '  ' }), { built: ['a'], left: [], note: null });
   assertEquals(readFullReport({ built: [], left: ['b'] }), { built: [], left: ['b'], note: null });

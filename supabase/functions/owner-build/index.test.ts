@@ -193,6 +193,18 @@ Deno.test('owner-build: deliver sends the tested preview live (ops.yml) and sett
   assertEquals((await h(ownerReq({ orderId: crypto.randomUUID(), action: 'deliver' }))).status, 404);
 });
 
+Deno.test('owner-build: deliver waits for the phone check of the build (0049)', async () => {
+  const s = setupOwner({ env: ENV, other: gh(204) });
+  const h = makeHandler(s.deps);
+  const o = await approved(s);
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'start' }))).status, 200);
+  await s.db.finishBuild(1, { ok: true, previewUrl: 'https://b1.nw-abcdefghij.pages.dev', commit: null, summary: null });
+  const no = await h(ownerReq({ orderId: o.id, action: 'deliver' }));
+  assertEquals([no.status, await no.json(), s.db.builds.length], [409, { error: 'phone_check' }, 1]);
+  await s.db.setPhoneCheck(1, ['open', 'main', 'again', 'senses', 'untested']);
+  assertEquals((await h(ownerReq({ orderId: o.id, action: 'deliver' }))).status, 200);
+});
+
 Deno.test('owner-build: close closes the job and starts the handover when no round is open', async () => {
   const s = setupOwner({ env: ENV, other: gh(204) });
   const o = await delivered(s);

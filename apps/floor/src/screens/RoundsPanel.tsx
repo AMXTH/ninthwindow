@@ -3,6 +3,7 @@ import { Card } from '@nw/ui/Card.tsx';
 import { Key } from '@nw/ui/Key.tsx';
 import { Sheet } from '@nw/ui/Sheet.tsx';
 import type { OwnerOrder, Round, RoundNote } from '../api.ts';
+import { phoneCheckOpen, PhoneCheck } from './PhoneCheck.tsx';
 import { dueWords, roundBadge, stamp, useBuildCall } from './parts.tsx';
 
 const MAX_REASON = 500;
@@ -155,9 +156,10 @@ export function RoundsPanel({ order, onChanged }: { order: OwnerOrder; onChanged
         {testing && order.previewUrl && (
           <a className="nw-key nw-key--dark" href={order.previewUrl} target="_blank" rel="noopener noreferrer">Open preview</a>
         )}
-        {testing && !running && <Key act="click" tone="mint" disabled={busy} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
+        {testing && !running && <Key act="click" tone="mint" disabled={busy || phoneCheckOpen(order)} onPress={() => void call({ action: 'deliver' })}>Deliver the changes</Key>}
         {testing && !running && <Key act="click" disabled={busy} onPress={() => setSendingBack((s) => !s)}>Send back</Key>}
       </div>
+      {testing && !running && <PhoneCheck order={order} onChanged={onChanged} />}
       {deliverRunning && testingNumbers.length > 0 && <p className="nw-body" role="status">Delivering {roundWords(testingNumbers)}…</p>}
       {testing && !running && sendingBack && (
         <div className="fl-build__plan">
