@@ -218,7 +218,7 @@ const TEMPLATES: Record<EmailTemplate, (v: Record<string, string>) => Copy> = {
   }),
   draft_reminder: () => ({
     subject: 'Your NinthWindow draft expires soon',
-    lines: ['Your saved answers will be deleted in 2 days. Finish now and we will start your brief.'],
+    lines: ['The link to your saved answers stops working in 2 days. Finish now and we will start your brief.'],
     cta: { label: 'Finish your brief', urlVar: 'link' },
   }),
   order_received: (v) => ({

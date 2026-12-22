@@ -106,6 +106,7 @@ test('an expired resume link says so and offers a fresh start', async ({ page })
   mock.on('draft-resume', () => ({ status: 410, json: { error: 'expired' } }));
   await page.goto('/#resume-old-token');
   await expect(h1(page)).toHaveText('This link has run out');
+  await expect(page.getByText('Links to saved answers work for 7 days, and we delete the answers within 14 days.')).toBeVisible();
   await page.getByRole('button', { name: 'Start again' }).click();
   await expect(page).toHaveURL(/#q-purpose$/);
 });
@@ -143,7 +144,7 @@ test('Save for later: checks the email, saves it with the draft and counts a sav
   await page.getByRole('textbox').fill('An app for my bees');
   await page.getByRole('button', { name: 'Save for later' }).click();
   const sheet = page.getByRole('dialog', { name: 'Save for later' });
-  await expect(sheet).toContainText("We'll keep this for 7 days.");
+  await expect(sheet).toContainText("The link works for 7 days. If you don't order, we delete your answers within 14 days.");
   const email = sheet.getByLabel('Email');
   await expect(email).toBeFocused();
   await email.fill('not-an-email');

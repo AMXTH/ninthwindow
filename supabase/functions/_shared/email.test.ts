@@ -267,6 +267,12 @@ Deno.test('hosting_ending and order_refunded: subject and first line', () => {
   assert(!renderEmail('order_refunded', { ...V, amount: '$99.00' }).text.includes('brief fee'));
 });
 
+Deno.test('draft_reminder says the link stops working in 2 days, not that the answers are deleted then (that is day 11)', () => {
+  const { text } = renderEmail('draft_reminder', { link: 'https://ninthwindow.app/#resume-x' });
+  assertStringIncludes(text, 'The link to your saved answers stops working in 2 days.');
+  assert(!text.includes('deleted'));
+});
+
 Deno.test('order_received for a preview order mentions the Clickable preview, that it is a sketch, and the refund', () => {
   const { html, text } = renderEmail('order_received', { link: 'https://ninthwindow.app/#order-x', name: 'Ann', number: '1001', preview: '1' }, []);
   for (const part of [html, text]) {

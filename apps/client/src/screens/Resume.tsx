@@ -58,7 +58,7 @@ export function Resume({ token }: { token: string }) {
       <h1 tabIndex={-1}>{gone ? 'This link has run out' : "We couldn't open your answers"}</h1>
       <Card>
         <p className="nw-body">
-          {gone ? 'Saved answers are kept for 7 days, so this one has gone. It only takes a few minutes to start again.'
+          {gone ? 'Links to saved answers work for 7 days, and we delete the answers within 14 days. It only takes a few minutes to start again.'
             : phase === 'offline' ? "You're offline. Connect and try again." : 'Something went wrong on our side. Please try again.'}
         </p>
       </Card>
