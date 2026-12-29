@@ -54,6 +54,7 @@ select is(finish_build((select max(id) from builds where order_id = '00000000-00
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000043a1', 'build', 'owner', null)), 'started', 'the owner: a third');
 select is(finish_build((select max(id) from builds where order_id = '00000000-0000-0000-0000-0000000043a1'), false, null, null, 'x'),
   'reverted', 'the third fails');
+update builds set status = 'ok' where order_id = '00000000-0000-0000-0000-0000000043a1'; -- failed ones are not counted (0050)
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000043a1', 'build', 'owner', null)), 'limit', 'a fourth: limit');
 
 -- h2: the first half not paid yet: wrong_stage; h3: no plan
