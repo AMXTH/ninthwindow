@@ -42,7 +42,7 @@ const dismiss = (deps: Deps, orderId: string, kinds: AlertKind[], code: string) 
  *       in progress before the head start existed, or to build it again with a note), and from the halfway check on, to fix
  *       or finish the app (0048). 409 wrong_stage unless the order is
  *       at full_build (and from start_build while the job is not in progress), no_plan, busy, limit (three in all up to
- *       the halfway check, six from then on). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
+ *       the halfway check, six from then on; failed ones not counted, 0050). The stage never moves; the robot's report rings "Full build head start ready" and nothing goes to the client.
  *       Dismisses as start. 200 { buildId }.
  *   'deliver'  the tested preview goes live (first delivery, or the rounds in testing). Dismisses as start. 200 { stage, buildId };
  *       409 use_send_handover while the handover is ready and unsent (Send to client settles its alerts); 409 phone_check

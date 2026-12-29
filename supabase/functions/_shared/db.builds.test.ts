@@ -308,6 +308,12 @@ Deno.test('head start: started at full_build (the stage stays), one by auto, thr
     assertEquals(await db.finishBuild(again.buildId!, { ok: false, previewUrl: null, commit: null, summary: 'x' }), 'reverted');
     assertEquals(o.stage, 'full_build', 'a failed head start leaves the stage');
   }
+  // the two failed ones are not counted for the owner (0050); auto still has its one start
+  for (let i = 0; i < 2; i++) {
+    const good = await db.startBuild(o.id, 'build', 'owner', null);
+    assertEquals(good.outcome, 'started');
+    await db.finishBuild(good.buildId!, { ok: true, previewUrl: 'https://b2.x.pages.dev', commit: null, summary: null });
+  }
   assertEquals((await db.startBuild(o.id, 'build', 'owner', null)).outcome, 'limit');
 });
 

@@ -643,3 +643,10 @@ The owner: a build with glitches from the first screen can cost the second half,
 - **The phone check.** `builds.quality` holds what was found; `builds.phone_check` the owner's ticks. The halfway check, the finished app, a first delivery and a round's delivery all answer 409 `phone_check` until every item is ticked. A serious fault that was not fixed is its own item. Only sends by the owner are held; the hourly job's handover is not.
 - A quality check never fails a build. A build the tester could not finish says so in the list.
 - Not built yet: a shelf of ready-made tested parts, and flags on hard features in the brief.
+
+## 2026-12-29: failed builds don't use up a build
+
+Only for full versions, where the owner has three builds up to the halfway check and six in all from then on. A failed build gave nothing to look at, but counted. #1027 lost one to a fault in the robot's own files.
+
+- **Now** (migration 0050): a failed build is not counted. A stopped one still is. The robot's automatic start stays at one whatever comes of it, so nothing can retry in a loop: every other build is the owner's tap.
+- The owner asked for it "at least during the testing period". Look at it again once real clients are in: a failed build can still cost money, and nothing now caps how many times one may be retried by hand.

@@ -23,11 +23,11 @@ select is((select outcome from start_build('00000000-0000-0000-0000-0000000048a2
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000048a3', 'build', 'owner', null)), 'wrong_stage',
   'not before the first half is paid');
 
-update builds set status = 'failed' where order_id = '00000000-0000-0000-0000-0000000048a1';
+update builds set status = 'ok' where order_id = '00000000-0000-0000-0000-0000000048a1';
 insert into builds(order_id, kind, from_stage, started_by, status)
 select '00000000-0000-0000-0000-0000000048a1', 'build', 'full_build', 'owner', 'ok' from generate_series(1, 4);
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000048a1', 'build', 'owner', null)), 'started', 'a sixth');
-update builds set status = 'failed' where order_id = '00000000-0000-0000-0000-0000000048a1';
+update builds set status = 'ok' where order_id = '00000000-0000-0000-0000-0000000048a1';
 select is((select outcome from start_build('00000000-0000-0000-0000-0000000048a1', 'build', 'owner', null)), 'limit', 'a seventh: limit');
 
 select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'start_build'

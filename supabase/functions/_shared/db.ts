@@ -510,7 +510,8 @@ export interface Db {
    * (R3). busy while the order has an open build. A mockup (0040) needs `draftId`: the order's newest draft, ready, with
    * a deck (else no_draft), at stage submitted, on a $39 order (plan basic, else wrong_plan), at most 8 per order (limit);
    * it sets the draft running. A build at stage full_build (0043) is the robot's head start on the full version: the job
-   * in_progress (else wrong_stage), a build plan (no_plan), one by 'auto' or three in all (limit); the stage stays. */
+   * in_progress (else wrong_stage), a build plan (no_plan), one by 'auto' or three in all, six from the halfway check on, failed
+   * ones not counted for the owner (limit; 0048, 0050); the stage stays. */
   startBuild(orderId: string, kind: BuildKind, by: 'owner' | 'auto', note: string | null, draftId?: number): Promise<{ outcome: StartOutcome; buildId: number | null }>;
   /** SQL build_run_started: starting -> running with the GitHub run id. False for any other status. */
   buildRunStarted(buildId: number, runId: number): Promise<boolean>;
@@ -2573,11 +2574,11 @@ export function createFakeDb(now: () => Date = () => new Date()): Db & {
       const head = kind === 'build' && o.stage === 'full_build';
       if (head) {
         // the robot on the full version (0043, 0048): the job in progress, or for the owner also from the halfway check on;
-        // a plan; one by auto, three in all up to the halfway check, six in all from then on
+        // a plan; one by auto, three in all up to the halfway check, six in all from then on (the owner's: failed ones not counted, 0050)
         const job = path2Jobs.find((j) => j.order_id === orderId)?.state ?? '';
         if (job !== 'in_progress' && (by === 'auto' || !['awaiting_second', 'finishing'].includes(job))) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');
-        if (builds.filter((b) => b.order_id === orderId && isHeadStart(b)).length >= (by === 'auto' ? 1 : job === 'in_progress' ? 3 : 6)) return no('limit');
+        if (builds.filter((b) => b.order_id === orderId && isHeadStart(b) && (by === 'auto' || b.status !== 'failed')).length >= (by === 'auto' ? 1 : job === 'in_progress' ? 3 : 6)) return no('limit');
       } else if (kind === 'build') {
         if (!['approved', 'testing'].includes(o.stage)) return no('wrong_stage');
         if ((o.build_plan ?? '').trim() === '') return no('no_plan');

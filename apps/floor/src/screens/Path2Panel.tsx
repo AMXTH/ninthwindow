@@ -73,7 +73,7 @@ const STOPPED_MEANWHILE = "The client stopped the build before the halfway email
 /** The states where the job no longer moves (no slots line, no finish date). */
 const ENDED: readonly OwnerPath2['state'][] = ['complete', 'stopped', 'cancelled'];
 
-/** Head starts in all an order may have (SQL start_build, 0043). */
+/** Head starts in all an order may have (SQL start_build, 0043); failed ones are not counted (0050). */
 const HEAD_START_MAX = 3;
 /** From the halfway check on the robot can keep fixing and finishing (0048): this many builds in all. */
 const BUILD_MAX = 6;

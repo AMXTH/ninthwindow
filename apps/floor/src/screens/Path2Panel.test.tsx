@@ -203,10 +203,11 @@ describe('Path2Panel', () => {
     expect(host.textContent).toContain('Robot head start: building since');
     expect(host.textContent).toContain('started automatically');
     expect(keys()).toEqual(['Send the halfway check']);
-    render(job('in_progress', { headStart: head({ status: 'failed', summary: 'tests_failed', count: 3, prefill: null }) }));
-    expect(host.textContent).toContain('Robot head start failed: tests_failed');
+    render(job('in_progress', { headStart: head({ status: 'stopped', summary: null, count: 3, prefill: null }) }));
+    expect(host.textContent).toContain('Robot head start stopped');
     expect(keys()).toEqual(['Send the halfway check']);
-    render(job('in_progress', { headStart: head({ status: 'failed', summary: null, prefill: null }) }));
+    render(job('in_progress', { headStart: head({ status: 'failed', summary: 'tests_failed', count: 2, prefill: null }) }));
+    expect(host.textContent).toContain('Robot head start failed: tests_failed');
     expect(keys()).toEqual(['Run the head start again', 'Send the halfway check']);
   });
 
